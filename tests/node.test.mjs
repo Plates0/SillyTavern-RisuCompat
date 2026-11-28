@@ -289,6 +289,16 @@ test('lorebook inspector: why each entry activated, recursion parents, budget', 
     assert.deepEqual(by.Dragon.matches, [{ key: 'dragon', kind: 'lore', parent: 'Castle' }]);
     assert.equal(by.Gold.matches[0].parent, 'Dragon');
     assert.equal(by.Gold.state, 'budget'); // ~1000 tokens, over the 800 budget
+    {   // extension setting 0 = no limit (when the bot sets no budget of its own)
+        const settings = await import(new URL('st/settings.js', EXT));
+        settings.getSettings().loreBookToken = 0;
+        bridge.sync(true);
+        const r0 = lv.buildLoreReport(await lorebook.loadLoreBookV3Prompt(), 1);
+        assert.equal(r0.entries.find(e => e.name === 'Gold').state, 'injected');
+        assert.match(lv.renderLoreReport(r0), /\(no limit\) tokens/);
+        settings.getSettings().loreBookToken = 800;
+        bridge.sync(true);
+    }
     assert.equal(by.Rule.always, true);
     assert.equal(by.Castle.state, 'injected');
     const html = lv.renderLoreReport(r);

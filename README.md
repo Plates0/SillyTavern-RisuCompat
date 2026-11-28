@@ -109,6 +109,13 @@ modules have an edit button in the module list. The editor has these tabs:
 Characters that weren't imported from RisuAI get an **Add RisuAI scripts /
 assets** button, so you can give any card regex, triggers, Lua or assets.
 
+### Lorebook budget
+
+A bot's lorebook scan depth and token budget come from its own lorebook
+settings. When those are empty, the extension settings are used (5 messages
+and 800 tokens, RisuAI's defaults). Set the extension's token budget to 0 for
+no limit. Entries that didn't fit are shown greyed out in the lorebook popup.
+
 ### Which lorebook entries were used
 
 Replies from a RisuAI bot with a lorebook get a book button next to the

@@ -201,7 +201,8 @@ export function sync(force = false) {
         jailbreakToggle: false,
         globalNote: '',
         loreBookDepth: s.loreBookDepth ?? 5,
-        loreBookToken: s.loreBookToken ?? 800,
+        // 0 in the extension setting means "no limit" (RisuAI itself has no such option).
+        loreBookToken: s.loreBookToken === 0 ? Number.MAX_SAFE_INTEGER : (s.loreBookToken ?? 800),
         dynamicAssets: false,
         dynamicAssetsEditDisplay: false,
         legacyMediaFindings: false,

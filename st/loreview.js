@@ -198,7 +198,7 @@ export function renderLoreReport(report) {
     const missing = report.entries.filter(e => e.state === 'injected' && e.sent === false).length;
     const deliv = checked.length ? (missing ? ` · <span class="risu-lore-sent bad">${missing} not found in the sent prompt</span>` : ' · <span class="risu-lore-sent ok">all found in the sent prompt</span>') : '';
     return `<div class="risu-lore-report">
-<div class="risu-lore-summary"><b>${injected}</b> entr${injected === 1 ? 'y' : 'ies'} injected · ${report.used}${report.budget ? ` / ${report.budget}` : ''} tokens${recursed ? ` · ${recursed} via recursion` : ''}${deliv}<br><small>${esc(when)} · tap an entry to see its text</small></div>
+<div class="risu-lore-summary"><b>${injected}</b> entr${injected === 1 ? 'y' : 'ies'} injected · ${report.used}${report.budget == null ? '' : report.budget < 1e9 ? ` / ${report.budget}` : ' (no limit)'} tokens${recursed ? ` · ${recursed} via recursion` : ''}${deliv}<br><small>${esc(when)} · tap an entry to see its text</small></div>
 <ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${phiHtml(report.phi)}</div>`;
 }
 

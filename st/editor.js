@@ -89,7 +89,7 @@ function bind(obj, key, { type = 'text', rows = 3, label, options, mono, placeho
         input.value = obj[key] ?? options[0][0];
         input.addEventListener('change', () => set(input.value));
     } else if (type === 'number') {
-        input = el('input', { type: 'number', class: 'text_pole' });
+        input = el('input', { type: 'number', class: 'text_pole', placeholder });
         input.value = obj[key] ?? '';
         input.addEventListener('input', () => set(input.value === '' ? undefined : Number(input.value)));
     } else {
@@ -411,8 +411,8 @@ function loreTab(m) {
     const root = el('div');
     if (m.loreSettings) {
         root.append(el('div', { class: 'risu-ed-section risu-ed-row risu-ed-wrap' },
-            bind(m.loreSettings, 'scanDepth', { label: 'Scan depth', type: 'number' }),
-            bind(m.loreSettings, 'tokenBudget', { label: 'Token budget', type: 'number' }),
+            bind(m.loreSettings, 'scanDepth', { label: 'Scan depth', type: 'number', placeholder: `empty = extension setting (${getSettings().loreBookDepth ?? 5})` }),
+            bind(m.loreSettings, 'tokenBudget', { label: 'Token budget', type: 'number', placeholder: `empty = extension setting (${(getSettings().loreBookToken ?? 800) === 0 ? 'no limit' : getSettings().loreBookToken ?? 800})` }),
             bind(m.loreSettings, 'recursiveScanning', { type: 'checkbox', label: 'Recursive scanning' }),
             bind(m.loreSettings, 'fullWordMatching', { type: 'checkbox', label: 'Full word matching' })));
     }

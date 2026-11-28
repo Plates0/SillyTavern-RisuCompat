@@ -81,8 +81,8 @@ export function renderSettingsPanel() {
       <hr>
       ${CHECKS.map(([k, label]) => `<label class="checkbox_label"><input type="checkbox" data-risu-setting="${k}" ${s[k] ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}
       <div class="flex-container">
-        <label class="flex1">Lorebook scan depth <input type="number" class="text_pole" data-risu-num="loreBookDepth" value="${s.loreBookDepth}" min="1" max="1000"></label>
-        <label class="flex1">Lorebook token budget <input type="number" class="text_pole" data-risu-num="loreBookToken" value="${s.loreBookToken}" min="0" max="100000"></label>
+        <label class="flex1" title="Used when a bot doesn't set its own.">Lorebook scan depth <input type="number" class="text_pole" data-risu-num="loreBookDepth" value="${s.loreBookDepth}" min="1" max="1000"></label>
+        <label class="flex1" title="Used when a bot doesn't set its own. 0 = no limit.">Lorebook token budget (0 = no limit) <input type="number" class="text_pole" data-risu-num="loreBookToken" value="${s.loreBookToken}" min="0" max="1000000"></label>
       </div>
       <label>Default variables for every chat (<code>key=value</code> per line)
         <textarea class="text_pole textarea_compact" rows="2" data-risu-text="templateDefaultVariables">${esc(s.templateDefaultVariables)}</textarea></label>
