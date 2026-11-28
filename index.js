@@ -12,7 +12,7 @@ import {
     onMessageSent, generationInterceptor, onChatCompletionPromptReady, onTextPromptReady,
     onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions,
 } from './st/runtime.js';
-import { startObserver, installInteractionHandlers, rerenderAllSoon } from './st/render.js';
+import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets } from './st/render.js';
 import { renderSettingsPanel, renderCharacterPanel, renderModuleList, addImportButton, addWandMenu, updateToggleButton, renderAuxPanel } from './st/ui.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -41,9 +41,10 @@ async function init() {
     on(E.CHARACTER_EDITED, () => { markDirty(); renderCharacterPanel(); });
     on(E.SETTINGS_UPDATED, () => markDirty());
     for (const ev of [E.CONNECTION_PROFILE_CREATED, E.CONNECTION_PROFILE_DELETED, E.CONNECTION_PROFILE_UPDATED, E.EXTENSION_SETTINGS_LOADED]) on(ev, renderAuxPanel);
-    on(E.APP_READY, () => { addImportButton(); addWandMenu(); updateToggleButton(); });
+    on(E.APP_READY, () => { addImportButton(); addWandMenu(); updateToggleButton(); installStyleResets(); });
 
     renderSettingsPanel();
+    installStyleResets();
     installInteractionHandlers();
     startObserver();
     watchEmotions();

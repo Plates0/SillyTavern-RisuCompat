@@ -196,6 +196,33 @@ function activateControls(root) {
 
 export function stopBgm() { if (bgm) { bgm.pause(); bgm = null; } }
 
+/**
+ * RisuAI renders messages with Tailwind's `prose`, where <hr> is a thin 1px
+ * rule. Many SillyTavern themes draw hr as a thick accent line, which turns a
+ * bot's section dividers into heavy colored bars. This reset sits at the end
+ * of <head> (after the theme's custom CSS) so it wins over themes, while a
+ * bot's own scoped <style> inside the message still wins over it.
+ */
+export function installStyleResets() {
+    let el = document.getElementById('risu-compat-resets');
+    if (!el) {
+        el = document.createElement('style');
+        el.id = 'risu-compat-resets';
+        el.textContent = `
+.risu-chattext hr {
+    border: 0;
+    border-top: 1px solid var(--tw-prose-hr, #e5e7eb);
+    background: none;
+    background-image: none;
+    height: 0;
+    min-height: 0;
+    opacity: 1;
+    margin: 3em 0;
+}`;
+    }
+    document.head.append(el); // (re)move to the end
+}
+
 export function installInteractionHandlers() {
     const handler = async (event) => {
         if (!isActive()) return;
