@@ -353,6 +353,60 @@ test('runtime: input/output hooks and interceptor', async () => {
     assert.deepEqual(lr.entries[0].matches[0], { key: 'castle', kind: 'message', mesId: 1, role: 'user' });
 });
 
+test('Chat Completion: lorebook goes through World Info slots; delivery is checked', async () => {
+    const rt = await import(new URL('st/runtime.js', EXT));
+    const lv = await import(new URL('st/loreview.js', EXT));
+    setupCharacter({
+        lorebook: [
+            { key: 'castle', insertorder: 3, comment: 'Castle', content: 'The castle stands on a cliff above the sea.', mode: 'normal', alwaysActive: false, selective: false, secondkey: '' },
+            { key: '', insertorder: 2, comment: 'Before', content: '@@position before_desc\nWorld rules come first in this story.', mode: 'normal', alwaysActive: true, selective: false, secondkey: '' },
+            { key: '', insertorder: 1, comment: 'Deep', content: '@@depth 2\n@@role user\nRemember the oath you swore.', mode: 'normal', alwaysActive: true, selective: false, secondkey: '' },
+        ],
+    }, [{ u: 1, t: 'Hi' }, { t: 'Hello' }, { u: 1, t: 'Show me the castle' }]);
+    ctx.mainApi = 'openai';
+    ctx.eventTypes.WORLDINFO_ENTRIES_LOADED = 'wil';
+    const saved = ctx.chatCompletionSettings;
+    ctx.chatCompletionSettings = { prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }, { identifier: 'worldInfoBefore', enabled: true }, { identifier: 'worldInfoAfter', enabled: true }] }] };
+    try {
+        for (const k of Object.keys(ctx.extensionPrompts)) delete ctx.extensionPrompts[k];
+        const core = stChat.map(m => ({ ...m }));
+        await rt.generationInterceptor(core, 8000, () => { }, 'normal');
+        assert.equal(ctx.extensionPrompts.risu_compat_lore, undefined, 'no extension prompt when World Info is used');
+        const data = { globalLore: [], characterLore: [], chatLore: [], personaLore: [] };
+        rt.onWorldInfoEntriesLoaded(data);
+        const by = (t) => data.chatLore.find(e => e.content.includes(t));
+        assert.equal(data.chatLore.length, 3);
+        assert.ok(data.chatLore.every(e => e.constant && e.ignoreBudget && e.world === 'RisuAI lorebook' && !e.disable));
+        assert.equal(by('cliff').position, 1);          // after description
+        assert.equal(by('World rules').position, 0);    // @@position before_desc
+        assert.equal(by('oath').position, 4);           // @@depth 2 → at depth
+        assert.equal(by('oath').depth, 2); assert.equal(by('oath').role, 1);
+        // the prompt that is sent: two entries present, one missing (cut)
+        const ev = { chat: [
+            { role: 'system', content: 'You are Aria.\nWorld rules come first in this story.\nThe castle stands on a cliff above the sea.' },
+            { role: 'user', content: 'Show me the castle' },
+        ], dryRun: false };
+        await rt.onChatCompletionPromptReady(ev);
+        const rep = lv.lastLoreReport;
+        const e = Object.fromEntries(rep.entries.map(x => [x.name, x]));
+        assert.deepEqual(e.Castle.sent, { at: 1, of: 2, role: 'system' });
+        assert.equal(e.Deep.sent, false);
+        assert.match(lv.renderLoreReport(rep), /1 not found in the sent prompt/);
+        // a dry run afterwards doesn't get stale entries
+        rt.clearPendingWorldInfo();
+        const d2 = { globalLore: [], characterLore: [], chatLore: [], personaLore: [] };
+        rt.onWorldInfoEntriesLoaded(d2);
+        assert.equal(d2.chatLore.length, 0);
+        // preset without World Info slots → old extension-prompt path
+        ctx.chatCompletionSettings = { prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }, { identifier: 'worldInfoAfter', enabled: false }] }] };
+        await rt.generationInterceptor(stChat.map(m => ({ ...m })), 8000, () => { }, 'normal');
+        assert.match(ctx.extensionPrompts.risu_compat_lore?.value ?? '', /cliff/);
+    } finally {
+        ctx.chatCompletionSettings = saved;
+        delete ctx.eventTypes.WORLDINFO_ENTRIES_LOADED;
+    }
+});
+
 test('Lua plumbing with a stand-in engine (APIs, access keys, edit listeners)', async () => {
     const store = {};
     let wrapped = '';

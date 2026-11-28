@@ -10,7 +10,7 @@ import { installMacroShield } from './st/shield.js';
 import { markDirty } from './st/bridge.js';
 import {
     onMessageSent, generationInterceptor, onChatCompletionPromptReady, onTextPromptReady,
-    onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions,
+    onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions, onWorldInfoEntriesLoaded, clearPendingWorldInfo,
 } from './st/runtime.js';
 import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets } from './st/render.js';
 import { startPerfObserver, installChatOpenWatcher } from './st/perf.js';
@@ -40,6 +40,8 @@ async function init() {
     for (const ev of [E.MESSAGE_EDITED, E.MESSAGE_UPDATED, E.MESSAGE_SWIPED, E.MESSAGE_DELETED, E.MORE_MESSAGES_LOADED, E.CHARACTER_MESSAGE_RENDERED, E.USER_MESSAGE_RENDERED, E.GENERATION_ENDED]) {
         on(ev, onAnyMessageChange);
     }
+    on(E.WORLDINFO_ENTRIES_LOADED, onWorldInfoEntriesLoaded);
+    for (const ev of [E.GENERATION_ENDED, E.GENERATION_STOPPED]) on(ev, clearPendingWorldInfo);
     on(E.CHARACTER_EDITED, () => { markDirty(); renderCharacterPanel(); });
     on(E.SETTINGS_UPDATED, () => markDirty());
     for (const ev of [E.CONNECTION_PROFILE_CREATED, E.CONNECTION_PROFILE_DELETED, E.CONNECTION_PROFILE_UPDATED, E.EXTENSION_SETTINGS_LOADED]) on(ev, renderAuxPanel);

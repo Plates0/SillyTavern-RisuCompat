@@ -26,6 +26,15 @@ function posLabel(a) {
     }
 }
 
+/** A distinctive piece of `text` to look for in the final prompt. */
+export function probeOf(text) {
+    const lines = String(text ?? '').split('\n').map(l => l.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+    const line = lines[0] ?? '';
+    if (line.length <= 60) return line;
+    const mid = Math.floor((line.length - 60) / 2);
+    return line.slice(mid, mid + 60);
+}
+
 /** First message index that the lorebook scanned (mirrors Array#slice semantics). */
 function scanStart(chatLen, depth) {
     const d = Number.isFinite(depth) ? depth : 0;
@@ -38,7 +47,7 @@ function scanStart(chatLen, depth) {
  * @param {object} res result of loadLoreBookV3Prompt (with __all/__why)
  * @param {number} greetingOff SillyTavern index of RisuAI message 0
  */
-export function buildLoreReport(res, greetingOff = 0) {
+export function buildLoreReport(res, greetingOff = 0, resolved = null) {
     const finals = new Set(res?.actives ?? []);
     const all = res?.__all ?? res?.actives ?? [];
     const entries = all.map((a) => {
@@ -65,6 +74,7 @@ export function buildLoreReport(res, greetingOff = 0) {
             forced: w.forced && w.forced !== 'none' ? w.forced : '',
             matches,
             preview: text.length > PREVIEW ? text.slice(0, PREVIEW) + '…' : text,
+            probe: resolved?.has(a) ? probeOf(resolved.get(a)) : null,
         };
     });
     const used = entries.filter(e => e.state === 'injected').reduce((n, e) => n + e.tokens, 0);
@@ -129,6 +139,16 @@ function reason(e) {
     return parts.join('; ') || 'activated';
 }
 
+function where(sent) {
+    return sent.role === 'prompt' ? 'found in the prompt' : `found in prompt message ${sent.at} of ${sent.of} (${esc(sent.role)})`;
+}
+function deliveryLine(e) {
+    if (e.state !== 'injected' || e.sent === undefined || e.sent === null) return '';
+    return e.sent
+        ? `<div class="risu-lore-sent ok"><i class="fa-solid fa-check"></i> Sent: ${where(e.sent)}</div>`
+        : '<div class="risu-lore-sent bad"><i class="fa-solid fa-xmark"></i> Not found in the prompt that was sent (cut for length, or changed by another script)</div>';
+}
+
 function entryHtml(e, children, depth) {
     if (depth > 30) return '';
     const badge = { injected: '', budget: '<span class="risu-lore-tag warn">over token budget</span>', merged: '<span class="risu-lore-tag">merged</span>', dropped: '<span class="risu-lore-tag warn">target not active</span>' }[e.state];
@@ -136,10 +156,16 @@ function entryHtml(e, children, depth) {
     return `<li class="risu-lore-entry${e.state !== 'injected' && e.state !== 'merged' ? ' risu-lore-off' : ''}">
 <details><summary><span class="risu-lore-name">${depth ? '<i class="fa-solid fa-arrow-turn-up fa-rotate-90"></i> ' : ''}${esc(e.name)}</span>
 <span class="risu-lore-tag">${esc(e.where)}</span><span class="risu-lore-tag">${e.tokens} tok</span>${badge}
-<div class="risu-lore-why">${reason(e)}</div></summary>
+<div class="risu-lore-why">${reason(e)}</div>${deliveryLine(e)}</summary>
 <pre class="risu-lore-content">${esc(e.preview)}</pre></details>
 ${kids.length ? `<ul class="risu-lore-tree">${kids.map(k => entryHtml(k, children, depth + 1)).join('')}</ul>` : ''}
 </li>`;
+}
+
+function phiHtml(phi) {
+    if (!phi) return '';
+    const sent = phi.sent ? `<i class="fa-solid fa-check"></i> ${where(phi.sent)}` : phi.sent === false ? '<i class="fa-solid fa-xmark"></i> not found in the prompt that was sent' : '';
+    return `<div class="risu-lore-phi"><b>Post-history instructions / global note:</b> ${esc(phi.status)}${sent ? `<br>${sent}` : ''}</div>`;
 }
 
 /** Builds the popup body: entries as a tree, recursion children under their parent. */
@@ -161,9 +187,12 @@ export function renderLoreReport(report) {
     const injected = report.entries.filter(e => e.state === 'injected').length;
     const recursed = report.entries.filter(e => e.matches.some(m => m.kind === 'lore')).length;
     const when = new Date(report.at).toLocaleString();
+    const checked = report.entries.filter(e => e.state === 'injected' && e.sent !== undefined && e.sent !== null);
+    const missing = report.entries.filter(e => e.state === 'injected' && e.sent === false).length;
+    const deliv = checked.length ? (missing ? ` · <span class="risu-lore-sent bad">${missing} not found in the sent prompt</span>` : ' · <span class="risu-lore-sent ok">all found in the sent prompt</span>') : '';
     return `<div class="risu-lore-report">
-<div class="risu-lore-summary"><b>${injected}</b> entr${injected === 1 ? 'y' : 'ies'} injected · ${report.used}${report.budget ? ` / ${report.budget}` : ''} tokens${recursed ? ` · ${recursed} via recursion` : ''}<br><small>${esc(when)} · tap an entry to see its text</small></div>
-<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul></div>`;
+<div class="risu-lore-summary"><b>${injected}</b> entr${injected === 1 ? 'y' : 'ies'} injected · ${report.used}${report.budget ? ` / ${report.budget}` : ''} tokens${recursed ? ` · ${recursed} via recursion` : ''}${deliv}<br><small>${esc(when)} · tap an entry to see its text</small></div>
+<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${phiHtml(report.phi)}</div>`;
 }
 
 export async function openLoreReport(report = null, mesId = null) {

@@ -79,7 +79,7 @@ every asset and script, and go through the same importer as local files.
 | Lua triggers (`onInput`, `onOutput`, `onStart`, `onButtonClick`, `listenEdit`, `getState`/`setState`, `LLM`, `alertInput` …) | Runs on wasmoon, the Lua 5.4 WebAssembly engine RisuAI uses. It is loaded on first use. |
 | Chat variables | Stored per chat and mirrored to SillyTavern chat variables, so `/getvar`, `/setvar` and `{{getvar}}` work in both directions. |
 | Global variables and toggles | Stored as SillyTavern global variables. Set toggles from the **RisuAI Toggles** item in the wand menu. |
-| Lorebook with decorators (`@@depth`, `@@role`, `@@position`, `@@probability`, `@@activate_only_after`, `@@exclude_keys`, recursion, token budget…) | RisuAI's engine picks the entries. They are inserted with SillyTavern extension prompts at the right depth and role. `{{position::name}}` slots are filled. |
+| Lorebook with decorators (`@@depth`, `@@role`, `@@position`, `@@probability`, `@@activate_only_after`, `@@exclude_keys`, recursion, token budget…) | RisuAI's engine picks the entries. With Chat Completion they are handed to SillyTavern's World Info, so they go into your preset's World Info slots (or at their `@@depth` and role) and count as World Info in prompt itemization. With Text Completion, or a preset without World Info slots, they are inserted as extension prompts. `{{position::name}}` slots are filled. |
 | Background embedding (character + modules) | Drawn behind the chat. Its `<style>` blocks style messages the same way they do in RisuAI. |
 | HTML/CSS in messages | markdown-it rendering and DOMPurify sanitizing, using RisuAI's settings. Class names are scoped (`x-risu-*`). Bot CSS can't affect the rest of SillyTavern. |
 | Buttons and forms (`risu-btn`, `risu-trigger`, `risu-form`), BGM (`{{bgm::}}`) | Work in chat messages and the background. |
@@ -119,6 +119,12 @@ active", or the entry it was pulled in from by recursive scanning. Entries
 activated by recursion are nested under that entry. Entries that matched but
 didn't fit the token budget are listed greyed out. Tap an entry to see its
 text. **RisuAI Lorebook (last reply)** in the wand menu opens the latest one.
+
+The popup also checks the prompt as it was sent to the model. Each entry
+says whether it was found in it and in which message, and the bottom line
+does the same for the post-history instructions (global note). An entry that
+was picked but cut on the way, for length or by another script, shows up in
+red.
 
 ## When a bot is slow
 

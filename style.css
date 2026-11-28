@@ -290,3 +290,7 @@ textarea.risu-mono { white-space: pre; overflow-x: auto; }
 .risu-lore-tag.warn { border-color: #c9862b; color: #e0a040; }
 .risu-lore-why { font-size: .85em; opacity: .85; margin-top: 2px; }
 .risu-lore-content { white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; font-size: .85em; margin: 4px 0 0; padding: 6px; background: var(--black30a, rgba(0,0,0,.3)); border-radius: 6px; }
+.risu-lore-sent { font-size: .85em; }
+.risu-lore-sent.ok { color: #4caf50; }
+.risu-lore-sent.bad { color: #e57373; }
+.risu-lore-phi { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--SmartThemeBorderColor, #666); font-size: .9em; }

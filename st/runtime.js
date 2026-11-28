@@ -17,7 +17,7 @@ import { rerenderAllSoon, renderBackground, refreshAssetCache, stopBgm } from '.
 import { shieldText } from './shield.js';
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
-import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton } from './loreview.js';
+import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton, lastLoreReport, probeOf } from './loreview.js';
 import { busyStart, chatOpenHandled, paintFrame, resetPerf, timed } from './perf.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -43,6 +43,7 @@ function phiFragments(text) {
  */
 function ensureCharacterPhi(msgs) {
     const c = ctx();
+    lastPhi.probe = null; lastPhi.sent = null;
     const char = getCurrentSTCharacter();
     const phi = char?.data?.post_history_instructions ?? '';
     if (!phi.trim()) { lastPhi.status = 'character has no post-history instructions'; return; }
@@ -51,11 +52,12 @@ function ensureCharacterPhi(msgs) {
     const contents = msgs.map(m => (typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p?.text ?? '').join('\n'))).join('\n');
     const frags = phiFragments(phi);
     const resolved = () => risuChatParser(c.substituteParams(phi.replaceAll('{{original}}', '')), { chara: sync().characters[0] }).trim();
-    const found = frags.length ? frags.some(f => contents.includes(f)) : (resolved() && contents.includes(resolved()));
-    if (found) { lastPhi.status = 'included by the preset\'s Post-History Instructions prompt'; return; }
+    const found = frags.length ? frags.find(f => contents.includes(f)) : (resolved() && contents.includes(resolved()) ? resolved() : null);
+    if (found) { lastPhi.status = 'included by the preset\'s Post-History Instructions prompt'; lastPhi.probe = probeOf(found); return; }
     const text = resolved();
     if (!text) { lastPhi.status = 'empty after macros'; return; }
     msgs.push({ role: 'system', content: text });
+    lastPhi.probe = probeOf(text);
     lastPhi.status = 'added by RisuAI Compatibility (the preset has no enabled Post-History Instructions prompt)';
     debug('appended character post-history instructions');
 }
@@ -104,6 +106,7 @@ export async function onMessageSent(mesId) {
 /* ------------------------------------------------------------------ */
 export async function generationInterceptor(coreChat, contextSize, abort, type) {
     clearExtensionPrompts();
+    pendingWi = null;
     lastSysPrompt = null;
     lastLoreActives = [];
     if (type !== 'quiet') setLastLoreReport(null);
@@ -169,6 +172,55 @@ function rebuildCoreChat(coreChat) {
 
 const ROLE_ID = { system: 0, user: 1, assistant: 2, char: 2, bot: 2 };
 
+/*
+ * RisuAI lorebook → prompt.
+ * Chat Completion: entries are handed to SillyTavern's World Info as
+ * constant entries (WORLDINFO_ENTRIES_LOADED), so they land in the preset's
+ * World Info (before/after) slots or at their @@depth, are never trimmed with
+ * old chat history, and are counted as "World Info" in prompt itemization.
+ * Fallback (old SillyTavern / preset without World Info slots): extension
+ * prompts.
+ */
+let pendingWi = null;
+const WI_WORLD = 'RisuAI lorebook';
+const WI_POS = { before: 0, after: 1, atDepth: 4 };
+
+/** Which World Info slots the active Chat Completion preset sends. */
+function wiSlots() {
+    const orders = ctx().chatCompletionSettings?.prompt_order;
+    if (!Array.isArray(orders)) return { before: false, after: false };
+    const order = orders.find(o => String(o.character_id) === '100001') ?? orders[0];
+    const on = new Set((order?.order ?? []).filter(x => x.enabled).map(x => x.identifier));
+    return { before: on.has('worldInfoBefore'), after: on.has('worldInfoAfter') };
+}
+
+function wiRouteAvailable() {
+    const c = ctx();
+    if (c.mainApi !== 'openai' || !c.eventTypes?.WORLDINFO_ENTRIES_LOADED) return false;
+    const slots = wiSlots();
+    return slots.before || slots.after;
+}
+
+function wiEntry(n, content, position, depth = 4, role = 0) {
+    return {
+        uid: `risu-${n}`, world: WI_WORLD, comment: `RisuAI lorebook ${n + 1}`, content,
+        key: [], keysecondary: [], constant: true, selective: false, selectiveLogic: 0,
+        order: n + 1, position, depth, role, disable: false, ignoreBudget: true,
+        excludeRecursion: true, preventRecursion: true, delayUntilRecursion: 0,
+        probability: 100, useProbability: false, group: '', groupOverride: false, groupWeight: 100,
+        scanDepth: null, caseSensitive: null, matchWholeWords: null, useGroupScoring: null,
+        automationId: '', sticky: null, cooldown: null, delay: null, vectorized: false, addMemo: true,
+        characterFilter: undefined, triggers: [], outletName: '',
+    };
+}
+
+/** WORLDINFO_ENTRIES_LOADED: add this generation's RisuAI entries. */
+export function onWorldInfoEntriesLoaded(data) {
+    if (!pendingWi?.length || !Array.isArray(data?.chatLore)) return;
+    data.chatLore.push(...pendingWi.map(e => ({ ...e })));
+}
+export function clearPendingWorldInfo() { pendingWi = null; }
+
 async function injectLorebook(char, chatLength) {
     const c = ctx();
     const hasLore = (char.globalLore?.length || char.chats[char.chatPage].localLore?.length || (sync().__activeModules ?? []).some(m => m.lorebook?.length));
@@ -178,27 +230,50 @@ async function injectLorebook(char, chatLength) {
     catch (e) { console.error('[RisuCompat] lorebook', e); return; }
     const actives = res?.actives ?? [];
     lastLoreActives = actives;
-    try { setLastLoreReport(buildLoreReport(res, greetingOffset(c.chat))); } catch (e) { console.warn('[RisuCompat] lore report', e); }
     const parse = (t) => risuChatParser(resolvePositions(t), { chara: char });
-    const before = [], after = [];
-    const depthGroups = new Map();
+    const resolved = new Map();
+    const placed = [];
     for (const a of actives) {
         if (a.pos?.startsWith('pt_')) continue; // resolved through {{position::}}
-        if (a.inject && !a.inject.lore) { after.push(parse(a.prompt)); continue; }
-        if (a.pos === '' || a.pos === undefined || a.pos === null) { after.push(parse(a.prompt)); continue; }
-        if (a.pos === 'before_desc') { before.push(parse(a.prompt)); continue; }
-        if (a.pos === 'after_desc' || a.pos === 'personality' || a.pos === 'scenario') { after.push(parse(a.prompt)); continue; }
-        let depth = a.depth ?? 0;
-        if (a.pos === 'reverse_depth') depth = Math.max(0, chatLength - depth);
-        const key = `${depth}_${a.role ?? 'system'}`;
-        if (!depthGroups.has(key)) depthGroups.set(key, { depth, role: a.role ?? 'system', items: [] });
-        depthGroups.get(key).items.push(parse(a.prompt));
+        const text = parse(a.prompt);
+        resolved.set(a, text);
+        let slot = 'after';
+        let depth = 0;
+        if (a.pos === 'before_desc') slot = 'before';
+        else if (a.pos === 'depth' || a.pos === 'reverse_depth') {
+            slot = 'depth';
+            depth = a.depth ?? 0;
+            if (a.pos === 'reverse_depth') depth = Math.max(0, chatLength - depth);
+        }
+        if (a.inject && !a.inject.lore) slot = 'after';
+        placed.push({ text, slot, depth, role: a.role ?? 'system' });
+    }
+    try { setLastLoreReport(buildLoreReport(res, greetingOffset(c.chat), resolved)); } catch (e) { console.warn('[RisuCompat] lore report', e); }
+    if (!placed.length) return;
+
+    if (wiRouteAvailable()) {
+        const slots = wiSlots();
+        pendingWi = placed.filter(p => p.text.trim()).map((p, n) => {
+            if (p.slot === 'depth') return wiEntry(n, p.text, WI_POS.atDepth, p.depth, ROLE_ID[p.role] ?? 0);
+            const want = p.slot === 'before' ? 'before' : 'after';
+            const pos = slots[want] ? want : (want === 'before' ? 'after' : 'before');
+            return wiEntry(n, p.text, WI_POS[pos]);
+        });
+        return;
+    }
+
+    const before = [], after = [];
+    const depthGroups = new Map();
+    for (const p of placed) {
+        if (p.slot === 'before') { before.push(p.text); continue; }
+        if (p.slot === 'after') { after.push(p.text); continue; }
+        const key = `${p.depth}_${p.role}`;
+        if (!depthGroups.has(key)) depthGroups.set(key, { depth: p.depth, role: p.role, items: [] });
+        depthGroups.get(key).items.push(p.text);
     }
     if (c.mainApi === 'openai') {
-        // Chat Completion: SillyTavern's prompt itemization subtracts "in prompt"
-        // extension prompts from the character-definition count (shown as a
-        // negative "Prompt" value). Inject at the top of the chat history
-        // instead, where it is counted correctly.
+        // No World Info slot in the preset: put it at the top of the chat
+        // history (an "in prompt" extension prompt breaks itemization).
         const text = [...before, ...after].join('\n\n');
         if (text) c.setExtensionPrompt(PROMPT_KEY + 'lore', text, 1, Math.max(chatLength, 0), false, 0);
     } else {
@@ -260,6 +335,26 @@ export async function onChatCompletionPromptReady(eventData) {
         }
         }, { render: false });
     } catch (e) { console.error('[RisuCompat] editRequest', e); }
+    try { checkDelivery(msgs.map(m => ({ role: m.role, text: typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p?.text ?? '').join('\n') }))); } catch (e) { console.warn('[RisuCompat] delivery check', e); }
+}
+
+/**
+ * Looks for each injected lorebook entry and the post-history instructions
+ * in the prompt as it is sent, so the lorebook popup can say where (or
+ * whether) they ended up.
+ */
+function checkDelivery(parts) {
+    const report = lastLoreReport;
+    const find = (probe) => {
+        if (!probe) return null;
+        for (let i = parts.length - 1; i >= 0; i--) if (parts[i].text.includes(probe)) return { at: i + 1, of: parts.length, role: parts[i].role };
+        return false;
+    };
+    if (report) {
+        for (const e of report.entries) if (e.state === 'injected' && e.probe) e.sent = find(e.probe);
+        report.phi = { status: lastPhi.status, sent: lastPhi.probe ? find(lastPhi.probe) : null };
+    }
+    if (lastPhi.probe) lastPhi.sent = find(lastPhi.probe);
 }
 
 export async function onTextPromptReady(eventData) {
@@ -267,7 +362,10 @@ export async function onTextPromptReady(eventData) {
     eventData.prompt = risuChatParser(resolvePositions(eventData.prompt), { chara: sync().characters[0] });
     if (!pendingMain) return;
     if (lastSysPrompt?.promptend) eventData.prompt += '\n' + lastSysPrompt.promptend;
-    if (!eventData.dryRun) pendingMain = false;
+    if (!eventData.dryRun) {
+        pendingMain = false;
+        try { checkDelivery([{ role: 'prompt', text: eventData.prompt }]); } catch { }
+    }
 }
 
 /* ------------------------------------------------------------------ */
