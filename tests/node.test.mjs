@@ -401,3 +401,40 @@ test('every file name is valid on Windows', () => {
     walk(base.replace(/\/$/, ''));
     assert.deepEqual(bad, []);
 });
+
+test('crypto fallbacks (plain-HTTP LAN access, no crypto.subtle)', async () => {
+    const nodeCrypto = await import('node:crypto');
+    const c = await import(new URL('lib/crypto.js', EXT));
+    for (const n of [0, 1, 55, 56, 63, 64, 65, 1000, 70001]) {
+        const data = nodeCrypto.randomBytes(n);
+        assert.equal(Buffer.from(c.sha256Sync(new Uint8Array(data))).toString('hex'), nodeCrypto.createHash('sha256').update(data).digest('hex'), `sha256 len ${n}`);
+    }
+    const key = new Uint8Array(nodeCrypto.randomBytes(32));
+    for (const n of [1, 15, 16, 17, 100, 4096]) {
+        const pt = new Uint8Array(nodeCrypto.randomBytes(n));
+        const k = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, k, pt));
+        assert.deepEqual(c._internals.aesGcmDecryptJS(key, new Uint8Array(12), ct), pt, `aes len ${n}`);
+    }
+    // Build a .risup and an rcc card while subtle exists, then read them without it.
+    const preset = { name: 'LAN preset', temperature: 55 };
+    const inner = await formats.encryptBuffer(formats.encodeMsgpack(preset), 'risupreset');
+    const file = await formats.encodeRPack(await formats.gzip(formats.encodeMsgpack({ presetVersion: 2, type: 'preset', preset: inner })));
+    const cardJson = JSON.stringify({ spec: 'chara_card_v2', data: { name: 'Secret', description: '', first_mes: 'hi', extensions: {} } });
+    const enc2 = await formats.encryptBuffer(new TextEncoder().encode(cardJson), 'RISU_NONE');
+    const encB64 = png.bytesToBase64(enc2);
+    const hash = Buffer.from(nodeCrypto.createHash('sha256').update(enc2).digest()).toString('hex');
+    const rcc = `rcc||rccv1||${encB64}||${hash}||${Buffer.from(JSON.stringify({ usePassword: false })).toString('base64')}`;
+    const rccPng = png.rewritePngText(tinyPng(), [{ key: 'chara', value: rcc }]);
+    const real = globalThis.crypto;
+    Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: (a) => real.getRandomValues(a) }, configurable: true });
+    try {
+        assert.equal(globalThis.crypto.subtle, undefined);
+        assert.equal((await formats.readRisup(file, 'x.risup')).name, 'LAN preset');
+        assert.equal((await cards.parseCharacterFile(rccPng, 'x.png')).card.data.name, 'Secret');
+        assert.equal(await c.sha256Hex(new TextEncoder().encode('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+        assert.match(shim.v4(), /^[0-9a-f-]{36}$/);
+    } finally {
+        Object.defineProperty(globalThis, 'crypto', { value: real, configurable: true });
+    }
+});

@@ -6,6 +6,7 @@ import { getSettings, saveSettings, getModuleById } from './settings.js';
 import { uploadAsset, sniffExt } from './assets.js';
 import { rerenderAllSoon, renderBackground, refreshAssetCache } from './render.js';
 import { resetScriptCache } from '../risu/scripts.js';
+import { copyText } from '../lib/crypto.js';
 
 const ctx = () => SillyTavern.getContext();
 const IMG = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'];
@@ -100,7 +101,7 @@ function bind(obj, key, { type = 'text', rows = 3, label, options, mono, placeho
 }
 
 function copy(text) {
-    navigator.clipboard?.writeText(text).then(() => globalThis.toastr?.info(`Copied ${text}`, '', { timeOut: 1500 }));
+    copyText(text).then((ok) => ok && globalThis.toastr?.info(`Copied ${text}`, '', { timeOut: 1500 }));
 }
 
 const state = { dirty: false, errors: new Set() };
@@ -508,7 +509,7 @@ function rawTab(m, reopen) {
                     reopen();
                 } catch (e) { err.textContent = 'Invalid JSON: ' + e.message; }
             }),
-            btn('Copy', 'fa-copy', () => navigator.clipboard?.writeText(ta.value)),
+            btn('Copy', 'fa-copy', () => copyText(ta.value)),
             btn('Download', 'fa-download', () => {
                 const a = el('a', { href: URL.createObjectURL(new Blob([ta.value], { type: 'application/json' })), download: `${m.title || 'risu'}-data.json` });
                 a.click();

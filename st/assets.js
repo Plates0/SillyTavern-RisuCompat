@@ -1,6 +1,7 @@
 // Uploading Risu assets to SillyTavern's user file storage (/user/files).
 
 import { bytesToBase64 } from '../lib/png.js';
+import { sha256 } from '../lib/crypto.js';
 
 const ctx = () => SillyTavern.getContext();
 
@@ -42,8 +43,8 @@ function cleanExt(ext) {
 }
 
 async function hashBytes(bytes) {
-    const d = await crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(d).subarray(0, 12), b => b.toString(16).padStart(2, '0')).join('');
+    const d = await sha256(bytes);
+    return Array.from(d.subarray(0, 12), b => b.toString(16).padStart(2, '0')).join('');
 }
 
 const knownUrls = new Set();

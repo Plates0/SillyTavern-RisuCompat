@@ -7,6 +7,7 @@ const ctx = () => ST().getContext();
 const libs = () => ST().libs;
 
 export const EXT_BASE = new URL('../', import.meta.url).href;
+export { sha256Hex } from '../lib/crypto.js';
 export const luaFileUrl = (name) => EXT_BASE + 'lua/' + name;
 
 /* ------------------------------------------------------------------ */

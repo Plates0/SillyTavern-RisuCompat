@@ -218,6 +218,8 @@ export async function importCharacter(parsed, fileName = '') {
         if (triggers.length) parts.push(`${triggers.length} triggers`);
         if (collected.missing.length) parts.push(`${collected.missing.length} missing assets`);
         toast()?.success(`${stData.name} imported${parts.length ? ': ' + parts.join(', ') : ''}`, 'RisuAI');
+        const failed = urls.filter(u => !u).length;
+        if (failed) toast()?.warning(`${failed} of ${urls.length} assets could not be uploaded. Check the browser console for details, then re-import.`, 'RisuAI', { timeOut: 0, extendedTimeOut: 0 });
         if (idx >= 0) {
             const go = await c.callGenericPopup(`<h3>${escapeHtml(stData.name)} imported</h3><p>Open a chat with this character now?</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Open', cancelButton: 'Later' });
             if (go === c.POPUP_RESULT.AFFIRMATIVE) await c.selectCharacterById(idx);

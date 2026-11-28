@@ -91,6 +91,8 @@ function rewriteImports(code, file) {
 const PATCHES = [
     // Svelte rune: asset cache is refreshed by the bridge instead.
     ['parser.js', /\$effect\.root\(\(\)=>\{\n    \$effect\(\(\)=>\{[\s\S]*?\n    \}\);\n\}\);\n/, ''],
+    // SHA-256 must also work on plain-HTTP LAN access, where crypto.subtle is missing.
+    ['parser.js', `return Buffer.from(await crypto.subtle.digest("SHA-256", data)).toString('hex');`, 'return await sha256Hex(data);'],
     // Lua helper files are served from the extension folder.
     ['scriptings.js', "fetch('/lua/' + name)", 'fetch(luaFileUrl(name))'],
     // Python scripting is not available inside SillyTavern.
@@ -116,6 +118,7 @@ for (const [src, dst] of Object.entries(FILES)) {
     code = rewriteImports(code, src);
     code = applyPatches(dst, code);
     if (dst === 'parser.js') {
+        code = code.replace("from './shim.js';", "from './shim.js';\nimport { sha256Hex } from './shim.js';");
         // Used by the macro shield to tell RisuAI CBS apart from SillyTavern macros.
         code += `\nexport function isRisuCBSName(name) {\n    initMatcher();\n    return matcherMap.has(String(name).toLocaleLowerCase().replace(/[\\s_-]/g, ''));\n}\n`;
     }
