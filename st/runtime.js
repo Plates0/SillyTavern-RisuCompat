@@ -15,7 +15,7 @@ import { isActive, sync, commit, markDirty, greetingOffset, runOp } from './brid
 import { getSettings, debug } from './settings.js';
 import { rerenderAllSoon, renderBackground, refreshAssetCache, stopBgm } from './render.js';
 import { shieldText } from './shield.js';
-import { getCurrentSTCharacter } from './bridge.js';
+import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -26,6 +26,37 @@ let processedHistory = new Set();
 let resendGuard = 0;
 /** True between the interceptor of a normal generation and its final prompt. */
 let pendingMain = false;
+/** What happened to the character's post-history instructions in the last prompt (for Diagnostics). */
+export const lastPhi = { status: 'no prompt built yet' };
+
+function phiFragments(text) {
+    return String(text).split(/\{\{[\s\S]*?\}\}/).map(x => x.trim()).filter(x => x.length >= 12)
+        .sort((a, b) => b.length - a.length).map(x => x.slice(0, 80));
+}
+
+/**
+ * RisuAI always applies a character's global note. SillyTavern only does when
+ * the preset has an enabled Post-History Instructions prompt; if it didn't
+ * make it into the prompt, append it where SillyTavern would have put it.
+ */
+function ensureCharacterPhi(msgs) {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    const phi = char?.data?.post_history_instructions ?? '';
+    if (!phi.trim()) { lastPhi.status = 'character has no post-history instructions'; return; }
+    if (!getRisuData(char)) { lastPhi.status = 'not a RisuAI character (left to SillyTavern)'; return; }
+    if (!c.powerUserSettings?.prefer_character_jailbreak) { lastPhi.status = 'skipped: "Prefer Char. Instructions" is off'; return; }
+    const contents = msgs.map(m => (typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p?.text ?? '').join('\n'))).join('\n');
+    const frags = phiFragments(phi);
+    const resolved = () => risuChatParser(c.substituteParams(phi.replaceAll('{{original}}', '')), { chara: sync().characters[0] }).trim();
+    const found = frags.length ? frags.some(f => contents.includes(f)) : (resolved() && contents.includes(resolved()));
+    if (found) { lastPhi.status = 'included by the preset\'s Post-History Instructions prompt'; return; }
+    const text = resolved();
+    if (!text) { lastPhi.status = 'empty after macros'; return; }
+    msgs.push({ role: 'system', content: text });
+    lastPhi.status = 'added by RisuAI Compatibility (the preset has no enabled Post-History Instructions prompt)';
+    debug('appended character post-history instructions');
+}
 
 function clearExtensionPrompts() {
     const c = ctx();
@@ -207,6 +238,7 @@ export async function onChatCompletionPromptReady(eventData) {
         else if (Array.isArray(m.content)) for (const part of m.content) if (part?.type === 'text') part.text = finalParse(part.text, m.role);
     }
     if (!pendingMain) return; // e.g. generateRaw calls from scripts or other extensions
+    try { ensureCharacterPhi(msgs); } catch (e) { console.error('[RisuCompat] post-history instructions', e); }
     if (lastSysPrompt?.promptend) msgs.push({ role: 'system', content: lastSysPrompt.promptend });
     if (eventData.dryRun) return;
     pendingMain = false;

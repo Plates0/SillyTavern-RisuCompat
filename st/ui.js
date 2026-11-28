@@ -474,6 +474,7 @@ async function openDiagnostics() {
             add('Lua engine', 'loaded OK');
         } catch (e) { add('Lua engine', 'FAILED: ' + e.message); }
     }
+    try { const { lastPhi } = await import('./runtime.js'); add('Post-history instructions (last prompt)', lastPhi.status); } catch { }
     const first = c.chat?.[0];
     if (first && !first.is_user) add('Greeting has RisuAI syntax', /\{\{[#/:]/.test(first.mes ?? '') ? 'yes' : 'no');
     const rendered = document.querySelectorAll('#chat .mes_text.risu-rendered').length;

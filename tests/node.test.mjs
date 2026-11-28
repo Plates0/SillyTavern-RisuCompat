@@ -448,3 +448,46 @@ test('crypto fallbacks (plain-HTTP LAN access, no crypto.subtle)', async () => {
         Object.defineProperty(globalThis, 'crypto', { value: real, configurable: true });
     }
 });
+
+test('post-history instructions: preset slot + safety net', async () => {
+    const { convertRisuPreset } = await import(new URL('st/importer.js', EXT));
+    const order = (st) => st.prompt_order[0].order.map(o => o.identifier);
+    // RisuAI template with a Global Note item → SillyTavern's Post-History Instructions slot
+    const a = convertRisuPreset({ promptTemplate: [{ type: 'plain', type2: 'main', text: 'M', role: 'system' }, { type: 'chat', rangeStart: 0, rangeEnd: 'end' }, { type: 'plain', type2: 'globalNote', text: 'GN text', role: 'system' }] });
+    assert.equal(order(a).at(-1), 'jailbreak');
+    assert.equal(a.prompts.find(p => p.identifier === 'jailbreak').content, 'GN text');
+    // No Global Note item → empty slot still created
+    const b = convertRisuPreset({ promptTemplate: [{ type: 'chat', rangeStart: 0, rangeEnd: 'end' }] });
+    assert.ok(order(b).includes('jailbreak'));
+    // Legacy format
+    const l = convertRisuPreset({ mainPrompt: 'M', globalNote: 'legacy GN', jailbreak: 'JB', jailbreakToggle: false });
+    assert.equal(l.prompts.find(p => p.identifier === 'jailbreak').content, 'legacy GN');
+    assert.equal(l.prompt_order[0].order.find(o => l.prompts.find(p => p.identifier === o.identifier)?.content === 'JB').enabled, false);
+
+    const rt = await import(new URL('st/runtime.js', EXT));
+    const settings = await import(new URL('st/settings.js', EXT));
+    settings.getSettings().enabled = true;
+    setupCharacter({}, [{ u: 1, t: 'hello' }]);
+    characters[0].data.post_history_instructions = 'Always reply to {{user}} in short sentences, max three.';
+    ctx.powerUserSettings.prefer_character_jailbreak = true;
+    const run = async (msgs) => {
+        await rt.generationInterceptor(stChat.map(m => ({ ...m })), 8000, () => { }, 'normal');
+        const ev = { chat: msgs, dryRun: false };
+        await rt.onChatCompletionPromptReady(ev);
+        return ev.chat;
+    };
+    // Preset slot missing: appended
+    let out = await run([{ role: 'system', content: 'main' }, { role: 'user', content: 'hello' }]);
+    assert.equal(out.at(-1).content, 'Always reply to Tester in short sentences, max three.');
+    assert.match(rt.lastPhi.status, /added by RisuAI Compatibility/);
+    // Preset slot present (SillyTavern already included it): not duplicated
+    out = await run([{ role: 'system', content: 'main' }, { role: 'user', content: 'hello' }, { role: 'system', content: 'Always reply to Tester in short sentences, max three.' }]);
+    assert.equal(out.filter(m => /short sentences/.test(m.content)).length, 1);
+    assert.match(rt.lastPhi.status, /included by the preset/);
+    // "Prefer Char. Instructions" off: respected
+    ctx.powerUserSettings.prefer_character_jailbreak = false;
+    out = await run([{ role: 'user', content: 'hello' }]);
+    assert.ok(!out.some(m => /short sentences/.test(m.content)));
+    ctx.powerUserSettings.prefer_character_jailbreak = true;
+    delete characters[0].data.post_history_instructions;
+});

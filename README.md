@@ -137,6 +137,14 @@ copy `dist/index.js` and `dist/glue.wasm` from the
 
 ## Known differences from RisuAI
 
+- **Global note / post-history instructions.** A character's RisuAI global
+  note is its Post-History Instructions. Converted presets map RisuAI's
+  "Global Note" item to SillyTavern's Post-History Instructions prompt. If
+  your preset has no enabled Post-History Instructions prompt, the extension
+  appends the character's instructions at the end of the prompt, like RisuAI
+  would, as long as "Prefer Char. Instructions" is on. Diagnostics shows what
+  happened in the last prompt. Text appended this way isn't counted in prompt
+  itemization.
 - **Prompt layout comes from SillyTavern.** Your SillyTavern preset decides the
   order of the prompt. RisuAI presets are converted to a Chat Completion preset
   on import, but items with an inner format, the memory item and author's-note

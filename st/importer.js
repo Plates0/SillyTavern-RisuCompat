@@ -331,6 +331,15 @@ export function convertRisuPreset(p) {
     };
     const addMarker = (id) => { if (!order.some(o => o.identifier === id)) order.push({ identifier: id, enabled: true }); };
     const roleOf = (r) => (r === 'bot' ? 'assistant' : r === 'user' ? 'user' : 'system');
+    // RisuAI's "Global Note" slot is what a character's global note replaces;
+    // SillyTavern's equivalent is the Post-History Instructions ('jailbreak') prompt.
+    let phiSet = false;
+    const addPhi = (content, role = 'system', name = 'Post-History Instructions (RisuAI Global Note)') => {
+        if (phiSet) { addCustom(name, content, role); return; }
+        prompts.push({ identifier: 'jailbreak', name, role, content: content ?? '', system_prompt: true, forbid_overrides: false });
+        order.push({ identifier: 'jailbreak', enabled: true });
+        phiSet = true;
+    };
     let mainSet = false;
     if (Array.isArray(p.promptTemplate) && p.promptTemplate.length) {
         p.promptTemplate.forEach((it, i) => {
@@ -340,6 +349,8 @@ export function convertRisuPreset(p) {
                         prompts.push({ identifier: 'main', name: it.name || 'Main Prompt', role: roleOf(it.role), content: it.text ?? '', system_prompt: true });
                         order.push({ identifier: 'main', enabled: true });
                         mainSet = true;
+                    } else if (it.type2 === 'globalNote') {
+                        addPhi(it.text ?? '', roleOf(it.role), it.name || undefined);
                     } else {
                         addCustom(it.name || `${it.type} ${i + 1}`, it.text ?? '', roleOf(it.role));
                     }
@@ -358,6 +369,9 @@ export function convertRisuPreset(p) {
             }
         });
         if (!order.some(o => o.identifier === 'chatHistory')) { addMarker('dialogueExamples'); addMarker('chatHistory'); }
+        // RisuAI templates without a Global Note item: SillyTavern still needs
+        // the slot, or character post-history instructions are never sent.
+        if (!phiSet) addPhi('');
     } else {
         const fo = p.formatingOrder ?? ['main', 'description', 'personaPrompt', 'chats', 'lastChat', 'jailbreak', 'lorebook', 'globalNote', 'authorNote'];
         for (const f of fo) {
@@ -366,9 +380,10 @@ export function convertRisuPreset(p) {
             else if (f === 'personaPrompt') MARKERS.persona.forEach(addMarker);
             else if (f === 'lorebook') MARKERS.lorebook.forEach(addMarker);
             else if (f === 'chats') { addMarker('dialogueExamples'); addMarker('chatHistory'); }
-            else if (f === 'jailbreak' && p.jailbreak) { prompts.push({ identifier: 'jailbreak', name: 'Post-History Instructions', role: 'system', content: p.jailbreak, system_prompt: true }); order.push({ identifier: 'jailbreak', enabled: true }); }
-            else if (f === 'globalNote' && p.globalNote) addCustom('Global Note', p.globalNote);
+            else if (f === 'jailbreak' && p.jailbreak) { addCustom('Jailbreak', p.jailbreak); order.at(-1).enabled = !!p.jailbreakToggle; }
+            else if (f === 'globalNote') addPhi(p.globalNote ?? '');
         }
+        if (!phiSet) addPhi('');
     }
     const pct = (v, d) => (typeof v === 'number' ? v / 100 : d);
     return {

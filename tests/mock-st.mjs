@@ -8,6 +8,7 @@ export const characters = [];
 export const calls = [];
 const ctx = {
   getCurrentChatId: () => 'chat-1',
+  substituteParams: (s) => String(s).replace(/{{user}}/gi, 'Tester').replace(/{{char}}/gi, 'Bot'),
   chat: stChat, characters, characterId: 0, groupId: null, name1: 'Tester', name2: 'Bot',
   chatMetadata: meta, extensionSettings, maxContext: 8192, mainApi: 'openai',
   chatCompletionSettings: { chat_completion_source: 'openai' },
