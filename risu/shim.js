@@ -230,6 +230,7 @@ export async function alertConfirm(msg) {
     const res = await c.callGenericPopup(escapeHtml(String(msg)), c.POPUP_TYPE.CONFIRM);
     return res === c.POPUP_RESULT.AFFIRMATIVE;
 }
+/** RisuAI's choice popup: a stack of full-width buttons, one per option. */
 export async function alertSelect(options, display) {
     const c = ctx();
     return new Promise((resolve) => {
@@ -237,19 +238,23 @@ export async function alertSelect(options, display) {
         wrap.className = 'risu-compat-select';
         if (display) {
             const d = document.createElement('div');
-            d.innerHTML = escapeHtml(display);
+            d.className = 'risu-compat-select-display';
+            d.textContent = display;
             wrap.append(d);
         }
         let popup;
+        let chosen = false;
         options.forEach((opt, i) => {
-            const b = document.createElement('div');
-            b.className = 'menu_button risu-compat-select-option';
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'risu-compat-select-option';
             b.textContent = opt;
-            b.addEventListener('click', () => { resolve(i.toString()); popup?.complete(c.POPUP_RESULT.AFFIRMATIVE); });
+            b.addEventListener('click', () => { chosen = true; resolve(i.toString()); popup?.complete(c.POPUP_RESULT.AFFIRMATIVE); });
             wrap.append(b);
         });
-        popup = new c.Popup(wrap, c.POPUP_TYPE.TEXT, '', { okButton: false, cancelButton: 'Cancel' });
-        popup.show().then(() => resolve(''));
+        // Like RisuAI there are no extra buttons; Escape still closes it.
+        popup = new c.Popup(wrap, c.POPUP_TYPE.TEXT, '', { okButton: false, cancelButton: false, allowVerticalScrolling: true });
+        popup.show().then(() => { if (!chosen) resolve(''); });
     });
 }
 function escapeHtml(s) {

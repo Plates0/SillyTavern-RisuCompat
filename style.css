@@ -160,7 +160,25 @@ body.risu-compat-fixed-ui #chat {
 .risu-toggle-popup .risu-toggle-row > span { flex: 1; }
 .risu-toggle-popup details { border: 1px solid var(--SmartThemeBorderColor); border-radius: 6px; padding: 0.25rem 0.5rem; }
 
-.risu-compat-select { display: flex; flex-direction: column; gap: 0.4rem; }
+.risu-compat-select { display: flex; flex-direction: column; gap: 0.6rem; width: min(28rem, 80vw); max-width: 100%; margin: 0 auto; }
+.risu-compat-select-display { white-space: pre-wrap; text-align: center; margin-bottom: 0.25rem; }
+.risu-compat-select-option {
+    display: block;
+    width: 100%;
+    padding: 0.65rem 1rem;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    background: var(--black30a);
+    color: var(--SmartThemeBodyColor);
+    font: inherit;
+    text-align: center;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.risu-compat-select-option:hover, .risu-compat-select-option:focus-visible { background: var(--white20a); outline: none; border-color: var(--SmartThemeQuoteColor); }
+/* SillyTavern's .menu_button is width:min-content, which wraps labels word by word */
+.risu-ed-tab, .risu-realm .menu_button, .risu-compat-settings .menu_button_icon { width: auto; white-space: nowrap; }
 .risu-var-table { width: 100%; border-collapse: collapse; text-align: left; }
 .risu-var-table td, .risu-var-table th { border-bottom: 1px solid var(--SmartThemeBorderColor); padding: 0.25rem; vertical-align: top; }
 .risu-var-table code { white-space: pre-wrap; word-break: break-word; }
