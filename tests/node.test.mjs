@@ -507,6 +507,12 @@ test('auxiliary models route through Connection Manager profiles', async () => {
     s.auxModels = { default: '' };
 });
 
+test('version shown in Diagnostics matches manifest.json', () => {
+    const m = JSON.parse(fs.readFileSync(new URL('manifest.json', EXT), 'utf8'));
+    const src = fs.readFileSync(new URL('st/perf.js', EXT), 'utf8');
+    assert.equal(src.match(/CODE_VERSION = '([^']+)'/)[1], m.version);
+});
+
 test('every file name is valid on Windows', () => {
     const root = new URL('../', import.meta.url).pathname.replace(/\/ext\/?$/, '/');
     const base = fs.existsSync(new URL('manifest.json', EXT)) ? new URL('.', EXT).pathname : root;
@@ -590,11 +596,16 @@ test('post-history instructions: preset slot + safety net', async () => {
     // Preset slot missing: appended
     let out = await run([{ role: 'system', content: 'main' }, { role: 'user', content: 'hello' }]);
     assert.equal(out.at(-1).content, 'Always reply to Tester in short sentences, max three.');
-    assert.match(rt.lastPhi.status, /added by RisuAI Compatibility/);
+    assert.match(rt.lastPhi.status, /added at the end by RisuAI Compatibility/);
     // Preset slot present (SillyTavern already included it): not duplicated
     out = await run([{ role: 'system', content: 'main' }, { role: 'user', content: 'hello' }, { role: 'system', content: 'Always reply to Tester in short sentences, max three.' }]);
     assert.equal(out.filter(m => /short sentences/.test(m.content)).length, 1);
-    assert.match(rt.lastPhi.status, /included by the preset/);
+    assert.match(rt.lastPhi.status, /sent by the preset/);
+    assert.deepEqual(rt.lastPhi.sent, { at: 3, of: 3, role: 'system' });
+    // Same text with different spacing/line breaks still counts as sent (no duplicate)
+    out = await run([{ role: 'user', content: 'hello' }, { role: 'system', content: 'Always reply to Tester in short\nsentences,  max three' }]);
+    assert.equal(out.length, 2);
+    assert.match(rt.lastPhi.status, /sent by the preset/);
     // "Prefer Char. Instructions" off: respected
     ctx.powerUserSettings.prefer_character_jailbreak = false;
     out = await run([{ role: 'user', content: 'hello' }]);

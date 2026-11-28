@@ -29,7 +29,7 @@ let resendGuard = 0;
 /** True between the interceptor of a normal generation and its final prompt. */
 let pendingMain = false;
 /** What happened to the character's post-history instructions in the last prompt (for Diagnostics). */
-export const lastPhi = { status: 'no prompt built yet' };
+export const lastPhi = { status: 'no message sent since this page was loaded' };
 
 function phiFragments(text) {
     return String(text).split(/\{\{[\s\S]*?\}\}/).map(x => x.trim()).filter(x => x.length >= 12)
@@ -42,24 +42,42 @@ function phiFragments(text) {
  * make it into the prompt, append it where SillyTavern would have put it.
  */
 function ensureCharacterPhi(msgs) {
-    const c = ctx();
     lastPhi.probe = null; lastPhi.sent = null; lastPhi.preview = '';
+    try {
+        ensureCharacterPhiInner(msgs);
+    } catch (e) {
+        lastPhi.status = 'check failed: ' + (e?.message ?? e);
+        console.error('[RisuCompat] post-history instructions', e);
+    }
+}
+
+function ensureCharacterPhiInner(msgs) {
+    const c = ctx();
     const char = getCurrentSTCharacter();
-    const phi = char?.data?.post_history_instructions ?? '';
-    if (!phi.trim()) { lastPhi.status = 'character has no post-history instructions'; return; }
+    const phi = String(char?.data?.post_history_instructions ?? '');
+    if (!phi.trim()) { lastPhi.status = 'this character has no post-history instructions (global note)'; return; }
     if (!getRisuData(char)) { lastPhi.status = 'not a RisuAI character (left to SillyTavern)'; return; }
-    if (!c.powerUserSettings?.prefer_character_jailbreak) { lastPhi.status = 'skipped: "Prefer Char. Instructions" is off'; return; }
-    const contents = msgs.map(m => (typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p?.text ?? '').join('\n'))).join('\n');
-    const frags = phiFragments(phi);
-    const resolved = () => risuChatParser(c.substituteParams(phi.replaceAll('{{original}}', '')), { chara: sync().characters[0] }).trim();
-    try { lastPhi.preview = resolved().slice(0, 3000); } catch { lastPhi.preview = ''; }
-    const found = frags.length ? frags.find(f => contents.includes(f)) : (resolved() && contents.includes(resolved()) ? resolved() : null);
-    if (found) { lastPhi.status = 'included by the preset\'s Post-History Instructions prompt'; lastPhi.probe = probeOf(found); return; }
+    if (!c.powerUserSettings?.prefer_character_jailbreak) { lastPhi.status = 'not sent: "Prefer Char. Instructions" is off'; return; }
+    const contents = normalizeForMatch(msgs.map(m => (typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map(p => p?.text ?? '').join('\n') : '')).join('\n'));
+    let resolvedText = null;
+    const resolved = () => {
+        if (resolvedText === null) {
+            let t = phi.replaceAll('{{original}}', '');
+            try { t = c.substituteParams(t); } catch (e) { console.warn('[RisuCompat] substituteParams on post-history instructions', e); }
+            resolvedText = risuChatParser(t, { chara: sync().characters[0] }).trim();
+        }
+        return resolvedText;
+    };
+    lastPhi.preview = resolved().slice(0, 3000);
+    const frags = phiFragments(phi).map(normalizeForMatch).filter(f => f.length >= 10);
+    const whole = normalizeForMatch(resolved());
+    const found = frags.find(f => contents.includes(f.slice(0, 60))) ?? (whole && contents.includes(whole.slice(0, 60)) ? whole : null);
+    if (found) { lastPhi.status = 'sent by the preset\'s Post-History Instructions prompt'; lastPhi.probe = [found.slice(0, 60)]; return; }
     const text = resolved();
-    if (!text) { lastPhi.status = 'empty after macros'; return; }
+    if (!text) { lastPhi.status = 'empty after RisuAI syntax and toggles were applied (nothing to send)'; return; }
     msgs.push({ role: 'system', content: text });
     lastPhi.probe = probeOf(text);
-    lastPhi.status = 'added by RisuAI Compatibility (the preset has no enabled Post-History Instructions prompt)';
+    lastPhi.status = 'added at the end by RisuAI Compatibility (the preset has no enabled Post-History Instructions prompt)';
     debug('appended character post-history instructions');
 }
 
@@ -367,7 +385,15 @@ export async function onTextPromptReady(eventData) {
     if (lastSysPrompt?.promptend) eventData.prompt += '\n' + lastSysPrompt.promptend;
     if (!eventData.dryRun) {
         pendingMain = false;
-        try { checkDelivery([{ role: 'prompt', text: eventData.prompt }]); } catch { }
+        try {
+            const phi = String(getCurrentSTCharacter()?.data?.post_history_instructions ?? '').trim();
+            const frags = phiFragments(phi).map(normalizeForMatch).filter(f => f.length >= 10);
+            lastPhi.probe = frags.length ? [frags[0].slice(0, 60)] : null;
+            lastPhi.sent = null;
+            lastPhi.status = !phi ? 'this character has no post-history instructions (global note)'
+                : 'Text Completion: SillyTavern sends them only when the System Prompt is enabled in Advanced Formatting';
+            checkDelivery([{ role: 'prompt', text: eventData.prompt }]);
+        } catch { }
     }
 }
 

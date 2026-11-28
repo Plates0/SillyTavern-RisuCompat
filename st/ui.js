@@ -4,7 +4,7 @@ import { getSettings, saveSettings, getModuleById } from './settings.js';
 import { importRisuFile } from './importer.js';
 import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync } from './bridge.js';
 import { rerenderAllSoon, renderBackground } from './render.js';
-import { perfReport } from './perf.js';
+import { perfReport, pageWeightLines, busy, busyStart, paintFrame, CODE_VERSION, extVersion } from './perf.js';
 import { openCharacterEditor, openModuleEditor } from './editor.js';
 import { AUX_JOBS, listProfiles, connectionManagerAvailable } from './auxmodels.js';
 import { openRealmBrowser } from './realm.js';
@@ -102,7 +102,12 @@ export function renderSettingsPanel() {
     const root = document.getElementById('risu_compat_settings');
     root.querySelector('#risu_compat_import').addEventListener('click', pickAndImport);
     root.querySelector('#risu_compat_realm').addEventListener('click', () => openRealmBrowser().catch(e => globalThis.toastr?.error(e.message, 'RisuRealm')));
-    root.querySelectorAll('[data-risu-setting]').forEach(el => el.addEventListener('change', () => {
+    root.querySelectorAll('[data-risu-setting]').forEach(el => el.addEventListener('change', async () => {
+        // Show the indicator (and let it paint) first: on heavy pages the
+        // restyle after a switch can freeze the page for a while.
+        const end = busyStart('Applying…');
+        await paintFrame();
+        setTimeout(end, 0);
         s[el.dataset.risuSetting] = el.checked;
         saveSettings();
         document.body.classList.toggle('risu-compat-fixed-ui', isActive() && s.fixedUI);
@@ -479,8 +484,8 @@ export async function openPerformanceReport() {
     const wrap = document.createElement('div');
     wrap.innerHTML = '<p>Where the time went since this chat was opened. Copy it when reporting a slow bot.</p>';
     const ta = document.createElement('textarea');
-    ta.className = 'text_pole'; ta.rows = 18; ta.style.width = '100%'; ta.readOnly = true;
-    ta.value = perfReport(botStats());
+    ta.className = 'text_pole'; ta.rows = 20; ta.style.width = '100%'; ta.readOnly = true;
+    ta.value = await busy('Measuring the page…', async () => { await paintFrame(); return perfReport([...botStats(), ...pageWeightLines()]); });
     wrap.append(ta);
     await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close' });
 }
@@ -492,6 +497,7 @@ async function openDiagnostics() {
     const { isMacroEngineExperimental } = await import('./shield.js');
     const lines = [];
     const add = (k, v) => lines.push(`${k}: ${v}`);
+    add('RisuCompat version running', CODE_VERSION + (extVersion !== CODE_VERSION && extVersion !== '?' ? ` — installed files are ${extVersion}, reload the page` : ''));
     add('Extension active for this chat', isActive());
     add('SillyTavern macro engine', isMacroEngineExperimental() ? 'new (shielded)' : 'legacy');
     add('Character', `${char?.name} (${char?.avatar})${char?.shallow ? ' [shallow]' : ''}`);
@@ -521,7 +527,7 @@ async function openDiagnostics() {
     const rendered = document.querySelectorAll('#chat .mes_text.risu-rendered').length;
     add('Messages rendered by RisuAI pipeline', `${rendered} / ${document.querySelectorAll('#chat .mes').length}`);
     add('Recent errors', recentErrors.length ? '\n  ' + recentErrors.join('\n  ') : 'none');
-    lines.push('', '--- Performance ---', perfReport(botStats()));
+    lines.push('', '--- Performance ---', perfReport([...botStats(), ...pageWeightLines()]));
     const text = lines.join('\n');
     const wrap = document.createElement('div');
     wrap.innerHTML = '<p>Copy this when reporting a problem:</p>';

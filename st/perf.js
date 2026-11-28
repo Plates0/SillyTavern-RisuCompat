@@ -15,6 +15,11 @@ import { getSettings } from './settings.js';
 
 const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extensions/third-party/SillyTavern-RisuCompat/
 
+/** Version of the code that is actually running (catches a stale browser cache after an update). */
+export let extVersion = '?';
+fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
+export const CODE_VERSION = '0.4.11';
+
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
 /* ------------------------------------------------------------------ */
@@ -31,11 +36,40 @@ let sinceLabel = 'page load';
 const frames = { count: 0, total: 0, blocking: 0, styleLayout: 0, worst: [], byScript: new Map(), api: 'none' };
 let lastLongFrameEnd = 0;
 
+/*
+ * Event-loop lag monitor: works in every browser (Safari has no Long
+ * Animation Frames API). A 100 ms timer that fires late means the page
+ * was frozen for that long — by scripts or by style/layout work.
+ */
+const lag = { count: 0, total: 0, worst: [] };
+let lagTimer = null;
+function startLagMonitor() {
+    if (lagTimer) return;
+    let expected = performance.now() + 100;
+    const tick = () => {
+        const now = performance.now();
+        const late = now - expected;
+        if (late > 50) {
+            lag.count++;
+            lag.total += late;
+            lag.worst.push({ at: now - late - since, duration: late });
+            lag.worst.sort((a, b) => b.duration - a.duration);
+            if (lag.worst.length > 5) lag.worst.length = 5;
+            if (late > 100) lastLongFrameEnd = Math.max(lastLongFrameEnd, now);
+        }
+        expected = performance.now() + 100;
+        lagTimer = setTimeout(tick, 100);
+    };
+    lagTimer = setTimeout(tick, 100);
+}
+
 /** Starts a new measuring window (called when a chat opens). */
 export function resetPerf(label) {
     since = performance.now();
     sinceLabel = label;
     perfStats.clear();
+    lag.count = lag.total = 0;
+    lag.worst = [];
     frames.count = frames.total = frames.blocking = frames.styleLayout = 0;
     frames.worst = [];
     frames.byScript.clear();
@@ -67,6 +101,7 @@ function recordWorst(entry) {
 
 let perfObserver = null;
 export function startPerfObserver() {
+    startLagMonitor();
     if (perfObserver || typeof PerformanceObserver === 'undefined') return;
     const types = PerformanceObserver.supportedEntryTypes ?? [];
     try {
@@ -118,11 +153,13 @@ const fmt = (ms) => ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) 
 export function perfReport(extra = []) {
     const lines = [];
     const elapsed = performance.now() - since;
+    lines.push(`RisuCompat ${CODE_VERSION}${extVersion !== CODE_VERSION && extVersion !== '?' ? ` (installed files are ${extVersion}: reload the page to run them)` : ''}`);
     lines.push(`Measured since ${sinceLabel}, ${fmt(elapsed)} ago`);
     lines.push(`Browser: ${navigator.userAgent}`);
     for (const l of extra) lines.push(l);
+    lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} at +${fmt(w.at)}`).join(', ')}` : ''}`);
     if (frames.api === 'none') {
-        lines.push('Frozen-frame tracking: not supported by this browser');
+        lines.push('Frozen-frame attribution: not supported by this browser');
     } else {
         lines.push(`Frozen frames (${frames.api}): ${frames.count}, total ${fmt(frames.total)}, blocking ${fmt(frames.blocking)}`);
         if (frames.api === 'long-animation-frame') {
@@ -141,6 +178,105 @@ export function perfReport(extra = []) {
     if (!steps.length) lines.push('  none yet');
     for (const [k, v] of steps.slice(0, 20)) lines.push(`  ${k}: ${fmt(v.total)} · ${v.n}× · ${fmt(v.max)}`);
     return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------ */
+/* Page weight: how expensive is it for the browser to restyle the page? */
+/* ------------------------------------------------------------------ */
+function median(a) { const b = [...a].sort((x, y) => x - y); return b[Math.floor(b.length / 2)] ?? 0; }
+
+/** Time for one full style recalculation, and for one full re-layout. */
+function timeRestyle() {
+    const root = document.documentElement;
+    const body = document.body;
+    void body.offsetHeight;
+    const t0 = performance.now();
+    root.style.setProperty('--risu-restyle-probe', String(Math.random()));
+    void body.offsetHeight;
+    const t1 = performance.now();
+    const w = body.style.width;
+    body.style.width = 'calc(100% - 1px)';
+    void body.offsetHeight;
+    body.style.width = w;
+    void body.offsetHeight;
+    const t2 = performance.now();
+    return { style: t1 - t0, layout: (t2 - t1) / 2 };
+}
+
+function measure(n = 3) {
+    const r = [];
+    for (let i = 0; i < n; i++) r.push(timeRestyle());
+    return { style: median(r.map(x => x.style)), layout: median(r.map(x => x.layout)) };
+}
+
+function risuSheets() {
+    return [...document.querySelectorAll('#risu-compat-bg style, #chat .risu-chattext style')].map(el => el.sheet).filter(Boolean);
+}
+
+/**
+ * Measures restyle/layout cost of the page as it is, without the bot's CSS,
+ * and without the bot's content. Freezes the page briefly; restores everything.
+ */
+export function measurePageWeight() {
+    const sheets = risuSheets();
+    const hidden = [...document.querySelectorAll('#risu-compat-bg, #chat .risu-chattext')];
+    const out = {};
+    const wasDisabled = sheets.map(s => s.disabled);
+    const wasDisplay = hidden.map(el => el.style.display);
+    try {
+        out.asIs = measure();
+        sheets.forEach(s => { s.disabled = true; });
+        out.noCss = measure();
+        hidden.forEach(el => { el.style.display = 'none'; });
+        out.noContent = measure();
+    } finally {
+        sheets.forEach((s, i) => { s.disabled = wasDisabled[i]; });
+        hidden.forEach((el, i) => { el.style.display = wasDisplay[i]; });
+    }
+    return out;
+}
+
+/** Counts CSS features that are known to be slow, especially in Safari. */
+export function scanBotCss() {
+    const css = [...document.querySelectorAll('#risu-compat-bg style, #chat .risu-chattext style')].map(el => el.textContent).join('\n');
+    const inline = [...document.querySelectorAll('#risu-compat-bg [style], #chat .risu-chattext [style]')].map(el => el.getAttribute('style')).join(';');
+    const all = css + '\n' + inline;
+    const count = (re) => (all.match(re) ?? []).length;
+    const blurs = [...all.matchAll(/blur\(\s*([\d.]+)px/g)].map(m => Number(m[1]));
+    return {
+        kb: Math.round(all.length / 1024),
+        rules: (css.match(/\{/g) ?? []).length,
+        backdrop: count(/backdrop-filter\s*:/g),
+        filter: count(/(?<!backdrop-)filter\s*:/g),
+        maxBlur: blurs.length ? Math.max(...blurs) : 0,
+        has: count(/:has\(/g),
+        animations: count(/animation(-name)?\s*:/g),
+        infinite: count(/infinite/g),
+        shadows: count(/box-shadow\s*:/g),
+        blend: count(/mix-blend-mode\s*:/g),
+        fixed: count(/position\s*:\s*fixed/g),
+        universal: count(/(^|[\s,>{}])\*\s*[{,:]/g),
+        images: count(/url\(/g),
+        imports: count(/@import/g),
+    };
+}
+
+export function pageWeightLines() {
+    const lines = [];
+    const n = (sel) => document.querySelectorAll(sel).length;
+    const total = document.getElementsByTagName('*').length;
+    const chat = n('#chat *'), bg = n('#risu-compat-bg *'), chars = n('#rm_print_characters_block *');
+    lines.push(`Elements: ${total} total — chat ${chat}, RisuAI background ${bg}, character list ${chars}, rest ${total - chat - bg - chars}`);
+    const c = scanBotCss();
+    lines.push(`Bot CSS on screen: ${c.kb} KB, ~${c.rules} rules; backdrop-filter ${c.backdrop}, filter ${c.filter}${c.maxBlur ? ` (max blur ${c.maxBlur}px)` : ''}, :has() ${c.has}, animations ${c.animations} (${c.infinite} infinite), box-shadow ${c.shadows}, blend modes ${c.blend}, position:fixed ${c.fixed}, universal * ${c.universal}, images ${c.images}, @import ${c.imports}`);
+    try {
+        const w = measurePageWeight();
+        const f = (x) => `restyle ${fmt(x.style)}, relayout ${fmt(x.layout)}`;
+        lines.push(`One full page update: as is ${f(w.asIs)} · without bot CSS ${f(w.noCss)} · without bot content ${f(w.noContent)}`);
+    } catch (e) {
+        lines.push('Page update timing failed: ' + e.message);
+    }
+    return lines;
 }
 
 /* ------------------------------------------------------------------ */

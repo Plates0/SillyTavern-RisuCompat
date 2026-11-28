@@ -139,7 +139,10 @@ caused them: RisuCompat, SillyTavern, another extension, or the browser laying
 out the page. It also shows how long each RisuCompat step took: rendering
 messages and the background, triggers and Lua. Include it when reporting a
 slow bot. Chrome and Edge, including on Android, attribute frozen frames;
-other browsers only count them.
+other browsers (Safari) only count them. The report also times one full
+page update with and without the bot's CSS and content, and counts CSS
+features that are slow to draw (blur, backdrop filters, `:has()`, endless
+animations…), which tells whether the browser's drawing is the bottleneck.
 
 ## Auxiliary models
 
