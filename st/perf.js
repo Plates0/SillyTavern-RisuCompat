@@ -1,0 +1,271 @@
+// Busy indicator and performance report.
+//
+// The indicator is a CSS-only spinner: the browser animates it on the
+// compositor, so it keeps spinning even while the page's main thread is stuck.
+// It stays until RisuCompat's work is done AND the page has been responsive
+// for a moment, so "spinner gone" means "you can tap things again".
+//
+// The report attributes frozen frames (Long Animation Frames API where the
+// browser has it, Long Tasks otherwise) to RisuCompat, SillyTavern, other
+// extensions or style/layout work, and lists the timings of RisuCompat's own
+// steps, so a slow bot can be diagnosed from a copy-pasted report.
+
+import { perfStats, perfAdd } from '../risu/shim.js';
+import { getSettings } from './settings.js';
+
+const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extensions/third-party/SillyTavern-RisuCompat/
+
+/* ------------------------------------------------------------------ */
+/* Timings                                                             */
+/* ------------------------------------------------------------------ */
+export { perfAdd };
+
+/** Times an async (or sync) step under `label`. */
+export async function timed(label, fn) {
+    const t = performance.now();
+    try { return await fn(); } finally { perfAdd(label, performance.now() - t); }
+}
+
+let since = performance.now();
+let sinceLabel = 'page load';
+const frames = { count: 0, total: 0, blocking: 0, styleLayout: 0, worst: [], byScript: new Map(), api: 'none' };
+let lastLongFrameEnd = 0;
+
+/** Starts a new measuring window (called when a chat opens). */
+export function resetPerf(label) {
+    since = performance.now();
+    sinceLabel = label;
+    perfStats.clear();
+    frames.count = frames.total = frames.blocking = frames.styleLayout = 0;
+    frames.worst = [];
+    frames.byScript.clear();
+}
+
+function scriptOwner(url) {
+    if (!url) return 'browser / inline code';
+    let path = url;
+    try { const u = new URL(url, location.href); if (u.origin !== location.origin) return 'external: ' + u.host; path = u.pathname; } catch { }
+    path = decodeURIComponent(path);
+    if (path.startsWith(decodeURIComponent(EXT_DIR))) return 'RisuCompat';
+    const third = path.match(/\/scripts\/extensions\/third-party\/([^/]+)\//);
+    if (third) return 'extension: ' + third[1];
+    const builtin = path.match(/\/scripts\/extensions\/([^/]+)\//);
+    if (builtin) return 'SillyTavern (' + builtin[1] + ')';
+    if (path.startsWith('/lib') || path.includes('/lib/')) return 'SillyTavern libraries';
+    return 'SillyTavern';
+}
+
+function addOwner(owner, ms) {
+    frames.byScript.set(owner, (frames.byScript.get(owner) ?? 0) + ms);
+}
+
+function recordWorst(entry) {
+    frames.worst.push(entry);
+    frames.worst.sort((a, b) => b.duration - a.duration);
+    if (frames.worst.length > 5) frames.worst.length = 5;
+}
+
+let perfObserver = null;
+export function startPerfObserver() {
+    if (perfObserver || typeof PerformanceObserver === 'undefined') return;
+    const types = PerformanceObserver.supportedEntryTypes ?? [];
+    try {
+        if (types.includes('long-animation-frame')) {
+            frames.api = 'long-animation-frame';
+            perfObserver = new PerformanceObserver((list) => {
+                for (const e of list.getEntries()) {
+                    frames.count++;
+                    frames.total += e.duration;
+                    frames.blocking += e.blockingDuration ?? 0;
+                    const end = e.startTime + e.duration;
+                    if (e.duration > 100) lastLongFrameEnd = Math.max(lastLongFrameEnd, end);
+                    const sl = e.styleAndLayoutStart ? end - e.styleAndLayoutStart : 0;
+                    frames.styleLayout += sl;
+                    let scripted = 0;
+                    const owners = new Map();
+                    for (const s of e.scripts ?? []) {
+                        const o = scriptOwner(s.sourceURL);
+                        addOwner(o, s.duration);
+                        owners.set(o, (owners.get(o) ?? 0) + s.duration);
+                        scripted += s.duration;
+                    }
+                    const top = [...owners].sort((a, b) => b[1] - a[1])[0];
+                    recordWorst({ at: e.startTime - since, duration: e.duration, main: top ? `${top[0]} ${Math.round(top[1])} ms` : 'no script', styleLayout: sl, other: Math.max(0, e.duration - scripted - sl) });
+                }
+            });
+            perfObserver.observe({ type: 'long-animation-frame', buffered: false });
+        } else if (types.includes('longtask')) {
+            frames.api = 'longtask';
+            perfObserver = new PerformanceObserver((list) => {
+                for (const e of list.getEntries()) {
+                    frames.count++;
+                    frames.total += e.duration;
+                    frames.blocking += Math.max(0, e.duration - 50);
+                    if (e.duration > 100) lastLongFrameEnd = Math.max(lastLongFrameEnd, e.startTime + e.duration);
+                    recordWorst({ at: e.startTime - since, duration: e.duration, main: 'unknown (browser has no attribution)', styleLayout: 0, other: 0 });
+                }
+            });
+            perfObserver.observe({ type: 'longtask', buffered: false });
+        }
+    } catch (e) {
+        console.warn('[RisuCompat] performance observer unavailable', e);
+    }
+}
+
+const fmt = (ms) => ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms';
+
+/** Plain-text report for the Diagnostics popup / bug reports. */
+export function perfReport(extra = []) {
+    const lines = [];
+    const elapsed = performance.now() - since;
+    lines.push(`Measured since ${sinceLabel}, ${fmt(elapsed)} ago`);
+    lines.push(`Browser: ${navigator.userAgent}`);
+    for (const l of extra) lines.push(l);
+    if (frames.api === 'none') {
+        lines.push('Frozen-frame tracking: not supported by this browser');
+    } else {
+        lines.push(`Frozen frames (${frames.api}): ${frames.count}, total ${fmt(frames.total)}, blocking ${fmt(frames.blocking)}`);
+        if (frames.api === 'long-animation-frame') {
+            const owners = [...frames.byScript].sort((a, b) => b[1] - a[1]);
+            lines.push('  Script time in those frames by owner:');
+            for (const [o, ms] of owners.slice(0, 8)) lines.push(`    ${o}: ${fmt(ms)}`);
+            lines.push(`  Style/layout (CSS, page size): ${fmt(frames.styleLayout)}`);
+        }
+        if (frames.worst.length) {
+            lines.push('  Worst frames:');
+            for (const w of frames.worst) lines.push(`    ${fmt(w.duration)} at +${fmt(w.at)} — ${w.main}${w.styleLayout ? `, style/layout ${fmt(w.styleLayout)}` : ''}`);
+        }
+    }
+    const steps = [...perfStats].sort((a, b) => b[1].total - a[1].total);
+    lines.push('RisuCompat steps (total · count · slowest):');
+    if (!steps.length) lines.push('  none yet');
+    for (const [k, v] of steps.slice(0, 20)) lines.push(`  ${k}: ${fmt(v.total)} · ${v.n}× · ${fmt(v.max)}`);
+    return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------ */
+/* Busy indicator                                                      */
+/* ------------------------------------------------------------------ */
+let busyCount = 0;
+let busyEl = null;
+let busyLabel = '';
+let probeTimer = null;
+let probeStarted = 0;
+let safetyTimer = null;
+let busySince = 0;
+
+function ensureEl() {
+    if (busyEl?.isConnected) return busyEl;
+    busyEl = document.createElement('div');
+    busyEl.id = 'risu-compat-busy';
+    busyEl.setAttribute('role', 'status');
+    busyEl.innerHTML = '<span class="risu-busy-spin" aria-hidden="true"></span><span class="risu-busy-text"></span>';
+    document.body.append(busyEl);
+    return busyEl;
+}
+
+function setLabel(text) {
+    busyLabel = text;
+    if (busyEl) busyEl.querySelector('.risu-busy-text').textContent = text;
+}
+
+function hide() {
+    clearTimeout(probeTimer); probeTimer = null;
+    busyEl?.remove();
+    busyEl = null;
+}
+
+/** Shows the indicator (it fades in after a short delay, so quick work never flashes it). */
+export function busyStart(label = 'RisuAI: working…') {
+    if (getSettings().showBusyIndicator === false) return () => { };
+    if (!busyEl?.isConnected) busySince = performance.now();
+    busyCount++;
+    clearTimeout(probeTimer); probeTimer = null;
+    ensureEl();
+    setLabel(label);
+    let ended = false;
+    return () => {
+        if (ended) return;
+        ended = true;
+        busyCount = Math.max(0, busyCount - 1);
+        if (!busyCount) startProbe();
+    };
+}
+
+/** Runs `fn` with the indicator shown. */
+export async function busy(label, fn) {
+    const end = busyStart(label);
+    try { return await fn(); } finally { end(); }
+}
+
+/** Lets the browser paint (so the indicator is on screen before heavy work). */
+export function paintFrame() {
+    return new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+}
+
+/**
+ * After the work ends, keep the indicator until the main thread answers
+ * timers on time and no long frame happened for a while.
+ */
+function startProbe() {
+    if (!busyEl) return;
+    setLabel('Finishing up…');
+    probeStarted = performance.now();
+    // Short work with no frozen frame: hide almost at once (before the
+    // indicator has even faded in). Otherwise require ~0.6 s of calm.
+    const quick = probeStarted - busySince < 300 && lastLongFrameEnd < busySince;
+    const needed = quick ? 50 : 600;
+    let calmSince = 0;
+    let expected = performance.now() + 50;
+    const tick = () => {
+        if (busyCount) return;
+        const now = performance.now();
+        const lag = now - expected;
+        const recentLong = now - lastLongFrameEnd < 500;
+        if (lag < 60 && !recentLong) {
+            calmSince ||= now;
+        } else {
+            calmSince = 0;
+            setLabel('Page is still busy…');
+        }
+        if ((calmSince && now - calmSince >= needed) || now - probeStarted > 180000) return hide();
+        const step = quick ? 50 : 100;
+        expected = performance.now() + step;
+        probeTimer = setTimeout(tick, step);
+    };
+    probeTimer = setTimeout(tick, 50);
+}
+
+/**
+ * Shows the indicator as soon as a RisuAI chat is clicked open, before
+ * SillyTavern starts loading it (CHAT_CHANGED only fires after the chat has
+ * been printed).
+ */
+export function installChatOpenWatcher(isRisuCharacter) {
+    document.addEventListener('click', (event) => {
+        const t = event.target instanceof Element ? event.target : null;
+        if (!t) return;
+        const sel = t.closest('.character_select[chid], .select_chat_block, .bogus_folder_select');
+        if (!sel || sel.classList.contains('bogus_folder_select')) return;
+        const chid = sel.getAttribute('chid');
+        if (!isRisuCharacter(chid)) return;
+        pendingChatOpen();
+    }, true);
+}
+
+let chatOpenEnd = null;
+function pendingChatOpen() {
+    chatOpenEnd?.();
+    chatOpenEnd = busyStart('RisuAI: loading chat…');
+    clearTimeout(safetyTimer);
+    safetyTimer = setTimeout(() => { chatOpenEnd?.(); chatOpenEnd = null; }, 60000);
+}
+
+/** Called from onChatChanged: ends the "clicked" phase. */
+export function chatOpenHandled() {
+    clearTimeout(safetyTimer);
+    chatOpenEnd?.();
+    chatOpenEnd = null;
+}
+
+export const _test = { get busyCount() { return busyCount; }, get el() { return busyEl; }, scriptOwner, frames };

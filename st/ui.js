@@ -4,6 +4,7 @@ import { getSettings, saveSettings, getModuleById } from './settings.js';
 import { importRisuFile } from './importer.js';
 import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync } from './bridge.js';
 import { rerenderAllSoon, renderBackground } from './render.js';
+import { perfReport } from './perf.js';
 import { openCharacterEditor, openModuleEditor } from './editor.js';
 import { AUX_JOBS, listProfiles, connectionManagerAvailable } from './auxmodels.js';
 import { openRealmBrowser } from './realm.js';
@@ -53,6 +54,8 @@ const CHECKS = [
     ['backgroundEmbedding', 'Show background embeddings'],
     ['fixedUI', 'Let floating bot UI stay on screen (turns off the chat blur for RisuAI bots)'],
     ['showEditorButton', 'Show the RisuAI editor button next to the chat input'],
+    ['showBusyIndicator', 'Show a loading indicator while the page is busy'],
+    ['showLoreButton', 'Show a lorebook button on messages (which RisuAI entries were used)'],
     ['uploadSprites', 'Register emotion images as Character Expressions on import'],
     ['syncExpressions', 'Sync @@emo regex results to Character Expressions'],
     ['applyToAll', 'Also apply to non-RisuAI characters (global modules, CBS)'],
@@ -202,7 +205,19 @@ export function addWandMenu() {
     realmItem.tabIndex = 0;
     realmItem.innerHTML = '<div class="fa-solid fa-globe extensionsMenuExtensionButton"></div><span>RisuRealm</span>';
     realmItem.addEventListener('click', () => openRealmBrowser().catch(e => globalThis.toastr?.error(e.message, 'RisuRealm')));
-    menu.append(item, editor, realmItem);
+    const loreItem = document.createElement('div');
+    loreItem.id = 'risu_lore_menu';
+    loreItem.className = 'list-group-item flex-container flexGap5 interactable';
+    loreItem.tabIndex = 0;
+    loreItem.innerHTML = '<div class="fa-solid fa-book-open extensionsMenuExtensionButton"></div><span>RisuAI Lorebook (last reply)</span>';
+    loreItem.addEventListener('click', () => import('./loreview.js').then(m => m.openLoreReport()));
+    const perfItem = document.createElement('div');
+    perfItem.id = 'risu_perf_menu';
+    perfItem.className = 'list-group-item flex-container flexGap5 interactable';
+    perfItem.tabIndex = 0;
+    perfItem.innerHTML = '<div class="fa-solid fa-gauge-high extensionsMenuExtensionButton"></div><span>RisuAI Performance</span>';
+    perfItem.addEventListener('click', openPerformanceReport);
+    menu.append(item, editor, realmItem, loreItem, perfItem);
 }
 
 /* ------------------------------------------------------------------ */
@@ -444,6 +459,32 @@ console.error = (...args) => {
     origError(...args);
 };
 
+/** Size of the current bot, for the performance report. */
+function botStats() {
+    const c = ctx();
+    const rd = getRisuData(getCurrentSTCharacter());
+    const kb = (x) => Math.round((x ?? '').length / 1024) + ' KB';
+    const lua = (rd?.triggers ?? []).filter(t => t?.effect?.[0]?.type === 'triggerlua');
+    const mods = sync().__activeModules ?? [];
+    return [
+        `Chat: ${c.chat?.length ?? 0} messages, ${document.querySelectorAll('#chat .mes').length} shown, ${document.querySelectorAll('#chat .mes_text.risu-rendered').length} rendered by RisuCompat`,
+        `Bot: background ${kb(rd?.backgroundHTML)}, ${rd?.regex?.length ?? 0} regex, ${rd?.triggers?.length ?? 0} triggers (${lua.length} Lua, ${kb(lua.map(t => t.effect[0].code).join(''))}), ${rd?.lorebook?.length ?? 0} lorebook entries`,
+        `Modules: ${mods.length ? mods.map(m => `${m.name} (${m.regex?.length ?? 0} regex, ${m.trigger?.length ?? 0} triggers)`).join(', ') : 'none'}`,
+        `Page: ${document.getElementsByTagName('*').length} elements, ${document.querySelectorAll('#chat style, #risu-compat-bg style').length} style blocks in chat/background`,
+    ];
+}
+
+export async function openPerformanceReport() {
+    const c = ctx();
+    const wrap = document.createElement('div');
+    wrap.innerHTML = '<p>Where the time went since this chat was opened. Copy it when reporting a slow bot.</p>';
+    const ta = document.createElement('textarea');
+    ta.className = 'text_pole'; ta.rows = 18; ta.style.width = '100%'; ta.readOnly = true;
+    ta.value = perfReport(botStats());
+    wrap.append(ta);
+    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close' });
+}
+
 async function openDiagnostics() {
     const c = ctx();
     const char = getCurrentSTCharacter();
@@ -480,6 +521,7 @@ async function openDiagnostics() {
     const rendered = document.querySelectorAll('#chat .mes_text.risu-rendered').length;
     add('Messages rendered by RisuAI pipeline', `${rendered} / ${document.querySelectorAll('#chat .mes').length}`);
     add('Recent errors', recentErrors.length ? '\n  ' + recentErrors.join('\n  ') : 'none');
+    lines.push('', '--- Performance ---', perfReport(botStats()));
     const text = lines.join('\n');
     const wrap = document.createElement('div');
     wrap.innerHTML = '<p>Copy this when reporting a problem:</p>';

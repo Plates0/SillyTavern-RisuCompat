@@ -273,6 +273,36 @@ test('lorebook engine with decorators', async () => {
     assert.equal(rule.pos, 'depth'); assert.equal(rule.depth, 2); assert.equal(rule.role, 'user');
 });
 
+test('lorebook inspector: why each entry activated, recursion parents, budget', async () => {
+    const lv = await import(new URL('st/loreview.js', EXT));
+    const lore = [
+        { key: 'castle', secondkey: '', insertorder: 10, comment: 'Castle', content: 'The castle has a moat and a dragon.', mode: 'normal', alwaysActive: false, selective: false },
+        { key: 'dragon', secondkey: '', insertorder: 5, comment: 'Dragon', content: 'Dragons hoard gold.', mode: 'normal', alwaysActive: false, selective: false },
+        { key: 'gold', secondkey: '', insertorder: 4, comment: 'Gold', content: 'Gold ' + 'is shiny. '.repeat(400), mode: 'normal', alwaysActive: false, selective: false },
+        { key: '', secondkey: '', insertorder: 1, comment: 'Rule', content: 'Always rhyme.', mode: 'normal', alwaysActive: true, selective: false },
+    ];
+    setupCharacter({ lorebook: lore }, [{ u: 1, t: 'Hello' }, { t: 'Hi' }, { u: 1, t: 'Tell me about the castle' }]);
+    const res = await lorebook.loadLoreBookV3Prompt();
+    const r = lv.buildLoreReport(res, 1);
+    const by = Object.fromEntries(r.entries.map(e => [e.name, e]));
+    assert.deepEqual(by.Castle.matches, [{ key: 'castle', kind: 'message', mesId: 3, role: 'user' }]);
+    assert.deepEqual(by.Dragon.matches, [{ key: 'dragon', kind: 'lore', parent: 'Castle' }]);
+    assert.equal(by.Gold.matches[0].parent, 'Dragon');
+    assert.equal(by.Gold.state, 'budget'); // ~1000 tokens, over the 800 budget
+    assert.equal(by.Rule.always, true);
+    assert.equal(by.Castle.state, 'injected');
+    const html = lv.renderLoreReport(r);
+    // recursion children are nested under their parent
+    assert.match(html, /Castle[\s\S]*<ul class="risu-lore-tree">[\s\S]*Dragon[\s\S]*<ul class="risu-lore-tree">[\s\S]*Gold/);
+    assert.match(html, /over token budget/);
+    // attached to the reply and survives JSON (chat file) round trip
+    const msg = { mes: 'x', extra: {}, swipe_id: 0, swipe_info: [{ extra: {} }] };
+    lv.setLastLoreReport(r);
+    assert.ok(lv.attachLoreReport(msg));
+    assert.equal(JSON.parse(JSON.stringify(msg)).extra.risu_lore.entries.length, 4);
+    assert.ok(msg.swipe_info[0].extra.risu_lore);
+});
+
 test('runtime: input/output hooks and interceptor', async () => {
     const rt = await import(new URL('st/runtime.js', EXT));
     const settings = await import(new URL('st/settings.js', EXT));
@@ -317,6 +347,10 @@ test('runtime: input/output hooks and interceptor', async () => {
     bridge.markDirty();
     await rt.onMessageReceived(stChat.length - 1, 'normal');
     assert.equal(stChat.at(-1).mes, 'cooked answer');
+    // the reply remembers which lorebook entries its prompt used
+    const lr = stChat.at(-1).extra.risu_lore;
+    assert.equal(lr?.entries?.[0]?.name, 'c');
+    assert.deepEqual(lr.entries[0].matches[0], { key: 'castle', kind: 'message', mesId: 1, role: 'user' });
 });
 
 test('Lua plumbing with a stand-in engine (APIs, access keys, edit listeners)', async () => {

@@ -240,3 +240,53 @@ textarea.risu-mono { white-space: pre; overflow-x: auto; }
 .risu-realm-pager { display: flex; justify-content: center; align-items: center; gap: 0.6rem; }
 .risu-realm-status { opacity: 0.8; }
 .risu-realm .menu_button.disabled { opacity: 0.5; pointer-events: none; }
+
+/* Busy indicator: CSS-only, so it keeps spinning while the page is stuck. */
+#risu-compat-busy {
+    position: fixed;
+    top: calc(var(--topBarBlockSize, 40px) + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 100000;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.78);
+    color: #fff;
+    font-size: 13px;
+    line-height: 1.2;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    animation: risu-busy-in 0.2s ease-out 0.4s forwards;
+    will-change: opacity;
+}
+#risu-compat-busy .risu-busy-spin {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: risu-busy-spin 0.8s linear infinite;
+    will-change: transform;
+}
+@keyframes risu-busy-spin { to { transform: rotate(360deg); } }
+@keyframes risu-busy-in { to { opacity: 1; } }
+
+/* Lorebook inspector */
+.risu-lore-report { text-align: left; }
+.risu-lore-summary { margin-bottom: 8px; }
+.risu-lore-tree { list-style: none; margin: 0; padding-left: 0; }
+.risu-lore-tree .risu-lore-tree { padding-left: 18px; border-left: 1px dashed var(--SmartThemeBorderColor, #666); margin-left: 6px; }
+.risu-lore-entry { margin: 4px 0; }
+.risu-lore-entry > details > summary { cursor: pointer; list-style: none; padding: 4px 6px; border-radius: 6px; background: var(--black30a, rgba(0,0,0,.3)); }
+.risu-lore-entry > details > summary::-webkit-details-marker { display: none; }
+.risu-lore-off > details > summary { opacity: .6; }
+.risu-lore-name { font-weight: 600; margin-right: 6px; }
+.risu-lore-tag { display: inline-block; font-size: .8em; padding: 0 6px; margin: 0 4px 0 0; border-radius: 999px; border: 1px solid var(--SmartThemeBorderColor, #666); white-space: nowrap; }
+.risu-lore-tag.warn { border-color: #c9862b; color: #e0a040; }
+.risu-lore-why { font-size: .85em; opacity: .85; margin-top: 2px; }
+.risu-lore-content { white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; font-size: .85em; margin: 4px 0 0; padding: 6px; background: var(--black30a, rgba(0,0,0,.3)); border-radius: 6px; }

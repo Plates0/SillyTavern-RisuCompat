@@ -7,6 +7,8 @@ import { resetScriptCache } from '../risu/scripts.js';
 import { getModuleAssets, ReloadGUIPointer, ReloadChatPointer, RenderEpoch, getCurrentCharacter } from '../risu/shim.js';
 import { isActive, sync, greetingOffset, withRisu, markDirty, commitSoon } from './bridge.js';
 import { getSettings, debug } from './settings.js';
+import { busyStart, perfAdd } from './perf.js';
+import { ensureLoreButton } from './loreview.js';
 
 const ctx = () => SillyTavern.getContext();
 const RENDER_ATTR = 'data-risu-rendered';
@@ -70,6 +72,7 @@ function ensureIO() {
         for (const e of entries) {
             if (e.isIntersecting) {
                 near.add(e.target);
+                ensureLoreButton(e.target);
                 const id = Number(e.target.getAttribute('mesid'));
                 const textEl = e.target.querySelector('.mes_text');
                 if (textEl && needsRender(textEl, id)) schedule(id);
@@ -115,6 +118,7 @@ export async function renderMessage(mesId, { force = false } = {}) {
     const msg = c.chat[mesId];
     if (!msg || msg.is_system && msg.extra?.type === 'narrator') return;
     const mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
+    ensureLoreButton(mesEl);
     const textEl = mesEl?.querySelector('.mes_text');
     if (!textEl || isEditing(mesEl) || isStreamingMessage(mesId)) return;
     const sig = signatureFor(mesId);
@@ -128,6 +132,7 @@ export async function renderMessage(mesId, { force = false } = {}) {
     const cbsConditions = { firstmsg: idx === -1, chatRole: role };
     const raw = msg.extra?.display_text ?? msg.mes ?? '';
     let html;
+    const t0 = performance.now();
     try {
         if ((raw === '{{none}}' || raw === '{{blank}}') && idx === -1) {
             html = '';
@@ -138,6 +143,8 @@ export async function renderMessage(mesId, { force = false } = {}) {
     } catch (e) {
         console.error('[RisuCompat] render failed', e);
         return;
+    } finally {
+        perfAdd('render message', performance.now() - t0);
     }
     // The message might have changed while we were rendering.
     if (signatureFor(mesId) !== sig && !force) return schedule(mesId);
@@ -185,15 +192,21 @@ export async function rerenderAll({ hard = false, _bumped = false } = {}) {
     sync();
     if (refreshStateFp() && !hard) resetScriptCache();
     ensureIO();
-    await renderBackground();
-    for (const el of nearMessages()) {
-        if (gen !== rerenderGen) return; // superseded by a newer rerender
-        if (!el.isConnected) continue;
-        const id = Number(el.getAttribute('mesid'));
-        const textEl = el.querySelector('.mes_text');
-        if (!textEl || !needsRender(textEl, id)) continue;
-        await renderMessage(id);
-        await yieldToMain();
+    let end = null;
+    try {
+        await renderBackground();
+        for (const el of nearMessages()) {
+            if (gen !== rerenderGen) return; // superseded by a newer rerender
+            if (!el.isConnected) continue;
+            const id = Number(el.getAttribute('mesid'));
+            const textEl = el.querySelector('.mes_text');
+            if (!textEl || !needsRender(textEl, id)) continue;
+            end ??= busyStart('RisuAI: rendering…');
+            await renderMessage(id);
+            await yieldToMain();
+        }
+    } finally {
+        end?.();
     }
 }
 
@@ -268,6 +281,8 @@ export async function renderBackground({ force = false } = {}) {
     const key = `${src.length}:${hash(src)}:${fp}:${epoch}:${hash(last?.mes ?? '')}`;
     if (!force && layer && key === bgKey) return;
     bgKey = key;
+    const end = busyStart('RisuAI: rendering background…');
+    const t0 = performance.now();
     if (!layer) {
         layer = document.createElement('div');
         layer.id = 'risu-compat-bg';
@@ -286,6 +301,9 @@ export async function renderBackground({ force = false } = {}) {
     } catch (e) {
         bgKey = null;
         console.error('[RisuCompat] background render failed', e);
+    } finally {
+        perfAdd('render background', performance.now() - t0);
+        end();
     }
 }
 
@@ -355,16 +373,21 @@ export function installInteractionHandlers() {
         const { runTrigger } = await import('../risu/triggers.js');
         const { runLuaInteractionTrigger } = await import('../risu/scriptings.js');
         const { CurrentTriggerIdStore, setCurrentChat } = await import('../risu/shim.js');
-        await withRisu(async (db) => {
-            const char = db.characters[0];
-            const chat = char.chats[char.chatPage];
-            const r = triggerName
-                ? await runTrigger(char, 'manual', { chat, manualName: triggerName, triggerId: triggerId || undefined })
-                : btnEvent ? await runLuaInteractionTrigger('button', char, btnEvent) : null;
-            if (r?.chat) setCurrentChat(r.chat);
-        });
+        const end = busyStart('RisuAI: running…');
+        try {
+            await withRisu(async (db) => {
+                const char = db.characters[0];
+                const chat = char.chats[char.chatPage];
+                const r = triggerName
+                    ? await runTrigger(char, 'manual', { chat, manualName: triggerName, triggerId: triggerId || undefined })
+                    : btnEvent ? await runLuaInteractionTrigger('button', char, btnEvent) : null;
+                if (r?.chat) setCurrentChat(r.chat);
+            });
+        } finally {
+            end();
+        }
         if (triggerName && triggerId) setTimeout(() => CurrentTriggerIdStore.set(null), 100);
-        rerenderAllSoon();
+        rerenderAllSoon(0);
     };
     document.addEventListener('click', handler, true);
 

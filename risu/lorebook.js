@@ -205,7 +205,9 @@ export async function loadLoreBookV3Prompt() {
     let activatedIndexes = [];
     let disabledUIPrompts = [];
     let matchTimes = 0;
+    let __round = 0;
     while(matching){
+        __round++;
         matching = false;
         for(let i = 0; i < fullLore.length; i++){
             if (activatedIndexes.includes(i)) {
@@ -493,6 +495,7 @@ export async function loadLoreBookV3Prompt() {
                         }
                 }
             });
+            const __mStart = matchLog.length;
             if (!activated || forceState !== 'none' || fullLore[i].alwaysActive) {} else {
                 searchQueries.push({
                     keys: fullLore[i].key.split(','),
@@ -543,7 +546,18 @@ export async function loadLoreBookV3Prompt() {
                     })),
                     priority: priority,
                     source: fullLore[i].comment || `lorebook ${i}`,
-                    inject: inject ?? null
+                    inject: inject ?? null,
+                    __why: {
+                        index: i,
+                        round: __round,
+                        always: !!fullLore[i].alwaysActive,
+                        forced: forceState,
+                        matches: matchLog.slice(__mStart),
+                        scanDepth,
+                        chatLen: currentChat.length,
+                        key: fullLore[i].key ?? '',
+                        secondkey: fullLore[i].selective ? fullLore[i].secondkey ?? '' : ''
+                    }
                 });
                 activatedIndexes.push(i);
                 if (keepActivateAfterMatch) {
@@ -587,7 +601,6 @@ export async function loadLoreBookV3Prompt() {
     activesResorted = activesResorted.filter((act)=>{
         return !act?.inject?.lore;
     });
-    console.log('loreinjectionLores', loreinjectionLores);
     for (const lore of loreinjectionLores){
         const foundLoreIndex = activesResorted.findIndex((l)=>{
             return l.source === lore.inject.location;
@@ -615,7 +628,9 @@ export async function loadLoreBookV3Prompt() {
     }
     return {
         actives: activesResorted.reverse(),
-        matchLog: matchLog
+        matchLog: matchLog,
+        __all: actives,
+        __budget: loreToken
     };
 }
 export async function importLoreBook(mode) {

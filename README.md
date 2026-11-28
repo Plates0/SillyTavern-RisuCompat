@@ -109,6 +109,32 @@ modules have an edit button in the module list. The editor has these tabs:
 Characters that weren't imported from RisuAI get an **Add RisuAI scripts /
 assets** button, so you can give any card regex, triggers, Lua or assets.
 
+### Which lorebook entries were used
+
+Replies from a RisuAI bot with a lorebook get a book button next to the
+message's edit button. It lists the entries that went into that reply's
+prompt, where each one was placed and how many tokens it used. It also shows
+why each entry activated: the key and the message it matched in, "always
+active", or the entry it was pulled in from by recursive scanning. Entries
+activated by recursion are nested under that entry. Entries that matched but
+didn't fit the token budget are listed greyed out. Tap an entry to see its
+text. **RisuAI Lorebook (last reply)** in the wand menu opens the latest one.
+
+## When a bot is slow
+
+A small "RisuAI: loading chat…" indicator appears at the top while a RisuAI
+chat opens or renders. It stays until the page responds to taps again, even
+when the remaining slowness isn't the extension's. It can be turned off in the
+settings.
+
+**RisuAI Performance** in the wand menu (also at the end of Diagnostics) shows
+where the time went since the chat was opened. It lists frozen frames by who
+caused them: RisuCompat, SillyTavern, another extension, or the browser laying
+out the page. It also shows how long each RisuCompat step took: rendering
+messages and the background, triggers and Lua. Include it when reporting a
+slow bot. Chrome and Edge, including on Android, attribute frozen frames;
+other browsers only count them.
+
 ## Auxiliary models
 
 RisuAI can send background jobs to a cheaper or faster model than the chat.

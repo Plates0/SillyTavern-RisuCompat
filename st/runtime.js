@@ -12,11 +12,13 @@ import { runLuaEditTrigger } from '../risu/scriptings.js';
 import { loadLoreBookV3Prompt } from '../risu/lorebook.js';
 import { setCurrentChat, CharEmotion } from '../risu/shim.js';
 import { isActive, sync, commit, markDirty, greetingOffset, runOp } from './bridge.js';
-import { getSettings, debug } from './settings.js';
+import { getSettings, saveSettings, debug } from './settings.js';
 import { rerenderAllSoon, renderBackground, refreshAssetCache, stopBgm } from './render.js';
 import { shieldText } from './shield.js';
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
+import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton } from './loreview.js';
+import { busyStart, chatOpenHandled, paintFrame, resetPerf, timed } from './perf.js';
 
 const ctx = () => SillyTavern.getContext();
 const PROMPT_KEY = 'risu_compat_';
@@ -104,6 +106,7 @@ export async function generationInterceptor(coreChat, contextSize, abort, type) 
     clearExtensionPrompts();
     lastSysPrompt = null;
     lastLoreActives = [];
+    if (type !== 'quiet') setLastLoreReport(null);
     processedHistory = new Set();
     pendingMain = false;
     if (!isActive() || type === 'quiet') return;
@@ -175,6 +178,7 @@ async function injectLorebook(char, chatLength) {
     catch (e) { console.error('[RisuCompat] lorebook', e); return; }
     const actives = res?.actives ?? [];
     lastLoreActives = actives;
+    try { setLastLoreReport(buildLoreReport(res, greetingOffset(c.chat))); } catch (e) { console.warn('[RisuCompat] lore report', e); }
     const parse = (t) => risuChatParser(resolvePositions(t), { chara: char });
     const before = [], after = [];
     const depthGroups = new Map();
@@ -274,6 +278,8 @@ export async function onMessageReceived(mesId, type) {
     const c = ctx();
     const stMsg = c.chat[mesId];
     if (!stMsg || stMsg.is_user || stMsg.is_system) return;
+    if (attachLoreReport(stMsg)) setLastLoreReport(null);
+    ensureLoreButton(globalThis.document?.querySelector(`#chat .mes[mesid="${mesId}"]`));
     const s = getSettings();
     let resend = false;
     await runOp(async (db) => {
@@ -332,19 +338,41 @@ export async function onChatChanged() {
     document.body.classList.toggle('risu-compat-fixed-ui', active && getSettings().fixedUI);
     updateToggleButton();
     if (!active) {
+        chatOpenHandled();
         document.getElementById('risu-compat-bg')?.remove();
         return;
     }
+    const end = busyStart('RisuAI: preparing chat…');
+    rememberRisuAvatar();
+    chatOpenHandled();
+    resetPerf('chat opened (' + (getCurrentSTCharacter()?.name ?? '?') + ')');
     try {
-        const c = ctx();
-        if (c.unshallowCharacter && getCurrentSTCharacter()?.shallow) await c.unshallowCharacter(c.characterId);
-    } catch { }
-    await restoreGreeting();
-    sync(true);
-    refreshAssetCache();
-    rerenderAllSoon(50, { hard: true });
-    await renderBackground();
-    updateToggleButton();
+        await paintFrame();
+        await timed('open: load full character', async () => {
+            try {
+                const c = ctx();
+                if (c.unshallowCharacter && getCurrentSTCharacter()?.shallow) await c.unshallowCharacter(c.characterId);
+            } catch { }
+        });
+        await timed('open: restore greeting', () => restoreGreeting());
+        timed('open: build RisuAI data', () => { sync(true); refreshAssetCache(); });
+        rerenderAllSoon(50, { hard: true });
+        await renderBackground();
+        updateToggleButton();
+    } finally {
+        end();
+    }
+}
+
+/** Lets the chat-open indicator recognize RisuAI bots in the (shallow) character list. */
+function rememberRisuAvatar() {
+    const ch = getCurrentSTCharacter();
+    if (!ch?.avatar || !getRisuData(ch)) return;
+    const s = getSettings();
+    const list = s.knownRisuAvatars ?? [];
+    if (list.includes(ch.avatar)) return;
+    s.knownRisuAvatars = [...list, ch.avatar].slice(-500);
+    saveSettings();
 }
 
 /**

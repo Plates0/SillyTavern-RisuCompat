@@ -114,6 +114,19 @@ const PATCHES = [
     ['scripts.js', "                data = risuChatParser(data.replace(reg, outScript), {\n                    chatID: chatID,\n                    cbsConditions\n                });",
         "                const replaced = data.replace(reg, outScript);\n                if (replaced === cbsFixedPoint) {\n                    data = replaced;\n                } else {\n                    data = risuChatParser(replaced, {\n                        chatID: chatID,\n                        cbsConditions\n                    });\n                    cbsFixedPoint = data === replaced ? data : null;\n                }"],
     ['scripts.js', "    function executeScript(pscript) {", "    let cbsFixedPoint = null;\n    function executeScript(pscript) {"],
+    // Timing hooks for the performance report (wrappers appended below).
+    ['triggers.js', 'export async function runTrigger(char, mode, arg) {', 'async function __runTriggerImpl(char, mode, arg) {'],
+    ['scriptings.js', 'export async function runScripted(code, arg) {', 'async function __runScriptedImpl(code, arg) {'],
+    ['scriptings.js', "console.log('Creating new Lua engine for mode:', mode);", "perfAdd('Lua engine started', 0);"],
+    // Lorebook inspector: record why each entry was activated.
+    ['lorebook.js', '    let matchTimes = 0;\n    while(matching){\n        matching = false;',
+        '    let matchTimes = 0;\n    let __round = 0;\n    while(matching){\n        __round++;\n        matching = false;'],
+    ['lorebook.js', "            if (!activated || forceState !== 'none' || fullLore[i].alwaysActive) {} else {",
+        "            const __mStart = matchLog.length;\n            if (!activated || forceState !== 'none' || fullLore[i].alwaysActive) {} else {"],
+    ['lorebook.js', '                    inject: inject ?? null\n                });',
+        '                    inject: inject ?? null,\n                    __why: {\n                        index: i,\n                        round: __round,\n                        always: !!fullLore[i].alwaysActive,\n                        forced: forceState,\n                        matches: matchLog.slice(__mStart),\n                        scanDepth,\n                        chatLen: currentChat.length,\n                        key: fullLore[i].key ?? \'\',\n                        secondkey: fullLore[i].selective ? fullLore[i].secondkey ?? \'\' : \'\'\n                    }\n                });'],
+    ['lorebook.js', '        actives: activesResorted.reverse(),\n        matchLog: matchLog', '        actives: activesResorted.reverse(),\n        matchLog: matchLog,\n        __all: actives,\n        __budget: loreToken'],
+    ['lorebook.js', "    console.log('loreinjectionLores', loreinjectionLores);\n", ''],
     // Logged once per message per render.
     ['scripts.js', "console.log('Trigger time', performance.now() - perf);", ''],
 ];
@@ -142,7 +155,13 @@ for (const [src, dst] of Object.entries(FILES)) {
     }
     if (dst === 'scriptings.js') {
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { luaFileUrl } from './shim.js';");
+        code = code.replace("from './shim.js';", "from './shim.js';\nimport { perfAdd } from './shim.js';");
+        code += `\nexport async function runScripted(code, arg) {\n    const t = performance.now();\n    try {\n        return await __runScriptedImpl(code, arg);\n    } finally {\n        perfAdd('Lua ' + (arg?.mode ?? 'manual'), performance.now() - t);\n    }\n}\n`;
         code += `\nfunction engineCodeKey(code) {\n    let h = 2166136261;\n    for (let i = 0; i < code.length; i++) { h ^= code.charCodeAt(i); h = Math.imul(h, 16777619); }\n    return code.length + ':' + (h >>> 0).toString(36);\n}\n`;
+    }
+    if (dst === 'triggers.js') {
+        code = code.replace("from './shim.js';", "from './shim.js';\nimport { perfAdd } from './shim.js';");
+        code += `\nexport async function runTrigger(char, mode, arg) {\n    const t = performance.now();\n    try {\n        return await __runTriggerImpl(char, mode, arg);\n    } finally {\n        perfAdd('trigger ' + mode, performance.now() - t);\n    }\n}\n`;
     }
     fs.writeFileSync(path.join(EXT, 'risu', dst), header(src) + code);
     console.log('ported', src, '->', dst);
