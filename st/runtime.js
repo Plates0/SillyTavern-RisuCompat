@@ -1,0 +1,338 @@
+// Hooks RisuAI's runtime into SillyTavern's generation pipeline:
+//   input trigger + editinput regex   → MESSAGE_SENT
+//   start trigger + editprocess regex → generate interceptor
+//   lorebook engine                   → extension prompts
+//   CBS in prompts + Lua editRequest  → CHAT_COMPLETION_PROMPT_READY / GENERATE_AFTER_COMBINE_PROMPTS
+//   editoutput regex + output trigger → MESSAGE_RECEIVED
+
+import { risuChatParser } from '../risu/parser.js';
+import { processScript, processScriptFull } from '../risu/scripts.js';
+import { runTrigger } from '../risu/triggers.js';
+import { runLuaEditTrigger } from '../risu/scriptings.js';
+import { loadLoreBookV3Prompt } from '../risu/lorebook.js';
+import { setCurrentChat, CharEmotion } from '../risu/shim.js';
+import { isActive, sync, commit, markDirty, greetingOffset, runOp } from './bridge.js';
+import { getSettings, debug } from './settings.js';
+import { rerenderAllSoon, renderBackground, refreshAssetCache, stopBgm } from './render.js';
+import { shieldText } from './shield.js';
+import { getCurrentSTCharacter } from './bridge.js';
+import { updateToggleButton } from './ui.js';
+
+const ctx = () => SillyTavern.getContext();
+const PROMPT_KEY = 'risu_compat_';
+let lastSysPrompt = null;
+let lastLoreActives = [];
+let processedHistory = new Set();
+let resendGuard = 0;
+/** True between the interceptor of a normal generation and its final prompt. */
+let pendingMain = false;
+
+function clearExtensionPrompts() {
+    const c = ctx();
+    for (const key of Object.keys(c.extensionPrompts ?? {})) {
+        if (key.startsWith(PROMPT_KEY)) delete c.extensionPrompts[key];
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* User input                                                          */
+/* ------------------------------------------------------------------ */
+export async function onMessageSent(mesId) {
+    if (!isActive()) return;
+    const c = ctx();
+    const stMsg = c.chat[mesId];
+    if (!stMsg?.is_user) return;
+    const s = getSettings();
+    const res = await runOp(async (db) => {
+        const char = db.characters[0];
+        const chat = char.chats[char.chatPage];
+        const idx = mesId - greetingOffset(c.chat);
+        const userMsg = chat.message[idx];
+        if (!userMsg) return;
+        // Risu runs the input trigger before the user message is appended.
+        chat.message.splice(idx, 1);
+        if (s.runTriggers) {
+            try {
+                const r = await runTrigger(char, 'input', { chat });
+                if (r?.chat) char.chats[char.chatPage].message = r.chat.message;
+            } catch (e) { console.error('[RisuCompat] input trigger', e); }
+        }
+        try {
+            userMsg.data = await processScript(char, userMsg.data, 'editinput');
+        } catch (e) { console.error('[RisuCompat] editinput', e); }
+        const cur = char.chats[char.chatPage];
+        cur.message.splice(Math.min(idx, cur.message.length), 0, userMsg);
+    }, { render: false });
+    if (res.chatChanged) setTimeout(() => ctx().reloadCurrentChat(), 50);
+}
+
+/* ------------------------------------------------------------------ */
+/* Generation interceptor                                              */
+/* ------------------------------------------------------------------ */
+export async function generationInterceptor(coreChat, contextSize, abort, type) {
+    clearExtensionPrompts();
+    lastSysPrompt = null;
+    lastLoreActives = [];
+    processedHistory = new Set();
+    pendingMain = false;
+    if (!isActive() || type === 'quiet') return;
+    pendingMain = true;
+    const s = getSettings();
+    const c = ctx();
+    await runOp(async () => {
+        let db = sync();
+        let char = db.characters[0];
+
+        // 'start' triggers run on every request and may rewrite the chat.
+        if (s.runTriggers) {
+            try {
+                const r = await runTrigger(char, 'start', { chat: char.chats[char.chatPage] });
+                if (r) {
+                    setCurrentChat(r.chat);
+                    lastSysPrompt = r.additonalSysPrompt;
+                    const res = await commit({ render: true });
+                    if (res.chatChanged || res.changedIndexes.length) rebuildCoreChat(coreChat);
+                    if (r.stopSending) {
+                        abort(true);
+                        pendingMain = false;
+                        return;
+                    }
+                }
+            } catch (e) { console.error('[RisuCompat] start trigger', e); }
+            db = sync(true);
+            char = db.characters[0];
+        }
+
+        // editprocess regex + CBS on each history message (Risu order).
+        const off = greetingOffset(c.chat);
+        const idByRisuId = new Map();
+        c.chat.forEach((m, i) => { if (m.extra?.risu_id) idByRisuId.set(m.extra.risu_id, i - off); });
+        for (const m of coreChat) {
+            if (typeof m.mes !== 'string') continue;
+            const idx = idByRisuId.get(m.extra?.risu_id) ?? -1;
+            const role = m.is_user ? 'user' : 'char';
+            try {
+                const parsed = risuChatParser(m.mes, { chara: char, role, chatID: idx });
+                m.mes = (await processScriptFull(char, parsed, 'editprocess', idx, { chatRole: role, firstmsg: idx === -1 })).data;
+                processedHistory.add(m.mes.trim());
+            } catch (e) { console.error('[RisuCompat] editprocess', e); }
+        }
+
+        if (s.lorebookEngine) await injectLorebook(char, coreChat.length);
+        if (lastSysPrompt) {
+            const { start, historyend } = lastSysPrompt;
+            if (start) c.setExtensionPrompt(PROMPT_KEY + 'sys_start', start, 1, 1, false, 0);
+            if (historyend) c.setExtensionPrompt(PROMPT_KEY + 'sys_historyend', historyend, 1, 0, false, 0);
+        }
+    }, { render: false });
+    debug('interceptor done', { lore: lastLoreActives.length });
+}
+
+function rebuildCoreChat(coreChat) {
+    const fresh = ctx().chat.filter(m => !m.is_system).map(m => ({ ...m }));
+    coreChat.splice(0, coreChat.length, ...fresh);
+}
+
+const ROLE_ID = { system: 0, user: 1, assistant: 2, char: 2, bot: 2 };
+
+async function injectLorebook(char, chatLength) {
+    const c = ctx();
+    const hasLore = (char.globalLore?.length || char.chats[char.chatPage].localLore?.length || (sync().__activeModules ?? []).some(m => m.lorebook?.length));
+    if (!hasLore) return;
+    let res;
+    try { res = await loadLoreBookV3Prompt(); }
+    catch (e) { console.error('[RisuCompat] lorebook', e); return; }
+    const actives = res?.actives ?? [];
+    lastLoreActives = actives;
+    const parse = (t) => risuChatParser(resolvePositions(t), { chara: char });
+    const before = [], after = [];
+    const depthGroups = new Map();
+    for (const a of actives) {
+        if (a.pos?.startsWith('pt_')) continue; // resolved through {{position::}}
+        if (a.inject && !a.inject.lore) { after.push(parse(a.prompt)); continue; }
+        if (a.pos === '' || a.pos === undefined || a.pos === null) { after.push(parse(a.prompt)); continue; }
+        if (a.pos === 'before_desc') { before.push(parse(a.prompt)); continue; }
+        if (a.pos === 'after_desc' || a.pos === 'personality' || a.pos === 'scenario') { after.push(parse(a.prompt)); continue; }
+        let depth = a.depth ?? 0;
+        if (a.pos === 'reverse_depth') depth = Math.max(0, chatLength - depth);
+        const key = `${depth}_${a.role ?? 'system'}`;
+        if (!depthGroups.has(key)) depthGroups.set(key, { depth, role: a.role ?? 'system', items: [] });
+        depthGroups.get(key).items.push(parse(a.prompt));
+    }
+    if (before.length) c.setExtensionPrompt(PROMPT_KEY + 'lore_before', before.join('\n\n'), 2, 0, false, 0);
+    if (after.length) c.setExtensionPrompt(PROMPT_KEY + 'lore', after.join('\n\n'), 0, 0, false, 0);
+    for (const [key, g] of depthGroups) {
+        c.setExtensionPrompt(PROMPT_KEY + 'lore_d' + key, g.items.join('\n\n'), 1, g.depth, false, ROLE_ID[g.role] ?? 0);
+    }
+}
+
+const positionRegex = /{{position::(.+?)}}/g;
+function resolvePositions(text, maxDepth = 5) {
+    let result = String(text ?? '');
+    for (let i = 0; i < maxDepth; i++) {
+        let replaced = false;
+        result = result.replace(positionRegex, (m, p1) => {
+            replaced = true;
+            return lastLoreActives.filter(v => v.pos === 'pt_' + p1).map(v => v.prompt).join('\n');
+        });
+        if (!replaced) break;
+    }
+    return result.replace(positionRegex, '');
+}
+
+/* ------------------------------------------------------------------ */
+/* Final prompt                                                        */
+/* ------------------------------------------------------------------ */
+function finalParse(text, role) {
+    if (typeof text !== 'string' || !text) return text;
+    if (processedHistory.has(text.trim())) return text;
+    const db = sync();
+    return risuChatParser(resolvePositions(text), { chara: db.characters[0], role });
+}
+
+export async function onChatCompletionPromptReady(eventData) {
+    if (!isActive() || !Array.isArray(eventData?.chat)) return;
+    const msgs = eventData.chat;
+    for (const m of msgs) {
+        if (typeof m.content === 'string') m.content = finalParse(m.content, m.role);
+        else if (Array.isArray(m.content)) for (const part of m.content) if (part?.type === 'text') part.text = finalParse(part.text, m.role);
+    }
+    if (!pendingMain) return; // e.g. generateRaw calls from scripts or other extensions
+    if (lastSysPrompt?.promptend) msgs.push({ role: 'system', content: lastSysPrompt.promptend });
+    if (eventData.dryRun) return;
+    pendingMain = false;
+    try {
+        await runOp(async (db) => {
+        const plain = msgs.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : (m.content ?? []).filter(p => p?.type === 'text').map(p => p.text).join('\n') }));
+        const edited = await runLuaEditTrigger(db.characters[0], 'editRequest', plain, {});
+        if (Array.isArray(edited) && edited !== plain) {
+            const rebuilt = edited.map((e, i) => {
+                const orig = msgs[i];
+                if (orig && orig.role === e.role && typeof orig.content !== 'string' && plain[i]?.content === e.content) return orig;
+                return { ...(orig ?? {}), role: e.role ?? 'system', content: e.content ?? '' };
+            });
+            msgs.splice(0, msgs.length, ...rebuilt);
+        }
+        }, { render: false });
+    } catch (e) { console.error('[RisuCompat] editRequest', e); }
+}
+
+export async function onTextPromptReady(eventData) {
+    if (!isActive() || typeof eventData?.prompt !== 'string') return;
+    eventData.prompt = risuChatParser(resolvePositions(eventData.prompt), { chara: sync().characters[0] });
+    if (!pendingMain) return;
+    if (lastSysPrompt?.promptend) eventData.prompt += '\n' + lastSysPrompt.promptend;
+    if (!eventData.dryRun) pendingMain = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Model output                                                        */
+/* ------------------------------------------------------------------ */
+export async function onMessageReceived(mesId, type) {
+    if (!isActive() || type === 'first_message' || type === 'command' || type === 'extension') return;
+    const c = ctx();
+    const stMsg = c.chat[mesId];
+    if (!stMsg || stMsg.is_user || stMsg.is_system) return;
+    const s = getSettings();
+    let resend = false;
+    await runOp(async (db) => {
+        const char = db.characters[0];
+        const idx = mesId - greetingOffset(c.chat);
+        const msg = char.chats[char.chatPage].message[idx];
+        if (!msg) return;
+        try {
+            const r = await processScriptFull(char, msg.data, 'editoutput', idx);
+            msg.data = r.data;
+        } catch (e) { console.error('[RisuCompat] editoutput', e); }
+        if (s.runTriggers) {
+            try {
+                const r = await runTrigger(char, 'output', { chat: char.chats[char.chatPage] });
+                if (r?.chat) setCurrentChat(r.chat);
+                if (r?.sendAIprompt) resend = true;
+            } catch (e) { console.error('[RisuCompat] output trigger', e); }
+        }
+    }, { render: true });
+    rerenderAllSoon();
+    if (resend && resendGuard < 3) {
+        resendGuard++;
+        setTimeout(() => ctx().generate('normal').finally(() => { resendGuard = Math.max(0, resendGuard - 1); }), 100);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Emotions → SillyTavern expressions                                  */
+/* ------------------------------------------------------------------ */
+let lastEmotionKey = '';
+export function watchEmotions() {
+    CharEmotion.subscribe((v) => {
+        if (!getSettings().syncExpressions || !isActive()) return;
+        const char = sync().characters[0];
+        const list = v?.[char.chaId];
+        const last = list?.at(-1);
+        if (!last) return;
+        const key = `${char.chaId}:${last[0]}:${last[2]}`;
+        if (key === lastEmotionKey) return;
+        lastEmotionKey = key;
+        const label = String(last[0]).toLowerCase().trim().replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '');
+        ctx().executeSlashCommandsWithOptions(`/expression-set ${label}`, { handleParserErrors: false, handleExecutionErrors: false }).catch(() => { });
+    });
+}
+
+/* ------------------------------------------------------------------ */
+/* Chat lifecycle                                                      */
+/* ------------------------------------------------------------------ */
+export async function onChatChanged() {
+    markDirty();
+    clearExtensionPrompts();
+    stopBgm();
+    lastLoreActives = [];
+    const active = isActive();
+    document.body.classList.toggle('risu-compat-active', active);
+    document.body.classList.toggle('risu-compat-fixed-ui', active && getSettings().fixedUI);
+    updateToggleButton();
+    if (!active) {
+        document.getElementById('risu-compat-bg')?.remove();
+        return;
+    }
+    try {
+        const c = ctx();
+        if (c.unshallowCharacter && getCurrentSTCharacter()?.shallow) await c.unshallowCharacter(c.characterId);
+    } catch { }
+    await restoreGreeting();
+    sync(true);
+    refreshAssetCache();
+    await renderBackground();
+    rerenderAllSoon(50);
+    updateToggleButton();
+}
+
+/**
+ * SillyTavern runs its own macro engine on the greeting and stores the result,
+ * which destroys RisuAI blocks ({{#when}}, toggles, getvar defaults…). Put the
+ * card's original greeting text back so RisuAI can render it live.
+ */
+async function restoreGreeting() {
+    const c = ctx();
+    const first = c.chat?.[0];
+    const char = getCurrentSTCharacter();
+    if (!first || first.is_user || !char) return false;
+    const originals = [char.first_mes ?? char.data?.first_mes ?? '', ...(char.data?.alternate_greetings ?? [])];
+    const swipes = Array.isArray(first.swipes) && first.swipes.length ? first.swipes : [first.mes];
+    let changed = false;
+    swipes.forEach((text, i) => {
+        const orig = originals[i];
+        if (typeof orig !== 'string' || !orig) return;
+        if (text !== orig && shieldText(orig) !== orig) { swipes[i] = orig; changed = true; }
+    });
+    if (!changed) return false;
+    if (Array.isArray(first.swipes)) first.swipes = swipes;
+    first.mes = swipes[first.swipe_id ?? 0] ?? swipes[0];
+    await c.saveChat();
+    debug('restored RisuAI greeting text');
+    return true;
+}
+
+export function onAnyMessageChange() {
+    markDirty();
+    rerenderAllSoon(30);
+}

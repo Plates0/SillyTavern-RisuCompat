@@ -1,0 +1,52 @@
+// Extension settings (stored in SillyTavern's extension_settings.risuCompat).
+
+const ctx = () => SillyTavern.getContext();
+export const SETTINGS_KEY = 'risuCompat';
+
+export const DEFAULTS = Object.freeze({
+    enabled: true,
+    applyToAll: false,          // run CBS/regex on non-Risu characters too
+    renderMessages: true,       // Risu-style message rendering (HTML/CSS, assets)
+    runTriggers: true,
+    runLua: true,
+    lorebookEngine: true,       // Risu lorebook engine (decorators, @@depth ...)
+    backgroundEmbedding: true,
+    fixedUI: true,
+    showEditorButton: true,     // pencil button next to the chat input              // let position:fixed bot UI float (turns off chat blur)
+    uploadSprites: true,        // also register emotion images as ST expressions
+    syncExpressions: true,      // @@emo → /expression-set
+    loreBookDepth: 5,
+    loreBookToken: 800,
+    assetWidth: -1,
+    assetMaxDifference: 4,
+    unformatQuotes: false,
+    templateDefaultVariables: '',
+    wasmoonUrl: '',
+    auxModels: { default: '' },  // Risu aux job → Connection Manager profile id ('' = main connection)
+    auxMaxTokens: 1024,
+    auxFallbackToMain: true,
+    modules: [],                // imported RisuAI modules
+    enabledModules: [],         // module ids enabled for every chat
+    debug: false,
+});
+
+export function getSettings() {
+    const es = ctx().extensionSettings;
+    if (!es[SETTINGS_KEY]) es[SETTINGS_KEY] = structuredClone(DEFAULTS);
+    const s = es[SETTINGS_KEY];
+    for (const [k, v] of Object.entries(DEFAULTS)) {
+        if (s[k] === undefined) s[k] = structuredClone(v);
+    }
+    return s;
+}
+
+export function saveSettings() { ctx().saveSettingsDebounced(); }
+
+export function getModuleById(id) {
+    const s = getSettings();
+    return s.modules.find(m => m.id === id || (m.namespace && m.namespace === id)) ?? null;
+}
+
+export function debug(...args) {
+    if (getSettings().debug) console.debug('[RisuCompat]', ...args);
+}

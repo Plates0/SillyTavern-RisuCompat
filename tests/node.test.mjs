@@ -1,0 +1,387 @@
+// Node tests for the RisuAI Compatibility extension (formats + Risu runtime).
+import './mock-st.mjs';
+import { stChat, meta, characters, calls, ctx } from './mock-st.mjs';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+const EXT = new URL('../', import.meta.url);
+const formats = await import(new URL('lib/formats.js', EXT));
+const zip = await import(new URL('lib/zip.js', EXT));
+const png = await import(new URL('lib/png.js', EXT));
+const cards = await import(new URL('lib/cards.js', EXT));
+await formats.initRPack(new Uint8Array(fs.readFileSync(new URL('lib/rpack_map.bin', EXT))));
+
+const enc = new TextEncoder();
+
+test('rpack round trip', async () => {
+    const data = enc.encode('hello risu ✓');
+    const e = await formats.encodeRPack(data);
+    assert.notDeepEqual(e, data);
+    assert.deepEqual(await formats.decodeRPack(e), data);
+});
+
+test('msgpack round trip', () => {
+    const v = { a: 1, b: 'x'.repeat(40), c: [true, false, null, -5, 3.5, 70000], d: { nested: 'yes' }, bin: new Uint8Array([1, 2, 3]) };
+    const out = formats.decodeMsgpack(formats.encodeMsgpack(v));
+    assert.equal(out.a, 1); assert.equal(out.b, v.b); assert.deepEqual(out.c, v.c);
+    assert.equal(out.d.nested, 'yes'); assert.deepEqual([...out.bin], [1, 2, 3]);
+});
+
+test('risum read/write', async () => {
+    const module = { name: 'Test Mod', description: 'd', id: 'x', lorebook: [{ key: 'a', content: 'lore' }], regex: [], trigger: [], assets: [['bg', '', 'png']] };
+    const buf = await formats.writeRisum(module, [new Uint8Array([9, 8, 7])]);
+    const r = await formats.readRisum(buf);
+    assert.equal(r.module.name, 'Test Mod');
+    assert.deepEqual([...r.assets[0]], [9, 8, 7]);
+});
+
+test('risup preset decode (rpack → gzip → msgpack → AES-GCM)', async () => {
+    const preset = { name: 'My Preset', temperature: 70, mainPrompt: 'Be {{char}}.', promptTemplate: [{ type: 'plain', type2: 'main', text: 'MAIN', role: 'system' }, { type: 'description' }, { type: 'chat', rangeStart: 0, rangeEnd: 'end' }, { type: 'jailbreak', type2: 'normal', text: 'JB', role: 'system' }], regex: [{ in: 'a', out: 'b', type: 'editdisplay' }] };
+    const inner = await formats.encryptBuffer(formats.encodeMsgpack(preset), 'risupreset');
+    const outer = formats.encodeMsgpack({ presetVersion: 2, type: 'preset', preset: inner });
+    const file = await formats.encodeRPack(await formats.gzip(outer));
+    const back = await formats.readRisup(file, 'x.risup');
+    assert.equal(back.name, 'My Preset');
+    assert.equal(back.promptTemplate[0].text, 'MAIN');
+    const { convertRisuPreset } = await import(new URL('st/importer.js', EXT));
+    const st = convertRisuPreset(back);
+    assert.equal(st.temperature, 0.7);
+    const ids = st.prompt_order[0].order.map(o => o.identifier);
+    assert.equal(ids[0], 'main');
+    assert.ok(ids.includes('charDescription') && ids.includes('chatHistory'));
+    assert.ok(st.prompts.some(p => p.content === 'JB'));
+});
+
+function tinyPng() {
+    // 1x1 transparent PNG
+    return new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+}
+
+test('zip store + read, also with JPEG prepended', async () => {
+    const files = [['card.json', enc.encode('{"spec":"chara_card_v3","data":{}}')], ['assets/a.png', tinyPng()]];
+    const z = zip.zipStore(files);
+    const m = await zip.unzip(z);
+    assert.equal(new TextDecoder().decode(m.get('card.json')), '{"spec":"chara_card_v3","data":{}}');
+    const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
+    const both = new Uint8Array(jpg.length + z.length); both.set(jpg); both.set(z, jpg.length);
+    const m2 = await zip.unzip(both);
+    assert.deepEqual([...m2.get('assets/a.png')], [...tinyPng()]);
+});
+
+test('png text chunks and v2 risu assets', async () => {
+    const card = { spec: 'chara_card_v2', data: { name: 'Pngy', description: 'd', first_mes: 'hi', extensions: { risuai: { emotions: [['happy', '__asset:0']], additionalAssets: [['bg1', '__asset:1', 'png']], customScripts: [{ in: 'x', out: 'y', type: 'editdisplay' }] } } } };
+    const withText = png.rewritePngText(tinyPng(), [
+        { key: 'chara', value: png.jsonToBase64(card) },
+        { key: 'chara-ext-asset_:0', value: png.bytesToBase64(tinyPng()) },
+        { key: 'chara-ext-asset_:1', value: png.bytesToBase64(new Uint8Array([1, 2, 3, 4])) },
+    ]);
+    const parsed = await cards.parseCharacterFile(withText, 'x.png');
+    assert.equal(parsed.card.data.name, 'Pngy');
+    const col = cards.collectAssets(parsed);
+    assert.equal(col.emotions.length, 1);
+    assert.equal(col.additional[0].name, 'bg1');
+    assert.deepEqual([...col.additional[0].bytes], [1, 2, 3, 4]);
+    // re-reading after rewrite keeps a valid png
+    assert.ok(png.readChunks(withText).some(c => c.type === 'IEND'));
+});
+
+test('charx with module.risum and embeded:// assets', async () => {
+    const card = {
+        spec: 'chara_card_v3', spec_version: '3.0',
+        data: {
+            name: 'Charxy', description: 'desc', first_mes: 'Hello {{user}}', extensions: { risuai: { backgroundHTML: '<style>.x{}</style>', defaultVariables: 'hp=10' } },
+            assets: [
+                { type: 'icon', uri: 'embeded://assets/icon/image/main.png', name: 'main', ext: 'png' },
+                { type: 'emotion', uri: 'embeded://assets/emotion/image/sad.png', name: 'sad', ext: 'png' },
+                { type: 'x-risu-asset', uri: 'embeded://assets/other/image/map.png', name: 'map', ext: 'png' },
+            ],
+            character_book: { entries: [{ keys: ['castle'], content: 'A big castle', insertion_order: 10, extensions: { position: 4, depth: 2, role: 0 } }] },
+        },
+    };
+    const mod = await formats.writeRisum({ name: 'm', trigger: [{ comment: 't', type: 'output', conditions: [], effect: [{ type: 'setvar', var: 'x', value: '1', operator: '=' }] }], regex: [{ in: 'foo', out: 'bar', type: 'editoutput' }] }, []);
+    const z = zip.zipStore([
+        ['card.json', enc.encode(JSON.stringify(card))],
+        ['module.risum', mod],
+        ['assets/icon/image/main.png', tinyPng()],
+        ['assets/emotion/image/sad.png', tinyPng()],
+        ['assets/other/image/map.png', new Uint8Array([5, 5])],
+    ]);
+    const parsed = await cards.parseCharacterFile(z, 'c.charx');
+    assert.equal(parsed.module.trigger.length, 1);
+    const col = cards.collectAssets(parsed);
+    assert.ok(col.icon);
+    assert.equal(col.emotions[0].name, 'sad');
+    assert.equal(col.additional[0].name, 'map');
+    const lore = cards.convertCharbook(card.data.character_book);
+    assert.match(lore.lorebook[0].content, /^@@depth 2\n@@role system\nA big castle/);
+});
+
+/* ------------------------------------------------------------------ */
+/* Risu runtime on top of the virtual database                         */
+/* ------------------------------------------------------------------ */
+const bridge = await import(new URL('st/bridge.js', EXT));
+const parser = await import(new URL('risu/parser.js', EXT));
+const scripts = await import(new URL('risu/scripts.js', EXT));
+const triggers = await import(new URL('risu/triggers.js', EXT));
+const lorebook = await import(new URL('risu/lorebook.js', EXT));
+const shim = await import(new URL('risu/shim.js', EXT));
+
+function setupCharacter(rd, chat) {
+    characters.length = 0;
+    characters.push({
+        name: 'Aria', avatar: 'Aria.png', description: 'Aria is a knight.', first_mes: 'Greetings, {{user}}.', personality: '', scenario: '', mes_example: '',
+        data: { alternate_greetings: ['Alt hello'], extensions: { risu_st: { importedFrom: 'charx', ...rd } } },
+    });
+    stChat.length = 0;
+    stChat.push({ name: 'Aria', is_user: false, mes: 'Greetings, {{user}}.', swipe_id: 0, swipes: ['Greetings, {{user}}.', 'Alt hello'], extra: {} });
+    for (const m of chat) stChat.push({ name: m.u ? 'Tester' : 'Aria', is_user: !!m.u, mes: m.t, extra: {} });
+    for (const k of Object.keys(meta)) delete meta[k];
+    meta.variables = {};
+    calls.length = 0;
+    bridge.markDirty();
+    return bridge.sync(true);
+}
+
+test('CBS basics', () => {
+    setupCharacter({ defaultVariables: 'hp=10\nname=Aria' }, [{ u: 1, t: 'hello there' }, { t: 'Hi! I am Aria.' }]);
+    const p = (s, o = {}) => parser.risuChatParser(s, { chara: shim.getCurrentCharacter(), ...o });
+    assert.equal(p('{{char}} & {{user}}'), 'Aria & Tester');
+    assert.equal(p('{{getvar::hp}}'), '10');
+    assert.equal(p('{{calc::2+3*4}}'), '14');
+    assert.equal(p('{{? 10/4}}'), '2.5');
+    assert.equal(p('{{#if 1}}yes{{/if}}{{#if 0}}no{{/if}}'), 'yes');
+    assert.equal(p('{{#when::{{getvar::hp}}::is::10}}ten{{:else}}other{{/when}}'), 'ten');
+    assert.equal(p('{{arraylength::["a","b","c"]}}'), '3');
+    assert.equal(p('{{lastmessage}}'), 'Hi! I am Aria.');
+    assert.equal(p('{{lastusermessage}}', { chatID: 1 }), 'hello there');
+    assert.equal(p('{{upper::abc}}'), 'ABC');
+    assert.equal(p('{{replace::banana::a::o}}'), 'bonono');
+    assert.equal(p('<user> meets <char>'), 'Tester meets Aria');
+    // setvar only runs with runVar
+    p('{{setvar::mood::happy}}', { runVar: true });
+    assert.equal(p('{{getvar::mood}}'), 'happy');
+});
+
+test('regex scripts: editdisplay, @@move_top, <cbs> flag, ordering', async () => {
+    setupCharacter({
+        regex: [
+            { comment: 'status', in: '\\[HP:(\\d+)\\]', out: '<div class="hp">$1 / {{getvar::hp}}</div>', type: 'editdisplay', ableFlag: false },
+            { comment: 'move', in: '<note>(.*?)</note>', out: '@@move_top [$1]', type: 'editdisplay' },
+            { comment: 'second', in: 'apple', out: 'pear', type: 'editdisplay', ableFlag: true, flag: 'g<order 5>' },
+            { comment: 'first', in: 'pear', out: 'plum', type: 'editdisplay', ableFlag: true, flag: 'g<order 1>' },
+            { comment: 'out', in: 'foo', out: 'bar', type: 'editoutput' },
+        ], defaultVariables: 'hp=20',
+    }, [{ t: 'x' }]);
+    const char = shim.getCurrentCharacter();
+    const r = await scripts.processScriptFull(char, 'Hit! [HP:7] apple <note>N</note>', 'editdisplay', 0);
+    assert.match(r.data, /^\[N\]\n/);
+    assert.match(r.data, /<div class="hp">7 \/ 20<\/div>/);
+    assert.match(r.data, /plum/);
+    const o = await scripts.processScriptFull(char, 'foo foo', 'editoutput', 0);
+    assert.equal(o.data, 'bar bar');
+});
+
+test('trigger V1 + V2 change variables and chat; commit writes back to ST', async () => {
+    const t = [
+        { comment: 'count', type: 'output', conditions: [], effect: [{ type: 'setvar', var: 'turns', value: '1', operator: '+=' }] },
+        {
+            comment: 'v2', type: 'output', conditions: [], effect: [
+                { type: 'v2Header', code: '', indent: 0 },
+                { type: 'v2SetVar', operator: '=', var: 'flag', value: 'on', valueType: 'value', indent: 0 },
+                { type: 'v2If', condition: '=', targetType: 'value', target: 'on', source: 'flag', indent: 0 },
+                { type: 'v2SetVar', operator: '=', var: 'branch', value: 'taken', valueType: 'value', indent: 1 },
+                { type: 'v2EndIndent', endOfLoop: false, indent: 1 },
+                { type: 'v2ModifyChat', indexType: 'value', index: '1', valueType: 'value', value: 'EDITED BY TRIGGER', indent: 0 },
+            ],
+        },
+    ];
+    setupCharacter({ triggers: t }, [{ u: 1, t: 'hi' }, { t: 'original reply' }]);
+    const char = shim.getCurrentCharacter();
+    const r = await triggers.runTrigger(char, 'output', { chat: char.chats[0] });
+    shim.setCurrentChat(r.chat);
+    const res = await bridge.commit({ render: true });
+    assert.equal(meta.variables.turns, '1');
+    assert.equal(meta.variables.flag, 'on');
+    assert.equal(meta.variables.branch, 'taken');
+    assert.equal(stChat.at(-1).mes, 'EDITED BY TRIGGER');
+    assert.deepEqual(res.changedIndexes, [2]);
+    assert.ok(calls.includes('saveChat'));
+    // second run increments
+    bridge.markDirty();
+    const db = bridge.sync(true);
+    const r2 = await triggers.runTrigger(db.characters[0], 'output', { chat: db.characters[0].chats[0] });
+    shim.setCurrentChat(r2.chat);
+    await bridge.commit();
+    assert.equal(meta.variables.turns, '2');
+});
+
+test('trigger cutchat is structural and rebuilds ST chat preserving greeting', async () => {
+    const t = [{ comment: 'cut', type: 'manual', conditions: [], effect: [{ type: 'cutchat', start: '0', end: '1' }] }];
+    setupCharacter({ triggers: t }, [{ u: 1, t: 'one' }, { t: 'two' }, { u: 1, t: 'three' }]);
+    const char = shim.getCurrentCharacter();
+    const r = await triggers.runTrigger(char, 'manual', { chat: char.chats[0], manualName: 'cut' });
+    shim.setCurrentChat(r.chat);
+    const res = await bridge.commit();
+    assert.equal(res.chatChanged, true);
+    assert.deepEqual(stChat.map(m => m.mes), ['Greetings, {{user}}.', 'one']);
+    assert.ok(calls.includes('reloadChat'));
+});
+
+test('variables set through SillyTavern are visible to Risu', () => {
+    setupCharacter({}, [{ t: 'x' }]);
+    meta.variables.gold = '55';
+    bridge.markDirty();
+    bridge.sync(true);
+    assert.equal(parser.risuChatParser('{{getvar::gold}}', {}), '55');
+});
+
+test('lorebook engine with decorators', async () => {
+    const lore = [
+        { key: 'castle', secondkey: '', insertorder: 10, comment: 'Castle', content: 'The castle is old.', mode: 'normal', alwaysActive: false, selective: false },
+        { key: '', secondkey: '', insertorder: 5, comment: 'Rule', content: '@@depth 2\n@@role user\nAlways rhyme.', mode: 'normal', alwaysActive: true, selective: false },
+        { key: 'dragon', secondkey: '', insertorder: 1, comment: 'Dragon', content: 'Dragons fly.', mode: 'normal', alwaysActive: false, selective: false },
+    ];
+    setupCharacter({ lorebook: lore }, [{ u: 1, t: 'Tell me about the castle' }]);
+    const res = await lorebook.loadLoreBookV3Prompt();
+    const prompts = res.actives.map(a => a.prompt);
+    assert.ok(prompts.some(p => p.includes('The castle is old.')));
+    assert.ok(!prompts.some(p => p.includes('Dragons fly.')));
+    const rule = res.actives.find(a => a.prompt.includes('rhyme'));
+    assert.equal(rule.pos, 'depth'); assert.equal(rule.depth, 2); assert.equal(rule.role, 'user');
+});
+
+test('runtime: input/output hooks and interceptor', async () => {
+    const rt = await import(new URL('st/runtime.js', EXT));
+    const settings = await import(new URL('st/settings.js', EXT));
+    settings.getSettings().enabled = true;
+    setupCharacter({
+        regex: [
+            { in: 'please', out: 'PLEASE', type: 'editinput' },
+            { in: 'secret', out: '[redacted]', type: 'editprocess' },
+            { in: 'raw', out: 'cooked', type: 'editoutput' },
+        ],
+        triggers: [
+            { comment: 'in', type: 'input', conditions: [], effect: [{ type: 'setvar', var: 'inputs', value: '1', operator: '+=' }] },
+            { comment: 'start', type: 'start', conditions: [], effect: [{ type: 'systemprompt', location: 'promptend', value: 'Stay in character.' }] },
+        ],
+        lorebook: [{ key: 'castle', insertorder: 1, comment: 'c', content: 'Castle lore', mode: 'normal', alwaysActive: false, selective: false, secondkey: '' }],
+    }, [{ u: 1, t: 'visit the castle please' }]);
+    await rt.onMessageSent(1);
+    assert.equal(stChat[1].mes, 'visit the castle PLEASE');
+    assert.equal(meta.variables.inputs, '1');
+    const core = stChat.map(m => ({ ...m }));
+    core.push({ name: 'Aria', is_user: false, mes: 'my secret', extra: {} });
+    let aborted = false;
+    await rt.generationInterceptor(core, 8000, () => { aborted = true; }, 'normal');
+    assert.equal(aborted, false);
+    assert.equal(core.at(-1).mes, 'my [redacted]');
+    assert.match(ctx.extensionPrompts.risu_compat_lore?.value ?? '', /Castle lore/);
+    const ev = { chat: [{ role: 'system', content: 'You are {{char}}. {{getvar::inputs}}' }, { role: 'user', content: 'x' }], dryRun: false };
+    await rt.onChatCompletionPromptReady(ev);
+    assert.equal(ev.chat[0].content, 'You are Aria. 1');
+    assert.match(ev.chat.at(-1).content, /^Stay in character./);
+    stChat.push({ name: 'Aria', is_user: false, mes: 'raw answer', extra: {} });
+    bridge.markDirty();
+    await rt.onMessageReceived(stChat.length - 1, 'normal');
+    assert.equal(stChat.at(-1).mes, 'cooked answer');
+});
+
+test('Lua plumbing with a stand-in engine (APIs, access keys, edit listeners)', async () => {
+    const store = {};
+    let wrapped = '';
+    globalThis.wasmoon = {
+        LuaFactory: class {
+            async mountFile() { }
+            async createEngine() {
+                return {
+                    global: { set: (k, v) => { store[k] = v; }, get: (k) => store[k], close() { } },
+                    doString: async (code) => {
+                        wrapped = code;
+                        store.onStart = async (id) => { store.setChatVar(id, 'luavar', 'from lua'); store.setChatVar('bogus-id', 'hacked', '1'); };
+                        store.__registerEditListener('editDisplay');
+                        store.callListenMain = async (mode, id, value) => value + ' [lua]';
+                    },
+                };
+            }
+        },
+    };
+    setupCharacter({ triggers: [{ comment: 'lua', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code: 'function onStart(id) end' }] }] }, [{ t: 'hey' }]);
+    const char = shim.getCurrentCharacter();
+    const { runScripted, runLuaEditTrigger } = await import(new URL('risu/scriptings.js', EXT));
+    await runScripted('function onStart(id) end', { char, mode: 'start' });
+    assert.match(wrapped, /json = require 'json'/);
+    assert.match(wrapped, /function onStart\(id\) end/);
+    const state = shim.getCurrentChat().scriptstate;
+    assert.equal(state['$luavar'], 'from lua');
+    assert.equal(state['$hacked'], undefined, 'calls with an invalid access key are ignored');
+    assert.ok(['getChat', 'setChat', 'addChat', 'cutChat', 'LLMMain', 'getLoreBooksMain', 'alertInput'].every(n => typeof store[n] === 'function' || n === 'getChat'));
+    const out = await runLuaEditTrigger(char, 'editdisplay', 'text', {});
+    assert.equal(out, 'text [lua]');
+    // trigger path: runTrigger runs triggerlua effects for the matching mode
+    const r = await triggers.runTrigger(char, 'start', { chat: char.chats[0] });
+    assert.ok(r);
+    delete globalThis.wasmoon;
+});
+
+test('macro shield hides RisuAI CBS from SillyTavern and restores it', async () => {
+    const { shieldText, unshieldText } = await import(new URL('st/shield.js', EXT));
+    const src = 'Hi {{user}}! {{#when::lang::vis::0}}Hello{{:else}}안녕{{/when}} {{getvar::hp}} {{charDescription}} {{img::{{getvar::outfit}}}} {{? 1+1}} {{random::a::b}}';
+    const sh = shieldText(src);
+    // ST-only and pass-through macros stay visible to ST
+    assert.ok(sh.includes('{{user}}'));
+    assert.ok(sh.includes('{{charDescription}}'));
+    // RisuAI syntax is hidden (no "{{#", "{{/", "{{:" or "{{getvar" left for ST)
+    assert.ok(!/\{\{[#/:?]/.test(sh), sh);
+    assert.ok(!sh.includes('{{getvar'), sh);
+    assert.ok(!sh.includes('{{img'), sh);
+    assert.equal(unshieldText(sh), src);
+    // Simulate ST resolving only what it can still see
+    const stResolved = unshieldText(sh.replace('{{user}}', 'Tester').replace('{{charDescription}}', 'DESC'));
+    setupCharacter({ defaultVariables: 'hp=10\nlang=0' }, [{ t: 'x' }]);
+    const out = parser.risuChatParser(stResolved, { chara: shim.getCurrentCharacter() });
+    assert.match(out, /^Hi Tester! Hello 10 DESC/);
+});
+
+test('auxiliary models route through Connection Manager profiles', async () => {
+    const settings = await import(new URL('st/settings.js', EXT));
+    const s = settings.getSettings();
+    const sent = [];
+    let failNext = false;
+    ctx.extensionSettings.disabledExtensions = [];
+    ctx.extensionSettings.connectionManager = { profiles: [{ id: 'cheap', name: 'Cheap', api: 'openai', model: 'mini' }] };
+    ctx.ConnectionManagerRequestService = {
+        getSupportedProfiles: () => ctx.extensionSettings.connectionManager.profiles,
+        constructPrompt: (p) => p,
+        sendRequest: async (id, prompt, max) => { if (failNext) { failNext = false; throw new Error('boom'); } sent.push({ id, prompt, max }); return { content: 'AUX:' + prompt.at(-1).content }; },
+    };
+    const mainCalls = [];
+    ctx.generateRaw = async ({ prompt }) => { mainCalls.push(prompt); return 'MAIN'; };
+    s.auxModels = { default: 'cheap' };
+    s.auxMaxTokens = 333;
+    const req = (mode) => shim.requestChatData({ formated: [{ role: 'user', content: 'hi ' + mode }] }, mode);
+    assert.deepEqual(await req('otherAx'), { type: 'success', result: 'AUX:hi otherAx' });
+    assert.equal(sent[0].max, 333);
+    assert.deepEqual(await req('model'), { type: 'success', result: 'MAIN' }, 'main slot stays on the current connection');
+    s.auxModels = { default: '', emotion: 'cheap' };
+    assert.equal((await req('emotion')).result, 'AUX:hi emotion');
+    assert.equal((await req('memory')).result, 'MAIN', 'unassigned job uses the current connection');
+    s.auxModels = { default: 'cheap' };
+    failNext = true; s.auxFallbackToMain = true;
+    assert.equal((await req('submodel')).result, 'MAIN', 'falls back when the profile fails');
+    failNext = true; s.auxFallbackToMain = false;
+    assert.equal((await req('submodel')).type, 'fail');
+    s.auxModels = { default: 'deleted-profile' };
+    assert.equal((await req('otherAx')).result, 'MAIN', 'missing profile is ignored');
+
+    // A V2 "Run LLM" effect set to the sub-model goes to the aux profile.
+    s.auxModels = { default: 'cheap' };
+    setupCharacter({ lowLevelAccess: true, lowLevelAccessApproved: true, triggers: [{ comment: 'ask', type: 'manual', conditions: [], effect: [
+        { type: 'v2RunLLM', value: 'summarize please', valueType: 'value', outputVar: 'summary', model: 'submodel', indent: 0 }] }] }, [{ t: 'x' }]);
+    const char = shim.getCurrentCharacter();
+    const r = await triggers.runTrigger(char, 'manual', { chat: char.chats[0], manualName: 'ask' });
+    shim.setCurrentChat(r.chat);
+    await bridge.commit();
+    assert.equal(meta.variables.summary, 'AUX:summarize please');
+    s.auxModels = { default: '' };
+});

@@ -1,0 +1,158 @@
+# RisuAI Compatibility for SillyTavern
+
+A SillyTavern extension that imports RisuAI bots with all their assets and runs
+RisuAI's scripting runtime inside SillyTavern: CBS syntax, regex scripts,
+trigger scripts (V1, V2 and Lua), the RisuAI lorebook engine, background
+embeddings and RisuAI-style HTML/CSS message rendering.
+
+The runtime is not a re-implementation. It is RisuAI's own code (CBS parser,
+regex processor, trigger engine, Lua bridge, lorebook engine), ported to plain
+JavaScript and running on a compatibility layer that maps RisuAI's data model
+onto SillyTavern's characters, chats and variables.
+
+Tested against SillyTavern 1.19.1 and RisuAI `main` (November 2026).
+
+## Install
+
+1. Unzip so that you have a folder named `SillyTavern-RisuCompat` containing `manifest.json`.
+2. Move that folder into one of:
+   - `SillyTavern/data/default-user/extensions/` (just for your user), or
+   - `SillyTavern/public/scripts/extensions/third-party/` (for all users).
+3. Restart SillyTavern, or reload the page.
+4. Open **Extensions** and expand **RisuAI Compatibility**.
+
+## Importing
+
+Use the **R** button next to SillyTavern's own import button in the character
+list, or **Import RisuAI file** in the extension panel. You can also drop files
+onto the panel. Supported files:
+
+| File | Becomes |
+|---|---|
+| `.charx`, `.jpg`/`.jpeg` with CharX inside | SillyTavern character + assets + scripts |
+| `.png` cards, including RisuAI `chara-ext-asset` chunks and V3 `ccv3` cards | SillyTavern character + assets + scripts |
+| encrypted RisuAI cards (`rcc`) | character (asks for the password if needed) |
+| `.json` character cards (V1/V2/V3) | character |
+| `.risum`, `*.module.charx`, module/regex/lorebook `.json` | RisuAI module |
+| `.risup`, `.risupreset`, RisuAI preset `.json` | Chat Completion preset (+ a module for preset regex/toggles) |
+
+**What gets imported for a character:**
+- every embedded asset (images, audio, video, fonts), uploaded to `user/files`
+  and de-duplicated by content hash
+- emotion images, also registered as **Character Expressions** sprites
+- regex scripts, triggers (including Lua), lorebook and lorebook settings,
+  default variables, background embedding, toggles and module namespace
+- standard card fields (alternate greetings, system prompt, post-history
+  instructions, depth prompt, tags, creator notes)
+
+Bots that ask for **low-level access** (network requests, direct LLM calls,
+image generation from scripts) show a confirmation. You can change the answer
+later in the character section of the panel.
+
+Use SillyTavern's own import button only for normal cards. It doesn't keep a
+CharX's `module.risum`, so a RisuAI bot imported that way loses its triggers,
+regex scripts and lorebook.
+
+## What runs where
+
+| RisuAI feature | In SillyTavern |
+|---|---|
+| CBS (`{{getvar}}`, `{{#if}}`, `{{#when}}`, `{{calc}}`, `{{? }}`, arrays/dicts, `{{button}}`, `{{img::}}`/`{{asset::}}`…) | Messages, greetings, background, and every part of the prompt. |
+| Regex scripts: `editinput`, `editoutput`, `editprocess`, `editdisplay`, flags, `<order>`, `<cbs>`, `@@emo`, `@@move_top/bottom`, `@@repeat_back`, `@@inject` | `editinput` runs on send, `editoutput` on each reply, `editprocess` while the prompt is built, and `editdisplay` when a message is shown. |
+| Trigger scripts V1 and V2 (all effect types) | `input` on send, `start` before each generation, `output` after each reply, `display` while rendering, `manual` from `risu-trigger` buttons. |
+| Lua triggers (`onInput`, `onOutput`, `onStart`, `onButtonClick`, `listenEdit`, `getState`/`setState`, `LLM`, `alertInput` …) | Runs on wasmoon, the Lua 5.4 WebAssembly engine RisuAI uses. It is loaded on first use. |
+| Chat variables | Stored per chat and mirrored to SillyTavern chat variables, so `/getvar`, `/setvar` and `{{getvar}}` work in both directions. |
+| Global variables and toggles | Stored as SillyTavern global variables. Set toggles from the **RisuAI Toggles** item in the wand menu. |
+| Lorebook with decorators (`@@depth`, `@@role`, `@@position`, `@@probability`, `@@activate_only_after`, `@@exclude_keys`, recursion, token budget…) | RisuAI's engine picks the entries. They are inserted with SillyTavern extension prompts at the right depth and role. `{{position::name}}` slots are filled. |
+| Background embedding (character + modules) | Drawn behind the chat. Its `<style>` blocks style messages the same way they do in RisuAI. |
+| HTML/CSS in messages | markdown-it rendering and DOMPurify sanitizing, using RisuAI's settings. Class names are scoped (`x-risu-*`). Bot CSS can't affect the rest of SillyTavern. |
+| Buttons and forms (`risu-btn`, `risu-trigger`, `risu-form`), BGM (`{{bgm::}}`) | Work in chat messages and the background. |
+| Modules | Library in the panel. Enable each one for every chat or for the current character. |
+| Trigger "command" effects | Run as STscript (`/send`, `/sendas`, `/cut`, `/setvar` … are compatible). |
+| Image generation from triggers/Lua | Uses SillyTavern's Image Generation extension (`/sd`). |
+
+## Viewing and editing RisuAI data
+
+Click the pencil button next to the chat input, or **RisuAI Editor** in the
+wand menu. It's also in **Extensions → RisuAI Compatibility**. Imported
+modules have an edit button in the module list. The editor has these tabs:
+
+| Tab | What it shows |
+|---|---|
+| Overview | Counts, import info, low-level access, and RisuAI-only settings (view screen, additional text…). |
+| Card | The card's text fields (description, first message, alternate greetings, system prompt, post-history instructions / global note, depth prompt…). Edits are saved through SillyTavern's own character form. |
+| Assets | A preview grid of additional assets and emotion images. You can rename, replace, add or remove them, and copy an asset's `{{img::name}}` tag or URL. |
+| Background | The background embedding HTML/CSS. |
+| Variables | Default variables, and the current chat's variables (editable). |
+| Toggles | The toggle definitions behind the sliders button. |
+| Regex | Every regex script: type, find, replace, flags. Searchable and reorderable. |
+| Lorebook | Every entry, with keys, content and RisuAI decorators, plus scan settings. |
+| Triggers | Lua scripts in a code box. V1/V2 triggers as JSON; invalid JSON blocks saving. |
+| Raw JSON | Everything stored for the card. Copy, download, or edit and apply it. |
+
+Characters that weren't imported from RisuAI get an **Add RisuAI scripts /
+assets** button, so you can give any card regex, triggers, Lua or assets.
+
+## Auxiliary models
+
+RisuAI can send background jobs to a cheaper or faster model than the chat.
+Here you pick one with SillyTavern's **Connection Manager**: save a
+connection profile, then choose it under **Auxiliary models** in the
+extension panel. You can set one default and override it for each job:
+
+| Job | Used by |
+|---|---|
+| Sub-model | V2 "Run LLM" effects set to sub-model, `axLLM(..., {mode="submodel"})` |
+| Other | Lua `axLLM(...)` (its default mode) |
+| Emotion / Memory / Translate | `axLLM` with that mode |
+
+Chat replies, Lua `LLM()` / `simpleLLM()` and "Run LLM" effects set to the
+main model use your current connection. Aux requests never switch it. If an
+aux request fails, it retries on the current connection, unless you turn
+that off. Script model calls only run for bots you allowed low-level access.
+
+## Offline use
+
+markdown-it and KaTeX are bundled in `vendor/`. The Lua engine (wasmoon) is
+fetched from jsDelivr the first time a bot uses Lua. To run Lua bots offline,
+copy `dist/index.js` and `dist/glue.wasm` from the
+[`wasmoon@1.16.0`](https://www.npmjs.com/package/wasmoon) npm package into
+`vendor/wasmoon/`.
+
+## Known differences from RisuAI
+
+- **Prompt layout comes from SillyTavern.** Your SillyTavern preset decides the
+  order of the prompt. RisuAI presets are converted to a Chat Completion preset
+  on import, but items with an inner format, the memory item and author's-note
+  slots have no SillyTavern equivalent.
+- **Lua `editRequest`** runs on Chat Completion prompts only. With Text
+  Completion APIs, CBS and lorebook still work, but `editRequest` listeners are
+  skipped.
+- **Group chats** are not processed yet.
+- **Python triggers**, **HypaMemory/SupaMemory** and **RisuAI's custom GUI
+  screens** are not supported.
+- Only one auxiliary model per job; RisuAI's fallback-model lists aren't supported.
+- RisuAI's embedding-based features use simple text similarity: fuzzy asset
+  matching, the `checkSimilarity` effect and Lua `similarity`.
+- Lua `request()` is limited by browser CORS. It falls back to SillyTavern's
+  `/proxy/`, which you have to enable in `config.yaml`.
+- Messages are rendered by RisuAI's pipeline after SillyTavern renders them.
+  SillyTavern's own Regex extension still runs first. Avoid running the same
+  script in both.
+
+## Settings
+
+All features can be switched off one by one in the panel (rendering, triggers,
+Lua, lorebook engine, background, sprite registration and expression sync).
+**Also apply to non-RisuAI characters** runs CBS, global modules and rendering
+for every character.
+
+## Licensing
+
+This extension is AGPL-3.0, the same license as SillyTavern. It contains code
+ported from [RisuAI](https://github.com/kwaroran/Risuai) (GPL-3.0), RisuAI's
+rpack map (MIT/AGPL), the decorator parser from `@risuai/ccardlib` (MIT),
+`json.lua` by rxi (MIT), and bundled markdown-it and KaTeX (MIT).
+
+`tools/port.mjs` regenerates the files in `risu/` from a RisuAI checkout:
+`node tools/port.mjs <Risuai>/src/ts .`

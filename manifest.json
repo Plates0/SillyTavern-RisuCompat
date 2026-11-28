@@ -1,0 +1,13 @@
+{
+    "display_name": "RisuAI Compatibility",
+    "loading_order": 50,
+    "requires": [],
+    "optional": ["expressions", "sd"],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Plates0",
+    "version": "0.3.0",
+    "homePage": "https://github.com/Plates0/SillyTavern-RisuCompat",
+    "auto_update": false,
+    "generate_interceptor": "risuCompatInterceptor"
+}

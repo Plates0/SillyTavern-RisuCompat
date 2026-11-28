@@ -1,0 +1,504 @@
+// Settings panel, import buttons, module manager and Risu toggles UI.
+
+import { getSettings, saveSettings, getModuleById } from './settings.js';
+import { importRisuFile } from './importer.js';
+import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync } from './bridge.js';
+import { rerenderAllSoon, renderBackground } from './render.js';
+import { openCharacterEditor, openModuleEditor } from './editor.js';
+import { AUX_JOBS, listProfiles, connectionManagerAvailable } from './aux.js';
+
+const ctx = () => SillyTavern.getContext();
+const ACCEPT = '.charx,.png,.jpg,.jpeg,.json,.risum,.risup,.risupreset';
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+
+const SUPPORTED = /\.(charx|png|jpe?g|json|risum|risup|risupreset)$/i;
+
+export function pickAndImport() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    // No `accept` filter: Android/iOS pickers grey out extensions without a
+    // known MIME type (.charx, .risum, .risup). Files are checked after picking.
+    input.multiple = true;
+    input.style.display = 'none';
+    // Some browsers only fire `change` for inputs attached to the document.
+    document.body.append(input);
+    input.addEventListener('change', async () => {
+        const files = [...(input.files ?? [])];
+        input.remove();
+        for (const f of files) {
+            if (!SUPPORTED.test(f.name)) {
+                globalThis.toastr?.warning(`${f.name}: not a RisuAI file (${ACCEPT.replaceAll(',', ', ')})`, 'RisuAI import');
+                continue;
+            }
+            try { await importRisuFile(f); }
+            catch (e) {
+                console.error('[RisuCompat] import failed', e);
+                globalThis.toastr?.error(`${f.name}: ${e.message ?? e}`, 'RisuAI import failed');
+            }
+        }
+        renderModuleList();
+        renderCharacterPanel();
+    });
+    input.click();
+}
+
+const CHECKS = [
+    ['enabled', 'Enable RisuAI compatibility'],
+    ['renderMessages', 'Render messages like RisuAI (HTML/CSS, assets, regex display scripts)'],
+    ['runTriggers', 'Run trigger scripts (V1/V2)'],
+    ['runLua', 'Run Lua trigger scripts'],
+    ['lorebookEngine', 'Use the RisuAI lorebook engine (decorators like @@depth)'],
+    ['backgroundEmbedding', 'Show background embeddings'],
+    ['fixedUI', 'Let floating bot UI stay on screen (turns off the chat blur for RisuAI bots)'],
+    ['showEditorButton', 'Show the RisuAI editor button next to the chat input'],
+    ['uploadSprites', 'Register emotion images as Character Expressions on import'],
+    ['syncExpressions', 'Sync @@emo regex results to Character Expressions'],
+    ['applyToAll', 'Also apply to non-RisuAI characters (global modules, CBS)'],
+    ['unformatQuotes', 'Don\'t color quotes'],
+    ['debug', 'Debug logging'],
+];
+
+export function renderSettingsPanel() {
+    const s = getSettings();
+    const html = `
+<div id="risu_compat_settings" class="risu-compat-settings">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b>RisuAI Compatibility</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+      <div class="flex-container">
+        <div id="risu_compat_import" class="menu_button menu_button_icon"><i class="fa-solid fa-file-import"></i><span>Import RisuAI file</span></div>
+      </div>
+      <small>Characters (.charx, .png, .jpg, .json), modules (.risum) and presets (.risup). Dropping these files on this panel also works.</small>
+      <hr>
+      ${CHECKS.map(([k, label]) => `<label class="checkbox_label"><input type="checkbox" data-risu-setting="${k}" ${s[k] ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}
+      <div class="flex-container">
+        <label class="flex1">Lorebook scan depth <input type="number" class="text_pole" data-risu-num="loreBookDepth" value="${s.loreBookDepth}" min="1" max="1000"></label>
+        <label class="flex1">Lorebook token budget <input type="number" class="text_pole" data-risu-num="loreBookToken" value="${s.loreBookToken}" min="0" max="100000"></label>
+      </div>
+      <label>Default variables for every chat (<code>key=value</code> per line)
+        <textarea class="text_pole textarea_compact" rows="2" data-risu-text="templateDefaultVariables">${esc(s.templateDefaultVariables)}</textarea></label>
+      <hr>
+      <b>Auxiliary models</b>
+      <div id="risu_compat_aux"></div>
+      <hr>
+      <div id="risu_compat_char"></div>
+      <hr>
+      <b>Modules</b>
+      <div id="risu_compat_modules"></div>
+    </div>
+  </div>
+</div>`;
+    const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
+    host.insertAdjacentHTML('beforeend', html);
+    const root = document.getElementById('risu_compat_settings');
+    root.querySelector('#risu_compat_import').addEventListener('click', pickAndImport);
+    root.querySelectorAll('[data-risu-setting]').forEach(el => el.addEventListener('change', () => {
+        s[el.dataset.risuSetting] = el.checked;
+        saveSettings();
+        document.body.classList.toggle('risu-compat-fixed-ui', isActive() && s.fixedUI);
+        updateToggleButton();
+        markDirty();
+        rerenderAllSoon();
+        renderBackground();
+    }));
+    root.querySelectorAll('[data-risu-num]').forEach(el => el.addEventListener('change', () => {
+        s[el.dataset.risuNum] = Number(el.value) || 0; saveSettings();
+    }));
+    root.querySelectorAll('[data-risu-text]').forEach(el => el.addEventListener('change', () => {
+        s[el.dataset.risuText] = el.value; saveSettings(); markDirty();
+    }));
+    root.addEventListener('dragover', (e) => { e.preventDefault(); root.classList.add('risu-drop'); });
+    root.addEventListener('dragleave', () => root.classList.remove('risu-drop'));
+    root.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        root.classList.remove('risu-drop');
+        for (const f of e.dataTransfer?.files ?? []) {
+            try { await importRisuFile(f); } catch (err) { globalThis.toastr?.error(`${f.name}: ${err.message ?? err}`, 'RisuAI import failed'); }
+        }
+        renderModuleList();
+        renderCharacterPanel();
+    });
+    renderModuleList();
+    renderCharacterPanel();
+    renderAuxPanel();
+    addImportButton();
+    addWandMenu();
+}
+
+export function addImportButton() {
+    if (document.getElementById('risu_import_button')) return;
+    const anchor = document.getElementById('character_import_button');
+    if (!anchor) return;
+    const btn = document.createElement('div');
+    btn.id = 'risu_import_button';
+    btn.className = 'menu_button fa-solid fa-r faSmallFontSquareFix';
+    btn.title = 'Import RisuAI character / module / preset (keeps scripts, triggers, assets)';
+    btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); pickAndImport(); });
+    anchor.after(btn);
+}
+
+/** Buttons next to the chat input: RisuAI editor (any character chat) and toggles (when the bot has some). */
+export function updateToggleButton() {
+    const host = document.getElementById('leftSendForm');
+    if (!host) return;
+    const make = (id, icon, title, onclick) => {
+        let b = document.getElementById(id);
+        if (!b) {
+            b = document.createElement('div');
+            b.id = id;
+            b.className = `fa-solid ${icon} interactable`;
+            b.title = title;
+            b.tabIndex = 0;
+            b.addEventListener('click', onclick);
+            host.append(b);
+        }
+        return b;
+    };
+    const editorBtn = make('risu_editor_button', 'fa-pen-to-square', 'RisuAI editor (assets, scripts, lorebook, card…)', openEditorFromChat);
+    const toggleBtn = make('risu_toggles_button', 'fa-sliders', 'RisuAI toggles (language, options…)', openTogglePopup);
+    const c = ctx();
+    const hasChar = getSettings().enabled && !c.groupId && c.characterId !== undefined && c.characterId !== null && !!c.characters[c.characterId];
+    editorBtn.style.display = hasChar && getSettings().showEditorButton ? '' : 'none';
+    let has = false;
+    try { has = isActive() && parseToggleSyntax(currentToggleTemplate()).some(t => t.key && !['group', 'groupEnd', 'divider', 'caption'].includes(t.type)); } catch { }
+    toggleBtn.style.display = has ? '' : 'none';
+}
+
+async function openEditorFromChat() {
+    if (await openCharacterEditor()) { renderCharacterPanel(); updateToggleButton(); }
+}
+
+export function addWandMenu() {
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu || document.getElementById('risu_toggles_menu')) return;
+    const item = document.createElement('div');
+    item.id = 'risu_toggles_menu';
+    item.className = 'list-group-item flex-container flexGap5 interactable';
+    item.tabIndex = 0;
+    item.innerHTML = '<div class="fa-solid fa-sliders extensionsMenuExtensionButton"></div><span>RisuAI Toggles</span>';
+    item.addEventListener('click', openTogglePopup);
+    const editor = document.createElement('div');
+    editor.id = 'risu_editor_menu';
+    editor.className = 'list-group-item flex-container flexGap5 interactable';
+    editor.tabIndex = 0;
+    editor.innerHTML = '<div class="fa-solid fa-pen-to-square extensionsMenuExtensionButton"></div><span>RisuAI Editor</span>';
+    editor.addEventListener('click', openEditorFromChat);
+    menu.append(item, editor);
+}
+
+/* ------------------------------------------------------------------ */
+/* Modules                                                             */
+/* ------------------------------------------------------------------ */
+export async function enableModuleForCharacter(id, on) {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    if (!char) return;
+    const rd = { ...(getRisuData(char) ?? { version: 1 }) };
+    const set = new Set(rd.modules ?? []);
+    on ? set.add(id) : set.delete(id);
+    rd.modules = [...set];
+    await saveRisuData(rd, c.characterId);
+    markDirty();
+}
+
+export function renderModuleList() {
+    const host = document.getElementById('risu_compat_modules');
+    if (!host) return;
+    const s = getSettings();
+    const char = getCurrentSTCharacter();
+    const charMods = new Set(getRisuData(char)?.modules ?? []);
+    if (!s.modules.length) { host.innerHTML = '<small>No modules imported yet.</small>'; return; }
+    host.innerHTML = s.modules.map(m => `
+<div class="risu-module-row" data-id="${esc(m.id)}">
+  <div class="risu-module-name" title="${esc(m.description)}">${esc(m.name)}
+    <small>${[m.lorebook?.length && `${m.lorebook.length} lore`, m.regex?.length && `${m.regex.length} regex`, m.trigger?.length && `${m.trigger.length} triggers`, m.assets?.length && `${m.assets.length} assets`].filter(Boolean).join(' · ')}</small></div>
+  <label class="checkbox_label" title="Active in every chat"><input type="checkbox" data-act="global" ${s.enabledModules.includes(m.id) ? 'checked' : ''}>All</label>
+  <label class="checkbox_label" title="Active for the current character"><input type="checkbox" data-act="char" ${charMods.has(m.id) ? 'checked' : ''} ${char ? '' : 'disabled'}>This char</label>
+  <div class="menu_button fa-solid fa-pen-to-square" data-act="edit" title="Edit module"></div>
+  <div class="menu_button fa-solid fa-trash-can" data-act="delete" title="Delete module"></div>
+</div>`).join('');
+    host.querySelectorAll('.risu-module-row').forEach(row => {
+        const id = row.dataset.id;
+        row.querySelector('[data-act="global"]').addEventListener('change', (e) => {
+            const set = new Set(s.enabledModules);
+            e.target.checked ? set.add(id) : set.delete(id);
+            s.enabledModules = [...set];
+            saveSettings(); markDirty(); rerenderAllSoon(); renderBackground();
+        });
+        row.querySelector('[data-act="char"]').addEventListener('change', async (e) => {
+            await enableModuleForCharacter(id, e.target.checked);
+            rerenderAllSoon(); renderBackground();
+        });
+        row.querySelector('[data-act="edit"]').addEventListener('click', async () => { if (await openModuleEditor(id)) renderModuleList(); });
+        row.querySelector('[data-act="delete"]').addEventListener('click', async () => {
+            const c = ctx();
+            const ok = await c.callGenericPopup(`Delete module “${esc(getModuleById(id)?.name)}”?`, c.POPUP_TYPE.CONFIRM);
+            if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return;
+            s.modules = s.modules.filter(m => m.id !== id);
+            s.enabledModules = s.enabledModules.filter(x => x !== id);
+            saveSettings(); markDirty(); renderModuleList();
+        });
+    });
+}
+
+/* ------------------------------------------------------------------ */
+/* Current character panel                                             */
+/* ------------------------------------------------------------------ */
+export function renderCharacterPanel() {
+    const host = document.getElementById('risu_compat_char');
+    if (!host) return;
+    const char = getCurrentSTCharacter();
+    const rd = getRisuData(char);
+    if (!char) { host.innerHTML = '<small>Open a character chat to see its RisuAI data.</small>'; return; }
+    if (!rd || !rd.importedFrom) {
+        host.innerHTML = `<b>${esc(char.name)}</b><br><small>Not imported from RisuAI. ${isActive() ? 'Global modules are active.' : ''}</small>
+<div class="flex-container"><div class="menu_button menu_button_icon" id="risu_open_editor"><i class="fa-solid fa-pen-to-square"></i><span>Add RisuAI scripts / assets</span></div></div>`;
+        host.querySelector('#risu_open_editor').addEventListener('click', async () => { if (await openCharacterEditor()) renderCharacterPanel(); });
+        return;
+    }
+    const stats = [
+        [rd.assets?.length, 'assets'], [rd.emotions?.length, 'emotions'], [rd.lorebook?.length, 'lorebook entries'],
+        [rd.regex?.length, 'regex scripts'], [rd.triggers?.length, 'triggers'],
+    ].filter(x => x[0]).map(x => `${x[0]} ${x[1]}`).join(' · ');
+    const lua = (rd.triggers ?? []).some(t => t?.effect?.[0]?.type === 'triggerlua');
+    host.innerHTML = `
+<b>${esc(char.name)}</b> <small>(RisuAI ${esc(rd.importedFrom)})</small><br>
+<small>${stats || 'No scripts or assets'}${lua ? ' · uses Lua' : ''}${rd.lowLevelAccess ? ` · low-level access ${rd.lowLevelAccessApproved ? 'allowed' : 'denied'}` : ''}</small>
+<div class="flex-container">
+  <div class="menu_button menu_button_icon" id="risu_open_editor"><i class="fa-solid fa-pen-to-square"></i><span>Open RisuAI editor</span></div>
+  <div class="menu_button menu_button_icon" id="risu_open_toggles"><i class="fa-solid fa-sliders"></i><span>Toggles</span></div>
+  <div class="menu_button menu_button_icon" id="risu_show_vars"><i class="fa-solid fa-table-list"></i><span>Variables</span></div>
+  <div class="menu_button menu_button_icon" id="risu_diag"><i class="fa-solid fa-stethoscope"></i><span>Diagnostics</span></div>
+  <div class="menu_button menu_button_icon" id="risu_lore_to_wi"><i class="fa-solid fa-book-atlas"></i><span>Lorebook → World Info</span></div>
+  ${rd.lowLevelAccess ? `<div class="menu_button menu_button_icon" id="risu_toggle_lla"><i class="fa-solid fa-shield-halved"></i><span>${rd.lowLevelAccessApproved ? 'Revoke' : 'Allow'} low-level access</span></div>` : ''}
+</div>`;
+    host.querySelector('#risu_open_editor').addEventListener('click', async () => { if (await openCharacterEditor()) { renderCharacterPanel(); updateToggleButton(); } });
+    host.querySelector('#risu_open_toggles').addEventListener('click', openTogglePopup);
+    host.querySelector('#risu_show_vars').addEventListener('click', openVariablesPopup);
+    host.querySelector('#risu_lore_to_wi').addEventListener('click', exportLoreToWorldInfo);
+    host.querySelector('#risu_diag').addEventListener('click', openDiagnostics);
+    host.querySelector('#risu_toggle_lla')?.addEventListener('click', async () => {
+        const next = { ...rd, lowLevelAccessApproved: !rd.lowLevelAccessApproved };
+        await saveRisuData(next);
+        markDirty();
+        renderCharacterPanel();
+    });
+}
+
+/* ------------------------------------------------------------------ */
+/* Toggles (Risu "customModuleToggle" syntax)                           */
+/* ------------------------------------------------------------------ */
+export function parseToggleSyntax(template) {
+    const out = [];
+    if (!template) return out;
+    for (const line of template.split('\n')) {
+        const [key, value, type, option] = line.split('=');
+        if (type === 'group' || type === 'groupEnd' || type === 'divider') out.push({ key, value, type });
+        else if (type === 'caption' && value) out.push({ key, value, type });
+        else if (key && value) out.push({ key, value, type: ['select', 'text', 'textarea'].includes(type) ? type : undefined, options: option?.split(',') ?? [] });
+    }
+    return out;
+}
+
+function currentToggleTemplate() {
+    const db = sync();
+    const char = db.characters[0];
+    const mods = (db.__activeModules ?? []).map(m => m.customModuleToggle ?? '');
+    return [char.customModuleToggle ?? '', ...mods].filter(Boolean).join('\n');
+}
+
+export async function openTogglePopup() {
+    const c = ctx();
+    const toggles = parseToggleSyntax(currentToggleTemplate());
+    const globals = c.extensionSettings.variables?.global ?? {};
+    const wrap = document.createElement('div');
+    wrap.className = 'risu-toggle-popup';
+    if (!toggles.length) {
+        wrap.innerHTML = '<p>This character and its active modules have no toggles.</p>';
+    }
+    let group = wrap;
+    for (const t of toggles) {
+        if (t.type === 'group') {
+            const d = document.createElement('details'); d.open = true;
+            d.innerHTML = `<summary>${esc(t.value)}</summary>`;
+            wrap.append(d); group = d; continue;
+        }
+        if (t.type === 'groupEnd') { group = wrap; continue; }
+        if (t.type === 'divider') { group.append(document.createElement('hr')); continue; }
+        if (t.type === 'caption') { const p = document.createElement('small'); p.textContent = t.value; group.append(p); continue; }
+        const key = 'toggle_' + t.key;
+        const val = globals[key];
+        const row = document.createElement('label');
+        row.className = 'risu-toggle-row';
+        if (t.type === 'select') {
+            row.innerHTML = `<span>${esc(t.value)}</span><select class="text_pole">${t.options.map((o, i) => `<option value="${i}" ${String(val ?? '0') === String(i) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+            row.querySelector('select').addEventListener('change', (e) => setToggle(key, e.target.value));
+        } else if (t.type === 'text' || t.type === 'textarea') {
+            row.innerHTML = `<span>${esc(t.value)}</span>${t.type === 'text' ? '<input class="text_pole" type="text">' : '<textarea class="text_pole" rows="3"></textarea>'}`;
+            const inp = row.querySelector('input, textarea');
+            inp.value = val ?? '';
+            inp.addEventListener('change', (e) => setToggle(key, e.target.value));
+        } else {
+            row.classList.add('checkbox_label');
+            row.innerHTML = `<input type="checkbox" ${val === '1' || val === 'true' ? 'checked' : ''}><span>${esc(t.value)}</span>`;
+            row.querySelector('input').addEventListener('change', (e) => setToggle(key, e.target.checked ? '1' : '0'));
+        }
+        group.append(row);
+    }
+    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: false, okButton: 'Close' });
+}
+
+function setToggle(key, value) {
+    const c = ctx();
+    c.extensionSettings.variables ??= {};
+    c.extensionSettings.variables.global ??= {};
+    c.extensionSettings.variables.global[key] = value;
+    c.saveSettingsDebounced();
+    markDirty();
+    rerenderAllSoon();
+    renderBackground();
+}
+
+async function openVariablesPopup() {
+    const c = ctx();
+    const state = c.chatMetadata?.risu_scriptstate ?? {};
+    const rows = Object.entries(state).filter(([k]) => k.startsWith('$')).sort(([a], [b]) => a.localeCompare(b));
+    const html = rows.length
+        ? `<table class="risu-var-table"><tr><th>Variable</th><th>Value</th></tr>${rows.map(([k, v]) => `<tr><td>${esc(k.slice(1))}</td><td><code>${esc(String(v).slice(0, 500))}</code></td></tr>`).join('')}</table>`
+        : '<p>No chat variables set yet.</p>';
+    await c.callGenericPopup(html, c.POPUP_TYPE.TEXT, '', { wide: true, allowVerticalScrolling: true });
+}
+
+/* Copies the Risu lorebook into a SillyTavern World Info book. */
+async function exportLoreToWorldInfo() {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    const rd = getRisuData(char);
+    if (!rd?.lorebook?.length) { globalThis.toastr?.info('This character has no lorebook entries.'); return; }
+    const name = `${char.name} (RisuAI)`;
+    const entries = {};
+    rd.lorebook.filter(l => l.mode !== 'folder').forEach((l, i) => {
+        const decorators = {};
+        const content = String(l.content ?? '').split('\n').filter(line => {
+            const m = line.match(/^@@(\w+)\s*(.*)$/);
+            if (m) { decorators[m[1]] = m[2]; return false; }
+            return true;
+        }).join('\n');
+        const depth = decorators.depth !== undefined ? Number(decorators.depth) : null;
+        entries[i] = {
+            uid: i,
+            key: String(l.key ?? '').split(',').map(x => x.trim()).filter(Boolean),
+            keysecondary: String(l.secondkey ?? '').split(',').map(x => x.trim()).filter(Boolean),
+            comment: l.comment ?? '',
+            content,
+            constant: !!l.alwaysActive,
+            selective: !!l.selective,
+            order: l.insertorder ?? 100,
+            position: depth !== null ? 4 : 0,
+            depth: depth ?? 4,
+            role: { system: 0, user: 1, assistant: 2 }[decorators.role] ?? 0,
+            probability: decorators.probability ? Number(decorators.probability) : 100,
+            useProbability: !!decorators.probability,
+            disable: false,
+            excludeRecursion: false,
+            addMemo: true,
+            displayIndex: i,
+        };
+    });
+    await c.saveWorldInfo(name, { entries }, true);
+    await c.updateWorldInfoList?.();
+    globalThis.toastr?.success(`Saved World Info “${name}”. Note: RisuAI-only decorators were dropped; turn off the RisuAI lorebook engine to avoid duplicates.`, 'RisuAI');
+}
+
+/* ------------------------------------------------------------------ */
+/* Diagnostics                                                         */
+/* ------------------------------------------------------------------ */
+const recentErrors = [];
+const origError = console.error.bind(console);
+console.error = (...args) => {
+    try {
+        if (typeof args[0] === 'string' && args[0].includes('[RisuCompat]')) {
+            recentErrors.push(args.map(a => (a instanceof Error ? `${a.name}: ${a.message}` : typeof a === 'string' ? a : JSON.stringify(a)?.slice(0, 300))).join(' '));
+            if (recentErrors.length > 15) recentErrors.shift();
+        }
+    } catch { }
+    origError(...args);
+};
+
+async function openDiagnostics() {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    const rd = getRisuData(char);
+    const { isMacroEngineExperimental } = await import('./shield.js');
+    const lines = [];
+    const add = (k, v) => lines.push(`${k}: ${v}`);
+    add('Extension active for this chat', isActive());
+    add('SillyTavern macro engine', isMacroEngineExperimental() ? 'new (shielded)' : 'legacy');
+    add('Character', `${char?.name} (${char?.avatar})${char?.shallow ? ' [shallow]' : ''}`);
+    add('RisuAI data', rd ? `assets ${rd.assets?.length ?? 0}, emotions ${rd.emotions?.length ?? 0}, regex ${rd.regex?.length ?? 0}, triggers ${rd.triggers?.length ?? 0}, lore ${rd.lorebook?.length ?? 0}` : 'none');
+    const db = sync(true);
+    const tg = parseToggleSyntax(currentToggleTemplate()).filter(t => t.key && !['group', 'groupEnd', 'divider', 'caption'].includes(t.type));
+    add('Toggles', tg.length ? tg.map(t => `${t.key}=${c.extensionSettings.variables?.global?.['toggle_' + t.key] ?? '(unset)'}`).join(', ') : 'none');
+    add('Active modules', (db.__activeModules ?? []).map(m => m.name).join(', ') || 'none');
+    const sample = [...(rd?.assets ?? []).slice(0, 3), ...(rd?.emotions ?? []).slice(0, 1)];
+    for (const a of sample) {
+        let status = '?';
+        try { status = (await fetch(a[1], { method: 'HEAD' })).status; } catch (e) { status = 'error ' + e.message; }
+        add(`Asset "${a[0]}"`, `${a[1]} → HTTP ${status}`);
+    }
+    const lua = (rd?.triggers ?? []).some(t => t?.effect?.[0]?.type === 'triggerlua');
+    if (lua) {
+        try {
+            const { LuaFactory } = await import('../risu/shim.js');
+            const f = new LuaFactory();
+            await f.createEngine({});
+            add('Lua engine', 'loaded OK');
+        } catch (e) { add('Lua engine', 'FAILED: ' + e.message); }
+    }
+    const first = c.chat?.[0];
+    if (first && !first.is_user) add('Greeting has RisuAI syntax', /\{\{[#/:]/.test(first.mes ?? '') ? 'yes' : 'no');
+    const rendered = document.querySelectorAll('#chat .mes_text.risu-rendered').length;
+    add('Messages rendered by RisuAI pipeline', `${rendered} / ${document.querySelectorAll('#chat .mes').length}`);
+    add('Recent errors', recentErrors.length ? '\n  ' + recentErrors.join('\n  ') : 'none');
+    const text = lines.join('\n');
+    const wrap = document.createElement('div');
+    wrap.innerHTML = '<p>Copy this when reporting a problem:</p>';
+    const ta = document.createElement('textarea');
+    ta.className = 'text_pole'; ta.rows = 16; ta.style.width = '100%'; ta.readOnly = true; ta.value = text;
+    wrap.append(ta);
+    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close' });
+}
+
+/* ------------------------------------------------------------------ */
+/* Auxiliary models                                                    */
+/* ------------------------------------------------------------------ */
+export function renderAuxPanel() {
+    const host = document.getElementById('risu_compat_aux');
+    if (!host) return;
+    const s = getSettings();
+    s.auxModels ??= { default: '' };
+    if (!connectionManagerAvailable()) {
+        host.innerHTML = '<small>Enable SillyTavern\'s <b>Connection Manager</b> extension and save a connection profile to route RisuAI\'s auxiliary jobs to a different model. Until then, every script request uses your current connection.</small>';
+        return;
+    }
+    const profiles = listProfiles();
+    const opts = (sel, first) => `<option value="">${esc(first)}</option>` + profiles.map(p => `<option value="${esc(p.id)}" ${sel === p.id ? 'selected' : ''}>${esc(p.name)}${p.model ? ' (' + esc(p.model) + ')' : ''}</option>`).join('');
+    const missing = (id) => id && !profiles.some(p => p.id === id) ? ' <small class="risu-ed-error">profile missing; using fallback</small>' : '';
+    host.innerHTML = `
+<small>Chat and Lua <code>LLM()</code> calls use your current connection. Background jobs from bot scripts can use another connection profile, like RisuAI's auxiliary model.${profiles.length ? '' : ' <b>No connection profiles saved yet.</b>'}</small>
+<label class="risu-ed-field"><span>Default auxiliary model</span><select class="text_pole" data-aux="default">${opts(s.auxModels.default, 'Current connection')}</select>${missing(s.auxModels.default)}</label>
+<details><summary>Per job</summary>
+${AUX_JOBS.map(([k, label, hint]) => `<label class="risu-ed-field" title="${esc(hint)}"><span>${esc(label)}</span><select class="text_pole" data-aux="${k}">${opts(s.auxModels[k], 'Use default auxiliary model')}</select>${missing(s.auxModels[k])}</label>`).join('')}
+</details>
+<div class="flex-container">
+  <label class="flex1">Max tokens for aux requests <input type="number" class="text_pole" data-aux-num value="${Number(s.auxMaxTokens) || 1024}" min="16" max="65536"></label>
+</div>
+<label class="checkbox_label"><input type="checkbox" data-aux-fallback ${s.auxFallbackToMain ? 'checked' : ''}><span>If the aux model fails, retry with the current connection</span></label>`;
+    host.querySelectorAll('[data-aux]').forEach(el => el.addEventListener('change', () => { s.auxModels[el.dataset.aux] = el.value; saveSettings(); renderAuxPanel(); }));
+    host.querySelector('[data-aux-num]').addEventListener('change', (e) => { s.auxMaxTokens = Number(e.target.value) || 1024; saveSettings(); });
+    host.querySelector('[data-aux-fallback]').addEventListener('change', (e) => { s.auxFallbackToMain = e.target.checked; saveSettings(); });
+}
