@@ -163,6 +163,12 @@ copy `dist/index.js` and `dist/glue.wasm` from the
 - Messages are rendered by RisuAI's pipeline after SillyTavern renders them.
   SillyTavern's own Regex extension still runs first. Avoid running the same
   script in both.
+- **Messages render as they come into view.** Like RisuAI, which only shows
+  the last 30 messages, the extension renders the messages on screen (plus a
+  margin) and renders older ones as you scroll up. A message is only rendered
+  again when its text, the chat variables or the card change. A floating UI
+  placed inside an old message, rather than in the background embedding,
+  only appears once that message has been scrolled near.
 
 ## Settings
 

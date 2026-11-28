@@ -45,7 +45,7 @@ export async function runScripted(code, arg) {
     if (type === 'lua') {
         await ensureLuaFactory();
     }
-    let ScriptingEngineState = await getOrCreateEngineState(mode, type);
+    let ScriptingEngineState = await getOrCreateEngineState(mode + '\u0000' + engineCodeKey(code), type);
     return await ScriptingEngineState.mutex.runExclusive(async ()=>{
         ScriptingEngineState.chat = chat;
         ScriptingEngineState.setVar = setVar;
@@ -1485,4 +1485,10 @@ class PyodideContext {
     close() {
         this.worker.terminate();
     }
+}
+
+function engineCodeKey(code) {
+    let h = 2166136261;
+    for (let i = 0; i < code.length; i++) { h ^= code.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return code.length + ':' + (h >>> 0).toString(36);
 }

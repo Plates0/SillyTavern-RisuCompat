@@ -105,7 +105,7 @@ export function renderSettingsPanel() {
         document.body.classList.toggle('risu-compat-fixed-ui', isActive() && s.fixedUI);
         updateToggleButton();
         markDirty();
-        rerenderAllSoon();
+        rerenderAllSoon(30, { hard: true });
         renderBackground();
     }));
     root.querySelectorAll('[data-risu-num]').forEach(el => el.addEventListener('change', () => {
@@ -242,11 +242,11 @@ export function renderModuleList() {
             const set = new Set(s.enabledModules);
             e.target.checked ? set.add(id) : set.delete(id);
             s.enabledModules = [...set];
-            saveSettings(); markDirty(); rerenderAllSoon(); renderBackground();
+            saveSettings(); markDirty(); rerenderAllSoon(30, { hard: true }); renderBackground();
         });
         row.querySelector('[data-act="char"]').addEventListener('change', async (e) => {
             await enableModuleForCharacter(id, e.target.checked);
-            rerenderAllSoon(); renderBackground();
+            rerenderAllSoon(30, { hard: true }); renderBackground();
         });
         row.querySelector('[data-act="edit"]').addEventListener('click', async () => { if (await openModuleEditor(id)) renderModuleList(); });
         row.querySelector('[data-act="delete"]').addEventListener('click', async () => {

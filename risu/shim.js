@@ -28,6 +28,8 @@ export const selectedCharID = writable(0);
 export const selIdState = { selId: 0 };
 export const CharEmotion = writable({});
 export const ReloadGUIPointer = writable(0);
+/** Bumped when something every render depends on changed (e.g. KaTeX finished loading). */
+export const RenderEpoch = writable(0);
 export const ReloadChatPointer = writable({});
 export const CurrentTriggerIdStore = writable(null);
 export const HideIconStore = writable(false);
@@ -160,13 +162,16 @@ export function downloadFile(name, data) {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
+const HEX_BYTE = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+const HEX_VAL = new Uint8Array(128);
+for (let i = 0; i < 16; i++) { HEX_VAL['0123456789abcdef'.charCodeAt(i)] = i; HEX_VAL['0123456789ABCDEF'.charCodeAt(i)] = i; }
 /* Minimal Node Buffer replacement covering what the ported code uses. */
 export class Buffer extends Uint8Array {
     static from(src, enc) {
         if (typeof src === 'string') {
             if (enc === 'hex') {
                 const out = new Buffer(src.length >> 1);
-                for (let i = 0; i < out.length; i++) out[i] = parseInt(src.substr(i * 2, 2), 16);
+                for (let i = 0, j = 0; i < out.length; i++, j += 2) out[i] = (HEX_VAL[src.charCodeAt(j)] << 4) | HEX_VAL[src.charCodeAt(j + 1)];
                 return out;
             }
             if (enc === 'base64') {
@@ -183,7 +188,17 @@ export class Buffer extends Uint8Array {
         return new Buffer(0);
     }
     toString(enc = 'utf-8') {
-        if (enc === 'hex') return Array.from(this, b => b.toString(16).padStart(2, '0')).join('');
+        if (enc === 'hex') {
+            // Used for every <style> block on every render: keep it fast.
+            let s = '';
+            for (let i = 0; i < this.length; i += 0x4000) {
+                const end = Math.min(this.length, i + 0x4000);
+                const parts = new Array(end - i);
+                for (let k = i; k < end; k++) parts[k - i] = HEX_BYTE[this[k]];
+                s += parts.join('');
+            }
+            return s;
+        }
         if (enc === 'base64') {
             let s = '';
             for (let i = 0; i < this.length; i += 0x8000) s += String.fromCharCode.apply(null, this.subarray(i, i + 0x8000));
@@ -511,7 +526,7 @@ export const katex = {
         if (!katexLoading) {
             katexLoading = true;
             importFirst([EXT_BASE + 'vendor/katex.mjs', CDN + 'katex@0.16.47/+esm'])
-                .then(m => { katexMod = m.default ?? m; ReloadGUIPointer.set(get(ReloadGUIPointer) + 1); })
+                .then(m => { katexMod = m.default ?? m; RenderEpoch.set(get(RenderEpoch) + 1); })
                 .catch(() => { });
         }
         throw new Error('katex not loaded');

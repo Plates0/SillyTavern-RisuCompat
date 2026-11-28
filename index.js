@@ -48,11 +48,11 @@ async function init() {
     installInteractionHandlers();
     startObserver();
     watchEmotions();
-    window.addEventListener('risu-compat-modules-changed', () => { renderModuleList(); markDirty(); rerenderAllSoon(); });
+    window.addEventListener('risu-compat-modules-changed', () => { renderModuleList(); markDirty(); rerenderAllSoon(30, { hard: true }); });
 
     // Load optional libraries in the background.
     initRPack().catch(e => console.warn('[RisuCompat] rpack map', e));
-    loadMarkdownIt().then(() => rerenderAllSoon());
+    loadMarkdownIt().then(() => rerenderAllSoon(30, { hard: true }));
 
     if (c.characterId !== undefined) await onChatChanged();
     console.log('[RisuCompat] ready');

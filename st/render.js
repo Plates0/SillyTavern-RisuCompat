@@ -4,29 +4,97 @@
 
 import { ParseMarkdown, risuChatParser, resetAssetsCache } from '../risu/parser.js';
 import { resetScriptCache } from '../risu/scripts.js';
-import { getModuleAssets, ReloadGUIPointer, ReloadChatPointer, getCurrentCharacter } from '../risu/shim.js';
+import { getModuleAssets, ReloadGUIPointer, ReloadChatPointer, RenderEpoch, getCurrentCharacter } from '../risu/shim.js';
 import { isActive, sync, greetingOffset, withRisu, markDirty, commitSoon } from './bridge.js';
 import { getSettings, debug } from './settings.js';
 
 const ctx = () => SillyTavern.getContext();
 const RENDER_ATTR = 'data-risu-rendered';
-let renderSeq = 0;
 const pending = new Map();
 let observer = null;
 let suspended = 0;
+
+/*
+ * Performance model (RisuAI itself only renders the last ~30 messages):
+ *  - Only messages near the viewport are rendered. The rest keep what they
+ *    show and are (re)rendered when they scroll into range.
+ *  - A message is re-rendered only when its text, its position in the chat,
+ *    the chat variables or the render "epoch" (card/settings/chat changes)
+ *    differ from what it was last rendered with.
+ *  - Renders yield to the browser between messages so taps stay responsive.
+ */
+let epoch = 0;
+let stateFp = '';
+export function bumpRenderEpoch() { epoch++; refreshStateFp(); }
+
+/** Fingerprint of everything chat-wide a render can depend on. */
+function computeStateFp() {
+    const c = ctx();
+    let vars = '';
+    try {
+        vars = JSON.stringify(c.chatMetadata?.risu_scriptstate ?? {}) + JSON.stringify(c.extensionSettings?.variables?.global ?? {}) + JSON.stringify(c.chatMetadata?.variables ?? {});
+    } catch { vars = String(Math.random()); }
+    return hash(vars) + '.' + vars.length + '.' + (c.name1 ?? '') + '.' + (c.chat?.length ?? 0);
+}
+function refreshStateFp() {
+    const before = stateFp;
+    stateFp = computeStateFp();
+    return before !== stateFp;
+}
 
 /** Signature of what a message element currently shows. */
 function signatureFor(mesId) {
     const m = ctx().chat[mesId];
     if (!m) return '';
     const text = m.extra?.display_text ?? m.mes ?? '';
-    return `${text.length}:${hash(text)}:${renderSeq}`;
+    return `${mesId}:${text.length}:${hash(text)}:${stateFp}:${epoch}`;
 }
 
 function hash(s) {
     let h = 2166136261;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
     return (h >>> 0).toString(36);
+}
+
+const yieldToMain = () => (globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise(r => setTimeout(r, 0)));
+
+/* ---- which messages are near the viewport ---- */
+const near = new Set();
+let io = null;
+const NEAR_MARGIN = '1200px 0px';
+function ensureIO() {
+    if (io || typeof IntersectionObserver === 'undefined') return io;
+    const chat = document.getElementById('chat');
+    if (!chat) return null;
+    io = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+            if (e.isIntersecting) {
+                near.add(e.target);
+                const id = Number(e.target.getAttribute('mesid'));
+                const textEl = e.target.querySelector('.mes_text');
+                if (textEl && needsRender(textEl, id)) schedule(id);
+            } else near.delete(e.target);
+        }
+    }, { root: chat, rootMargin: NEAR_MARGIN });
+    chat.querySelectorAll('.mes[mesid]').forEach(el => io.observe(el));
+    return io;
+}
+function isNear(mesEl) {
+    if (!io) return true;
+    return near.has(mesEl);
+}
+/** Near messages, visible ones first, bottom-up. */
+function nearMessages() {
+    const chat = document.getElementById('chat');
+    const all = io ? [...near].filter(el => el.isConnected) : [...document.querySelectorAll('#chat .mes[mesid]')];
+    if (!chat) return all;
+    const view = chat.getBoundingClientRect();
+    const score = (el) => {
+        const r = el.getBoundingClientRect();
+        const visible = r.bottom > view.top && r.top < view.bottom;
+        return (visible ? 0 : 1e7) - Number(el.getAttribute('mesid'));
+    };
+    return all.map(el => [score(el), el]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
 }
 
 function isStreamingMessage(mesId) {
@@ -75,10 +143,15 @@ export async function renderMessage(mesId, { force = false } = {}) {
     if (signatureFor(mesId) !== sig && !force) return schedule(mesId);
     suspended++;
     try {
-        textEl.innerHTML = `<div class="chattext risu-chattext">${html}</div>`;
+        const wrapper = textEl.firstElementChild;
+        const unchanged = textEl.__risuHtml === html && wrapper?.classList.contains('risu-chattext') && textEl.childElementCount === 1;
+        if (!unchanged) {
+            textEl.innerHTML = `<div class="chattext risu-chattext">${html}</div>`;
+            textEl.__risuHtml = html;
+        }
         textEl.setAttribute(RENDER_ATTR, sig);
         textEl.classList.add('risu-rendered');
-        activateControls(textEl);
+        if (!unchanged) activateControls(textEl);
         commitSoon();
     } finally {
         queueMicrotask(() => { suspended--; });
@@ -100,44 +173,75 @@ function schedule(mesId) {
     }, 16));
 }
 
-/** Re-renders every visible message (e.g. after variables changed). */
-export async function rerenderAll() {
-    renderSeq++;
-    resetScriptCache();
-    const ids = [...document.querySelectorAll('#chat .mes[mesid]')].map(e => Number(e.getAttribute('mesid')));
-    for (const id of ids) await renderMessage(id);
+/**
+ * Re-renders the messages near the viewport (others re-render when they
+ * scroll into view) and the background. `hard` also invalidates everything
+ * rendered so far (card, settings or chat changed).
+ */
+let rerenderGen = 0;
+export async function rerenderAll({ hard = false, _bumped = false } = {}) {
+    const gen = ++rerenderGen;
+    if (hard) { if (!_bumped) epoch++; resetScriptCache(); }
+    sync();
+    if (refreshStateFp() && !hard) resetScriptCache();
+    ensureIO();
     await renderBackground();
+    for (const el of nearMessages()) {
+        if (gen !== rerenderGen) return; // superseded by a newer rerender
+        if (!el.isConnected) continue;
+        const id = Number(el.getAttribute('mesid'));
+        const textEl = el.querySelector('.mes_text');
+        if (!textEl || !needsRender(textEl, id)) continue;
+        await renderMessage(id);
+        await yieldToMain();
+    }
 }
 
 let rerenderTimer = null;
-export function rerenderAllSoon(delay = 30) {
+let pendingHard = false;
+export function rerenderAllSoon(delay = 30, { hard = false } = {}) {
+    if (hard) { pendingHard = true; epoch++; }
     clearTimeout(rerenderTimer);
-    rerenderTimer = setTimeout(() => rerenderAll().catch(console.error), delay);
+    rerenderTimer = setTimeout(() => {
+        const h = pendingHard; pendingHard = false;
+        rerenderAll({ hard: h, _bumped: h }).catch(console.error);
+    }, delay);
 }
 
 /** Watches #chat for messages that SillyTavern (re)renders. */
 export function startObserver() {
     const chat = document.getElementById('chat');
     if (!chat || observer) return;
+    ensureIO();
     observer = new MutationObserver((mutations) => {
-        if (suspended > 0 || !isActive() || !getSettings().renderMessages) return;
+        if (!isActive() || !getSettings().renderMessages) return;
         const ids = new Set();
         for (const m of mutations) {
-            const target = m.target instanceof Element ? m.target : m.target.parentElement;
-            const mes = target?.closest?.('.mes[mesid]');
-            if (mes) ids.add(Number(mes.getAttribute('mesid')));
-            for (const n of m.addedNodes) {
-                if (n instanceof Element) {
-                    if (n.matches('.mes[mesid]')) ids.add(Number(n.getAttribute('mesid')));
-                    n.querySelectorAll?.('.mes[mesid]').forEach(e => ids.add(Number(e.getAttribute('mesid'))));
+            if (io) {
+                for (const n of m.addedNodes) {
+                    if (!(n instanceof Element)) continue;
+                    if (n.matches('.mes[mesid]')) io.observe(n);
+                    n.querySelectorAll?.('.mes[mesid]').forEach(e => io.observe(e));
+                }
+                for (const n of m.removedNodes) {
+                    if (!(n instanceof Element)) continue;
+                    if (n.matches('.mes[mesid]')) { io.unobserve(n); near.delete(n); }
+                    n.querySelectorAll?.('.mes[mesid]').forEach(e => { io.unobserve(e); near.delete(e); });
                 }
             }
+            if (suspended > 0) continue;
+            const target = m.target instanceof Element ? m.target : m.target.parentElement;
+            const mes = target?.closest?.('.mes[mesid]');
+            if (mes) ids.add(mes);
         }
-        if (ids.size) markDirty();
-        for (const id of ids) {
-            const el = document.querySelector(`#chat .mes[mesid="${id}"] .mes_text`);
-            if (el && needsRender(el, id)) schedule(id);
+        let changed = false;
+        for (const mes of ids) {
+            if (!mes.isConnected || !isNear(mes)) continue;
+            const id = Number(mes.getAttribute('mesid'));
+            const el = mes.querySelector('.mes_text');
+            if (el && needsRender(el, id)) { changed = true; schedule(id); }
         }
+        if (changed) markDirty();
     });
     observer.observe(chat, { childList: true, subtree: true, characterData: true });
 }
@@ -145,17 +249,25 @@ export function startObserver() {
 /* ------------------------------------------------------------------ */
 /* Background embedding                                                */
 /* ------------------------------------------------------------------ */
-export async function renderBackground() {
+let bgKey = null;
+let bgHtml = null;
+export async function renderBackground({ force = false } = {}) {
     const s = getSettings();
     let layer = document.getElementById('risu-compat-bg');
     const sheld = document.getElementById('sheld');
     if (!sheld) return;
-    if (!s.backgroundEmbedding || !isActive()) { layer?.remove(); return; }
+    if (!s.backgroundEmbedding || !isActive()) { layer?.remove(); bgKey = null; return; }
     const db = sync();
     const char = db.characters[0];
     const modBg = (db.__activeModules ?? []).map(m => m.backgroundEmbedding ?? '').filter(Boolean).join('\n');
     const src = [char.backgroundHTML || '', modBg].join('\n').trim();
-    if (!src) { layer?.remove(); return; }
+    if (!src) { layer?.remove(); bgKey = null; return; }
+    const c = ctx();
+    const last = c.chat?.at(-1);
+    const fp = computeStateFp();
+    const key = `${src.length}:${hash(src)}:${fp}:${epoch}:${hash(last?.mes ?? '')}`;
+    if (!force && layer && key === bgKey) return;
+    bgKey = key;
     if (!layer) {
         layer = document.createElement('div');
         layer.id = 'risu-compat-bg';
@@ -164,9 +276,15 @@ export async function renderBackground() {
     }
     try {
         const html = await ParseMarkdown(risuChatParser(src, { chara: char }), char, 'back');
+        if (bgKey !== key) return; // a newer render started meanwhile
+        // Rebuilding a large background (often thousands of CSS rules) is
+        // expensive, especially on phones: skip it when nothing changed.
+        if (html === bgHtml && layer.isConnected && layer.childNodes.length) return;
+        bgHtml = html;
         layer.innerHTML = html;
         activateControls(layer);
     } catch (e) {
+        bgKey = null;
         console.error('[RisuCompat] background render failed', e);
     }
 }
@@ -272,6 +390,7 @@ export function installInteractionHandlers() {
     }, true);
 
     ReloadGUIPointer.subscribe(() => rerenderAllSoon());
+    RenderEpoch.subscribe((v) => { if (v) rerenderAllSoon(30, { hard: true }); });
     ReloadChatPointer.subscribe((v) => {
         const off = greetingOffset();
         for (const k of Object.keys(v ?? {})) renderMessage(Number(k) + off, { force: true }).catch(() => { });

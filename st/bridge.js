@@ -231,7 +231,12 @@ function filterTriggers(list, s) {
     return list;
 }
 
-function takeSnapshot(db) {
+/**
+ * Records what the database looked like, so commit() can tell what changed.
+ * The card-level fields (lorebook can be megabytes) are only recorded for real
+ * operations (runOp): display renders never change them.
+ */
+function takeSnapshot(db, full = opDepth > 0) {
     const ch = db.characters[0];
     const chat = ch.chats[ch.chatPage];
     let chatId = null;
@@ -246,7 +251,7 @@ function takeSnapshot(db) {
         desc: ch.desc,
         firstMessage: ch.firstMessage,
         name: ch.name,
-        persistent: JSON.stringify(persistentRisuFields(ch)),
+        persistent: full ? JSON.stringify(persistentRisuFields(ch)) : null,
         globals: JSON.stringify(db.globalChatVariables ?? {}),
     };
 }
@@ -360,8 +365,8 @@ export async function commit({ render = true } = {}) {
             await mergeAttributes(stChar.avatar, { ...attrs, data: attrs });
         }
         const nowFields = persistentRisuFields(ch);
-        const beforeFields = JSON.parse(snapshot.persistent);
-        const changed = Object.keys(nowFields).filter(k => JSON.stringify(nowFields[k]) !== JSON.stringify(beforeFields[k]));
+        const beforeFields = snapshot.persistent ? JSON.parse(snapshot.persistent) : null;
+        const changed = beforeFields ? Object.keys(nowFields).filter(k => JSON.stringify(nowFields[k]) !== JSON.stringify(beforeFields[k])) : [];
         if (changed.length) {
             const rd = { ...(getRisuData(stChar) ?? {}) };
             const map = { lorebook: 'lorebook', backgroundHTML: 'backgroundHTML' };

@@ -98,6 +98,24 @@ const PATCHES = [
     // Python scripting is not available inside SillyTavern.
     ['scriptings.js', /constructor\(\)\{\n(\s+)this\.worker = new Worker\(new URL\('\.\/pyworker\.ts', import\.meta\.url\), \{\n\s+type: 'module'\n\s+\}\);/,
         "constructor(){\n$1throw new Error('Python scripting is not supported in SillyTavern');"],
+    // One engine per (mode, code): with several Lua triggers (card + modules)
+    // a single engine per mode would be torn down and rebuilt on every call.
+    ['scriptings.js', 'let ScriptingEngineState = await getOrCreateEngineState(mode, type);',
+        "let ScriptingEngineState = await getOrCreateEngineState(mode + '\\u0000' + engineCodeKey(code), type);"],
+    // Fast path: text with nothing for the CBS parser to act on comes out
+    // unchanged. Regex scripts re-parse the whole message (or a background
+    // with thousands of CSS rules) once per script, so this matters a lot.
+    ['parser.js', "    da = da.replace(/\\<(user|char|bot)\\>/gi, '{{$1}}');",
+        "    if (typeof da === 'string' && da.indexOf('{{') === -1 && da.indexOf('{#') === -1 && !/<(?:user|char|bot)>/i.test(da)) {\n        return da;\n    }\n    da = da.replace(/\\<(user|char|bot)\\>/gi, '{{$1}}');"],
+    // Every regex script re-parses the whole text with CBS, matched or not.
+    // When the text is already a CBS fixed point (parsing returned it
+    // unchanged, e.g. it only holds unknown {{...}}) and the script did not
+    // change it, parsing it again would return the same: skip that.
+    ['scripts.js', "                data = risuChatParser(data.replace(reg, outScript), {\n                    chatID: chatID,\n                    cbsConditions\n                });",
+        "                const replaced = data.replace(reg, outScript);\n                if (replaced === cbsFixedPoint) {\n                    data = replaced;\n                } else {\n                    data = risuChatParser(replaced, {\n                        chatID: chatID,\n                        cbsConditions\n                    });\n                    cbsFixedPoint = data === replaced ? data : null;\n                }"],
+    ['scripts.js', "    function executeScript(pscript) {", "    let cbsFixedPoint = null;\n    function executeScript(pscript) {"],
+    // Logged once per message per render.
+    ['scripts.js', "console.log('Trigger time', performance.now() - perf);", ''],
 ];
 
 function applyPatches(name, code) {
@@ -124,6 +142,7 @@ for (const [src, dst] of Object.entries(FILES)) {
     }
     if (dst === 'scriptings.js') {
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { luaFileUrl } from './shim.js';");
+        code += `\nfunction engineCodeKey(code) {\n    let h = 2166136261;\n    for (let i = 0; i < code.length; i++) { h ^= code.charCodeAt(i); h = Math.imul(h, 16777619); }\n    return code.length + ':' + (h >>> 0).toString(36);\n}\n`;
     }
     fs.writeFileSync(path.join(EXT, 'risu', dst), header(src) + code);
     console.log('ported', src, '->', dst);

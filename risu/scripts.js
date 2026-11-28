@@ -100,7 +100,7 @@ export async function processScriptFull(char, data, mode, chatID = -1, cbsCondit
                     displayData: data
                 });
                 data = d?.displayData ?? data;
-                console.log('Trigger time', performance.now() - perf);
+                
             } catch (e) {
                 console.error(e);
             }
@@ -134,6 +134,7 @@ export async function processScriptFull(char, data, mode, chatID = -1, cbsCondit
             emoChanged
         };
     }
+    let cbsFixedPoint = null;
     function executeScript(pscript) {
         const script = pscript.script;
         if (script.in === '') {
@@ -268,10 +269,16 @@ export async function processScriptFull(char, data, mode, chatID = -1, cbsCondit
                     }
                 }
             } else {
-                data = risuChatParser(data.replace(reg, outScript), {
-                    chatID: chatID,
-                    cbsConditions
-                });
+                const replaced = data.replace(reg, outScript);
+                if (replaced === cbsFixedPoint) {
+                    data = replaced;
+                } else {
+                    data = risuChatParser(replaced, {
+                        chatID: chatID,
+                        cbsConditions
+                    });
+                    cbsFixedPoint = data === replaced ? data : null;
+                }
             }
         }
     }

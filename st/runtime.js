@@ -342,8 +342,8 @@ export async function onChatChanged() {
     await restoreGreeting();
     sync(true);
     refreshAssetCache();
+    rerenderAllSoon(50, { hard: true });
     await renderBackground();
-    rerenderAllSoon(50);
     updateToggleButton();
 }
 

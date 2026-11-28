@@ -1591,6 +1591,9 @@ export function risuChatParser(da, arg = {}) {
             nested[0] = val;
         }
     };
+    if (typeof da === 'string' && da.indexOf('{{') === -1 && da.indexOf('{#') === -1 && !/<(?:user|char|bot)>/i.test(da)) {
+        return da;
+    }
     da = da.replace(/\<(user|char|bot)\>/gi, '{{$1}}');
     const isPureMode = ()=>{
         return pureModeNest.size > 0;

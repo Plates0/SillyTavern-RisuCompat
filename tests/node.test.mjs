@@ -182,6 +182,28 @@ test('regex scripts: editdisplay, @@move_top, <cbs> flag, ordering', async () =>
     assert.equal(o.data, 'bar bar');
 });
 
+test('speed shortcuts keep CBS + regex output identical', async () => {
+    setupCharacter({
+        regex: [
+            { in: 'zzz-no-match', out: 'never', type: 'editdisplay' },
+            { in: '\\[X\\]', out: '<b>{{getvar::hp}}</b>', type: 'editdisplay' },
+            { in: 'also-no-match', out: 'never', type: 'editdisplay' },
+            { in: 'tail', out: '{{setvar::seen::1}}{{getvar::seen}}', type: 'editdisplay' },
+        ], defaultVariables: 'hp=3',
+    }, [{ t: 'x' }]);
+    const char = shim.getCurrentCharacter();
+    const p = (s) => parser.risuChatParser(s, { chara: char });
+    // text with nothing for the parser is returned as-is (fast path)
+    const css = '.a { color: red } .b{ x: y } #c } { # }';
+    assert.equal(p(css), css);
+    // <user>/<char> and {# still go through the parser
+    assert.equal(p('<USER> and <char>'), 'Tester and Aria');
+    // leftover unknown {{...}} (a CBS fixed point) stays, and later scripts still
+    // apply; expected value is what the code produced before the shortcuts
+    const r = await scripts.processScriptFull(char, '{{notarealmacro}} [X] tail', 'editdisplay', 0);
+    assert.equal(r.data, '{{notarealmacro}} <b>3</b>\n {{setvar::seen::1}}null');
+});
+
 test('trigger V1 + V2 change variables and chat; commit writes back to ST', async () => {
     const t = [
         { comment: 'count', type: 'output', conditions: [], effect: [{ type: 'setvar', var: 'turns', value: '1', operator: '+=' }] },

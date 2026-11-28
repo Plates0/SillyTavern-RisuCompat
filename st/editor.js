@@ -575,8 +575,8 @@ async function runEditor(m, save) {
     resetScriptCache();
     markDirty();
     refreshAssetCache();
+    rerenderAllSoon(30, { hard: true });
     await renderBackground();
-    rerenderAllSoon();
     globalThis.toastr?.success('Saved', 'RisuAI editor');
     return true;
 }
