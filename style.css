@@ -142,3 +142,28 @@ textarea.risu-mono { white-space: pre; overflow-x: auto; }
 .risu-ed-file { display: flex; align-items: center; justify-content: center; height: 120px; background: var(--black30a); border-radius: 4px; }
 .risu-ed-error { color: #f87171; }
 .risu-ed-invalid { outline: 2px solid #f87171; }
+
+/* RisuRealm browser */
+.risu-realm { text-align: left; display: flex; flex-direction: column; gap: 0.5rem; }
+.risu-realm-bar { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
+.risu-realm-bar input[type="search"] { flex: 1; min-width: 12rem; }
+.risu-realm-bar select { width: auto; }
+.risu-realm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 0.6rem; }
+.risu-realm-card { border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px; padding: 0.4rem; cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.risu-realm-card:hover { outline: 2px solid var(--SmartThemeQuoteColor); }
+.risu-realm-card img { width: 100%; aspect-ratio: 1; object-fit: cover; object-position: top; border-radius: 6px; background: var(--black30a); }
+.risu-realm-name { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.risu-realm-creator { opacity: 0.7; font-size: 0.85em; }
+.risu-realm-tags { display: flex; flex-wrap: wrap; gap: 0.25rem; font-size: 0.75em; }
+.risu-realm-tags span { color: var(--SmartThemeQuoteColor); cursor: pointer; }
+.risu-realm-badge { font-size: 0.75em; opacity: 0.8; margin-right: 0.4rem; }
+.risu-realm-detail { border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px; padding: 0.6rem; }
+.risu-realm-detail-head { display: flex; gap: 0.8rem; }
+.risu-realm-detail-head img { width: 140px; height: 140px; object-fit: cover; object-position: top; border-radius: 8px; flex-shrink: 0; }
+.risu-realm-detail-head h3 { margin: 0 0 0.25rem; }
+.risu-realm-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.4rem; }
+.risu-realm-actions a { text-decoration: none; }
+.risu-realm-desc { white-space: pre-wrap; word-break: break-word; max-height: 30vh; overflow: auto; margin-top: 0.5rem; opacity: 0.9; }
+.risu-realm-pager { display: flex; justify-content: center; align-items: center; gap: 0.6rem; }
+.risu-realm-status { opacity: 0.8; }
+.risu-realm .menu_button.disabled { opacity: 0.5; pointer-events: none; }

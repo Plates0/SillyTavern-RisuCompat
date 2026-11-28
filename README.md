@@ -53,6 +53,22 @@ Use SillyTavern's own import button only for normal cards. It doesn't keep a
 CharX's `module.risum`, so a RisuAI bot imported that way loses its triggers,
 regex scripts and lorebook.
 
+## Browsing RisuRealm
+
+Click the globe button next to the **R** import button, or **RisuRealm** in
+the wand menu. Search like on the site, including `tag:romance`. You can sort
+by recommended, newest, trending, most downloaded or random, and switch NSFW
+on or off. Open a bot to read its description, license and tags, then click
+**Import**. Bots download as CharX when the creator uploaded one, so you get
+every asset and script, and go through the same importer as local files.
+
+- Downloads that your browser blocks go through SillyTavern's server instead
+  (`/api/content/importURL`), as a PNG card with its assets.
+- Search requests that your browser blocks need SillyTavern's CORS proxy. Set
+  `enableCorsProxy: true` in `config.yaml` and restart.
+- Respect each bot's license and RisuRealm's rules
+  (<https://realm.risuai.net/help>).
+
 ## What runs where
 
 | RisuAI feature | In SillyTavern |

@@ -25,6 +25,9 @@ export const DEFAULTS = Object.freeze({
     auxModels: { default: '' },  // Risu aux job → Connection Manager profile id ('' = main connection)
     auxMaxTokens: 1024,
     auxFallbackToMain: true,
+    realmSort: 'recommended',
+    realmNsfw: false,
+    realmTermsAccepted: false,
     modules: [],                // imported RisuAI modules
     enabledModules: [],         // module ids enabled for every chat
     debug: false,

@@ -6,6 +6,7 @@ import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, 
 import { rerenderAllSoon, renderBackground } from './render.js';
 import { openCharacterEditor, openModuleEditor } from './editor.js';
 import { AUX_JOBS, listProfiles, connectionManagerAvailable } from './aux.js';
+import { openRealmBrowser } from './realm.js';
 
 const ctx = () => SillyTavern.getContext();
 const ACCEPT = '.charx,.png,.jpg,.jpeg,.json,.risum,.risup,.risupreset';
@@ -71,6 +72,7 @@ export function renderSettingsPanel() {
     <div class="inline-drawer-content">
       <div class="flex-container">
         <div id="risu_compat_import" class="menu_button menu_button_icon"><i class="fa-solid fa-file-import"></i><span>Import RisuAI file</span></div>
+        <div id="risu_compat_realm" class="menu_button menu_button_icon"><i class="fa-solid fa-globe"></i><span>Browse RisuRealm</span></div>
       </div>
       <small>Characters (.charx, .png, .jpg, .json), modules (.risum) and presets (.risup). Dropping these files on this panel also works.</small>
       <hr>
@@ -96,6 +98,7 @@ export function renderSettingsPanel() {
     host.insertAdjacentHTML('beforeend', html);
     const root = document.getElementById('risu_compat_settings');
     root.querySelector('#risu_compat_import').addEventListener('click', pickAndImport);
+    root.querySelector('#risu_compat_realm').addEventListener('click', () => openRealmBrowser().catch(e => globalThis.toastr?.error(e.message, 'RisuRealm')));
     root.querySelectorAll('[data-risu-setting]').forEach(el => el.addEventListener('change', () => {
         s[el.dataset.risuSetting] = el.checked;
         saveSettings();
@@ -139,6 +142,12 @@ export function addImportButton() {
     btn.title = 'Import RisuAI character / module / preset (keeps scripts, triggers, assets)';
     btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); pickAndImport(); });
     anchor.after(btn);
+    const realm = document.createElement('div');
+    realm.id = 'risu_realm_button';
+    realm.className = 'menu_button fa-solid fa-globe faSmallFontSquareFix';
+    realm.title = 'Browse RisuRealm';
+    realm.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openRealmBrowser().catch(err => globalThis.toastr?.error(err.message, 'RisuRealm')); });
+    btn.after(realm);
 }
 
 /** Buttons next to the chat input: RisuAI editor (any character chat) and toggles (when the bot has some). */
@@ -187,7 +196,13 @@ export function addWandMenu() {
     editor.tabIndex = 0;
     editor.innerHTML = '<div class="fa-solid fa-pen-to-square extensionsMenuExtensionButton"></div><span>RisuAI Editor</span>';
     editor.addEventListener('click', openEditorFromChat);
-    menu.append(item, editor);
+    const realmItem = document.createElement('div');
+    realmItem.id = 'risu_realm_menu';
+    realmItem.className = 'list-group-item flex-container flexGap5 interactable';
+    realmItem.tabIndex = 0;
+    realmItem.innerHTML = '<div class="fa-solid fa-globe extensionsMenuExtensionButton"></div><span>RisuRealm</span>';
+    realmItem.addEventListener('click', () => openRealmBrowser().catch(e => globalThis.toastr?.error(e.message, 'RisuRealm')));
+    menu.append(item, editor, realmItem);
 }
 
 /* ------------------------------------------------------------------ */
