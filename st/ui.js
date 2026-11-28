@@ -5,7 +5,7 @@ import { importRisuFile } from './importer.js';
 import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync } from './bridge.js';
 import { rerenderAllSoon, renderBackground } from './render.js';
 import { openCharacterEditor, openModuleEditor } from './editor.js';
-import { AUX_JOBS, listProfiles, connectionManagerAvailable } from './aux.js';
+import { AUX_JOBS, listProfiles, connectionManagerAvailable } from './auxmodels.js';
 import { openRealmBrowser } from './realm.js';
 
 const ctx = () => SillyTavern.getContext();

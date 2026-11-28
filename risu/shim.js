@@ -351,7 +351,7 @@ export async function tokenize(text) {
 export async function requestChatData(arg, mode) {
     try {
         const prompt = (arg.formated ?? []).map(m => ({ role: m.role, content: m.content }));
-        const { sendRisuRequest } = await import('../st/aux.js');
+        const { sendRisuRequest } = await import('../st/auxmodels.js');
         const result = await sendRisuRequest(prompt, mode ?? 'model');
         return { type: 'success', result: String(result ?? '') };
     } catch (e) {

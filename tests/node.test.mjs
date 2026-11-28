@@ -385,3 +385,19 @@ test('auxiliary models route through Connection Manager profiles', async () => {
     assert.equal(meta.variables.summary, 'AUX:summarize please');
     s.auxModels = { default: '' };
 });
+
+test('every file name is valid on Windows', () => {
+    const root = new URL('../', import.meta.url).pathname.replace(/\/ext\/?$/, '/');
+    const base = fs.existsSync(new URL('manifest.json', EXT)) ? new URL('.', EXT).pathname : root;
+    const bad = [];
+    const walk = (dir) => {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (e.name === '.git' || e.name === 'node_modules') continue;
+            const stem = e.name.split('.')[0].toLowerCase();
+            if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(stem) || /[<>:"\\|?*]/.test(e.name) || /[. ]$/.test(e.name)) bad.push(dir + '/' + e.name);
+            if (e.isDirectory()) walk(dir + '/' + e.name);
+        }
+    };
+    walk(base.replace(/\/$/, ''));
+    assert.deepEqual(bad, []);
+});
