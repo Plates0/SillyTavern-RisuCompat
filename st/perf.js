@@ -245,20 +245,34 @@ export function installChatOpenWatcher(isRisuCharacter) {
     document.addEventListener('click', (event) => {
         const t = event.target instanceof Element ? event.target : null;
         if (!t) return;
-        const sel = t.closest('.character_select[chid], .select_chat_block, .bogus_folder_select');
-        if (!sel || sel.classList.contains('bogus_folder_select')) return;
-        const chid = sel.getAttribute('chid');
-        if (!isRisuCharacter(chid)) return;
-        pendingChatOpen();
+        const c = SillyTavern.getContext();
+        const sel = t.closest('.character_select[chid], .select_chat_block, .recentChat');
+        if (!sel) return;
+        let risu = false;
+        if (sel.matches('.character_select')) {
+            const chid = sel.getAttribute('chid');
+            if (String(chid) === String(c.characterId)) return; // already open: nothing will load
+            risu = isRisuCharacter(chid);
+        } else if (sel.matches('.recentChat')) {
+            if (sel.classList.contains('group')) return;
+            const chid = c.characters?.findIndex(ch => ch.avatar === sel.getAttribute('data-avatar'));
+            risu = chid >= 0 && isRisuCharacter(chid);
+        } else {
+            risu = isRisuCharacter(c.characterId);
+        }
+        // Shown for every chat that opens: a fast one hides before it fades in.
+        pendingChatOpen(risu ? 'RisuAI: loading chat…' : 'Loading chat…');
     }, true);
 }
 
 let chatOpenEnd = null;
-function pendingChatOpen() {
+function pendingChatOpen(label) {
     chatOpenEnd?.();
-    chatOpenEnd = busyStart('RisuAI: loading chat…');
+    chatOpenEnd = busyStart(label);
     clearTimeout(safetyTimer);
-    safetyTimer = setTimeout(() => { chatOpenEnd?.(); chatOpenEnd = null; }, 60000);
+    // If no chat change follows, stop waiting for it; the indicator then
+    // still stays for as long as the page is unresponsive.
+    safetyTimer = setTimeout(() => { chatOpenEnd?.(); chatOpenEnd = null; }, 15000);
 }
 
 /** Called from onChatChanged: ends the "clicked" phase. */

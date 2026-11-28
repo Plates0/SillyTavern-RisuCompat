@@ -383,7 +383,7 @@ test('Chat Completion: lorebook goes through World Info slots; delivery is check
         assert.equal(by('oath').depth, 2); assert.equal(by('oath').role, 1);
         // the prompt that is sent: two entries present, one missing (cut)
         const ev = { chat: [
-            { role: 'system', content: 'You are Aria.\nWorld rules come first in this story.\nThe castle stands on a cliff above the sea.' },
+            { role: 'system', content: 'You are Aria.\n[World  rules come first\nin this story]\n<lore>The castle stands on a *cliff* above the sea.</lore>' },
             { role: 'user', content: 'Show me the castle' },
         ], dryRun: false };
         await rt.onChatCompletionPromptReady(ev);
@@ -391,6 +391,7 @@ test('Chat Completion: lorebook goes through World Info slots; delivery is check
         const e = Object.fromEntries(rep.entries.map(x => [x.name, x]));
         assert.deepEqual(e.Castle.sent, { at: 1, of: 2, role: 'system' });
         assert.equal(e.Deep.sent, false);
+        assert.deepEqual(e.Before.sent, { at: 1, of: 2, role: 'system' }); // spacing/markup changes don't matter
         assert.match(lv.renderLoreReport(rep), /1 not found in the sent prompt/);
         // a dry run afterwards doesn't get stale entries
         rt.clearPendingWorldInfo();

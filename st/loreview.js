@@ -26,13 +26,19 @@ function posLabel(a) {
     }
 }
 
-/** A distinctive piece of `text` to look for in the final prompt. */
+/** Letters and digits only, lower case: survives spacing, quotes, markup and formatting changes. */
+export function normalizeForMatch(text) {
+    return String(text ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/** A few pieces of `text` (start, middle, end) to look for in the final prompt. */
 export function probeOf(text) {
-    const lines = String(text ?? '').split('\n').map(l => l.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
-    const line = lines[0] ?? '';
-    if (line.length <= 60) return line;
-    const mid = Math.floor((line.length - 60) / 2);
-    return line.slice(mid, mid + 60);
+    const n = normalizeForMatch(text);
+    if (n.length < 8) return null;
+    const L = 24;
+    if (n.length <= L * 2) return [n];
+    const mid = Math.floor((n.length - L) / 2);
+    return [n.slice(0, L), n.slice(mid, mid + L), n.slice(n.length - L)];
 }
 
 /** First message index that the lorebook scanned (mirrors Array#slice semantics). */
@@ -146,7 +152,7 @@ function deliveryLine(e) {
     if (e.state !== 'injected' || e.sent === undefined || e.sent === null) return '';
     return e.sent
         ? `<div class="risu-lore-sent ok"><i class="fa-solid fa-check"></i> Sent: ${where(e.sent)}</div>`
-        : '<div class="risu-lore-sent bad"><i class="fa-solid fa-xmark"></i> Not found in the prompt that was sent (cut for length, or changed by another script)</div>';
+        : `<div class="risu-lore-sent bad"><i class="fa-solid fa-xmark"></i> Not found in the prompt that was sent (cut for length, or changed by another script)${Array.isArray(e.probe) ? ` <small>· looked for “${esc(e.probe[Math.floor(e.probe.length / 2)])}”</small>` : ''}</div>`;
 }
 
 function entryHtml(e, children, depth) {
@@ -165,7 +171,8 @@ ${kids.length ? `<ul class="risu-lore-tree">${kids.map(k => entryHtml(k, childre
 function phiHtml(phi) {
     if (!phi) return '';
     const sent = phi.sent ? `<i class="fa-solid fa-check"></i> ${where(phi.sent)}` : phi.sent === false ? '<i class="fa-solid fa-xmark"></i> not found in the prompt that was sent' : '';
-    return `<div class="risu-lore-phi"><b>Post-history instructions / global note:</b> ${esc(phi.status)}${sent ? `<br>${sent}` : ''}</div>`;
+    const text = phi.preview ? `<details><summary>Show the text after RisuAI syntax and toggles were applied</summary><pre class="risu-lore-content">${esc(phi.preview)}</pre></details>` : '';
+    return `<div class="risu-lore-phi"><b>Post-history instructions / global note:</b> ${esc(phi.status)}${sent ? `<br>${sent}` : ''}${text}</div>`;
 }
 
 /** Builds the popup body: entries as a tree, recursion children under their parent. */

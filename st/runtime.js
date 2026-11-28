@@ -17,7 +17,7 @@ import { rerenderAllSoon, renderBackground, refreshAssetCache, stopBgm } from '.
 import { shieldText } from './shield.js';
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
-import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton, lastLoreReport, probeOf } from './loreview.js';
+import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton, lastLoreReport, probeOf, normalizeForMatch } from './loreview.js';
 import { busyStart, chatOpenHandled, paintFrame, resetPerf, timed } from './perf.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -43,7 +43,7 @@ function phiFragments(text) {
  */
 function ensureCharacterPhi(msgs) {
     const c = ctx();
-    lastPhi.probe = null; lastPhi.sent = null;
+    lastPhi.probe = null; lastPhi.sent = null; lastPhi.preview = '';
     const char = getCurrentSTCharacter();
     const phi = char?.data?.post_history_instructions ?? '';
     if (!phi.trim()) { lastPhi.status = 'character has no post-history instructions'; return; }
@@ -52,6 +52,7 @@ function ensureCharacterPhi(msgs) {
     const contents = msgs.map(m => (typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p?.text ?? '').join('\n'))).join('\n');
     const frags = phiFragments(phi);
     const resolved = () => risuChatParser(c.substituteParams(phi.replaceAll('{{original}}', '')), { chara: sync().characters[0] }).trim();
+    try { lastPhi.preview = resolved().slice(0, 3000); } catch { lastPhi.preview = ''; }
     const found = frags.length ? frags.find(f => contents.includes(f)) : (resolved() && contents.includes(resolved()) ? resolved() : null);
     if (found) { lastPhi.status = 'included by the preset\'s Post-History Instructions prompt'; lastPhi.probe = probeOf(found); return; }
     const text = resolved();
@@ -345,14 +346,16 @@ export async function onChatCompletionPromptReady(eventData) {
  */
 function checkDelivery(parts) {
     const report = lastLoreReport;
+    const norm = parts.map(p => normalizeForMatch(p.text));
     const find = (probe) => {
-        if (!probe) return null;
-        for (let i = parts.length - 1; i >= 0; i--) if (parts[i].text.includes(probe)) return { at: i + 1, of: parts.length, role: parts[i].role };
+        const probes = Array.isArray(probe) ? probe : probe ? [normalizeForMatch(probe)] : [];
+        if (!probes.length) return null;
+        for (let i = norm.length - 1; i >= 0; i--) if (probes.some(q => q && norm[i].includes(q))) return { at: i + 1, of: parts.length, role: parts[i].role };
         return false;
     };
     if (report) {
         for (const e of report.entries) if (e.state === 'injected' && e.probe) e.sent = find(e.probe);
-        report.phi = { status: lastPhi.status, sent: lastPhi.probe ? find(lastPhi.probe) : null };
+        report.phi = { status: lastPhi.status, sent: lastPhi.probe ? find(lastPhi.probe) : null, preview: lastPhi.preview ?? '' };
     }
     if (lastPhi.probe) lastPhi.sent = find(lastPhi.probe);
 }
