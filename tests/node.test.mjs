@@ -277,6 +277,16 @@ test('runtime: input/output hooks and interceptor', async () => {
     assert.equal(aborted, false);
     assert.equal(core.at(-1).mes, 'my [redacted]');
     assert.match(ctx.extensionPrompts.risu_compat_lore?.value ?? '', /Castle lore/);
+    // Chat Completion: lore goes at the top of chat history (counted correctly by itemization)
+    assert.equal(ctx.extensionPrompts.risu_compat_lore.position, 1);
+    assert.equal(ctx.extensionPrompts.risu_compat_lore.depth, core.length);
+    // Text Completion: lore stays in the story string ("in prompt")
+    ctx.mainApi = 'textgenerationwebui';
+    const core2 = stChat.map(m => ({ ...m }));
+    await rt.generationInterceptor(core2, 8000, () => { }, 'normal');
+    assert.equal(ctx.extensionPrompts.risu_compat_lore.position, 0);
+    ctx.mainApi = 'openai';
+    await rt.generationInterceptor(core, 8000, () => { }, 'normal');
     const ev = { chat: [{ role: 'system', content: 'You are {{char}}. {{getvar::inputs}}' }, { role: 'user', content: 'x' }], dryRun: false };
     await rt.onChatCompletionPromptReady(ev);
     assert.equal(ev.chat[0].content, 'You are Aria. 1');

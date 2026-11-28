@@ -159,8 +159,17 @@ async function injectLorebook(char, chatLength) {
         if (!depthGroups.has(key)) depthGroups.set(key, { depth, role: a.role ?? 'system', items: [] });
         depthGroups.get(key).items.push(parse(a.prompt));
     }
-    if (before.length) c.setExtensionPrompt(PROMPT_KEY + 'lore_before', before.join('\n\n'), 2, 0, false, 0);
-    if (after.length) c.setExtensionPrompt(PROMPT_KEY + 'lore', after.join('\n\n'), 0, 0, false, 0);
+    if (c.mainApi === 'openai') {
+        // Chat Completion: SillyTavern's prompt itemization subtracts "in prompt"
+        // extension prompts from the character-definition count (shown as a
+        // negative "Prompt" value). Inject at the top of the chat history
+        // instead, where it is counted correctly.
+        const text = [...before, ...after].join('\n\n');
+        if (text) c.setExtensionPrompt(PROMPT_KEY + 'lore', text, 1, Math.max(chatLength, 0), false, 0);
+    } else {
+        if (before.length) c.setExtensionPrompt(PROMPT_KEY + 'lore_before', before.join('\n\n'), 2, 0, false, 0);
+        if (after.length) c.setExtensionPrompt(PROMPT_KEY + 'lore', after.join('\n\n'), 0, 0, false, 0);
+    }
     for (const [key, g] of depthGroups) {
         c.setExtensionPrompt(PROMPT_KEY + 'lore_d' + key, g.items.join('\n\n'), 1, g.depth, false, ROLE_ID[g.role] ?? 0);
     }
