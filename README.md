@@ -244,8 +244,11 @@ assistant** slot under Auxiliary models, or your main connection. The
 conversation stays open per bot until you reload the page. It reads code
 rather than running it, so pair it with the inspector's "Run it and watch".
 
-The size picker in the panel's header (Small, Normal, Large) sets how much of
-the bot goes into each request. Long lorebooks are listed a page at a time,
+The sliders button in the panel's header sets the **context budget** (how
+much conversation and bot text goes into each request: Small, Normal, Large or
+a custom number of tokens, estimated) and the **reply length** in tokens
+(8000 by default). Thinking models spend the reply length on their thinking
+too, so raise it if replies come back empty. Long lorebooks are listed a page at a time,
 searches return a limited number of hits, and older lookups are dropped first.
 If a request fails, the error shows how big it was. **Retry with a smaller
 request** sends less. A bare "Internal Server Error" usually means the provider

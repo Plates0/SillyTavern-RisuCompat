@@ -20,8 +20,9 @@ export const DEFAULTS = Object.freeze({
     translateTarget: 'English', // bot translator: target language
     translateMaxTokens: 8000,   // bot translator: max reply tokens per request
     translateBatchChars: 3500,  // bot translator: characters of text per request
-    assistantMaxTokens: 4000,   // bot assistant: max reply tokens
-    assistantContextChars: 'normal', // bot assistant request size: small | normal | large
+    assistantMaxTokens: 8000,   // bot assistant: max reply tokens
+    assistantContextChars: 'normal', // bot assistant context budget: small | normal | large | custom
+    assistantContextTokens: 10000,   // bot assistant: custom context budget (estimated tokens)
     translateConcurrency: 3,    // bot translator: requests at once
     hubMode: 'button',          // feature hub: button | tab | both | menu (wand menu only)
     hubTabSide: 'right',        // edge tab: left | right
@@ -53,6 +54,8 @@ export function getSettings() {
     for (const [k, v] of Object.entries(DEFAULTS)) {
         if (s[k] === undefined) s[k] = structuredClone(v);
     }
+    // 0.7.0: the assistant's reply length became a setting; the old fixed 4000 was too short for thinking models
+    if (!s.assistantReplyMigrated) { if (Number(s.assistantMaxTokens) === 4000) s.assistantMaxTokens = 8000; s.assistantReplyMigrated = true; }
     return s;
 }
 

@@ -17,15 +17,31 @@ const CARD_KEYS = ['description', 'personality', 'scenario', 'first_mes', 'mes_e
 const REGEX_FIELDS = ['comment', 'in', 'out', 'type', 'flag'];
 const LORE_FIELDS = ['comment', 'key', 'secondkey', 'content'];
 const READ_CHUNK = 12000;
-/** Request size presets (characters of bot text the model gets per request). */
-export const SIZES = { small: 15000, normal: 30000, large: 90000 };
-function budgetChars(override) {
+/** Context budget presets, in (estimated) tokens of conversation and bot text per request. */
+export const SIZES = { small: 5000, normal: 10000, large: 30000 };
+/**
+ * Rough token count without a tokenizer: English and code are about 4
+ * characters a token, Korean, Japanese and Chinese about 1 character a token.
+ */
+export function estTokens(text) {
+    const t = String(text ?? '');
+    let n = 0;
+    for (let i = 0; i < t.length; i++) {
+        const c = t.charCodeAt(i);
+        n += c < 0x80 ? 0.25 : c >= 0x1100 && !(c >= 0xD800 && c <= 0xDFFF) ? 1 : 0.5;
+    }
+    return Math.ceil(n);
+}
+/** The budget the settings ask for (tokens). */
+export function budgetTokens(override) {
     if (override) return override;
-    const v = getSettings().assistantContextChars;
-    return SIZES[v] ?? (Number(v) || SIZES.normal);
+    const st = getSettings();
+    if (st.assistantContextChars === 'custom') return Math.max(1000, Number(st.assistantContextTokens) || SIZES.normal);
+    return SIZES[st.assistantContextChars] ?? SIZES.normal;
 }
 let curBudget = SIZES.normal; // set per request by ask()
-const share = (f, min) => Math.max(min, Math.floor(curBudget * f));
+// a share of the budget as characters, for cutting tool results (2 chars a token: between English and Korean)
+const share = (f, min) => Math.max(min, Math.floor(curBudget * 2 * f));
 const LORE_PAGE = 60;
 
 /* ------------------------------------------------------------------ */
@@ -492,25 +508,29 @@ function mergeRoles(messages) {
  * and the outline last), then old conversation turns are shortened.
  */
 function trimHistory(messages, budget = SIZES.normal) {
-    let total = messages.reduce((n, m) => n + m.content.length, 0);
+    const tok = (m) => (m._tok ??= estTokens(m.content));
+    const setText = (m, text) => { m.content = text; m._tok = undefined; };
+    let total = messages.reduce((n, m) => n + tok(m), 0);
     if (total <= budget) return total;
     const lastTool = messages.findLastIndex(m => m.tool);
-    const drop = (m) => { total -= m.content.length - 40; m.content = '[older tool result removed to save space; look it up again if needed]'; };
-    messages.forEach((m, i) => { if (total > budget && m.tool && i > 0 && i !== lastTool && m.content.length > 300) drop(m); });
-    if (total > budget && messages[0]?.tool && lastTool !== 0 && messages[0].content.length > 300) { total -= messages[0].content.length - 60; messages[0].content = '[outline removed to save space: >>> outline to see it again]'; }
+    const replace = (m, text) => { total -= tok(m); setText(m, text); total += tok(m); };
+    messages.forEach((m, i) => { if (total > budget && m.tool && i > 0 && i !== lastTool && m.content.length > 300) replace(m, '[older tool result removed to save space; look it up again if needed]'); });
+    if (total > budget && messages[0]?.tool && lastTool !== 0 && messages[0].content.length > 300) replace(messages[0], '[outline removed to save space: >>> outline to see it again]');
     // still too big: shorten old turns (not the last four messages)
     for (let i = 0; i < messages.length - 4 && total > budget; i++) {
         const m = messages[i];
-        if (m.content.length > 2000) { const keep = cut(m.content, 0, 1500); total -= m.content.length - keep.length - 20; m.content = `${keep}\n[…shortened]`; }
+        if (m.content.length > 2000) replace(m, `${cut(m.content, 0, 1500)}\n[…shortened]`);
     }
     // the newest tool result last of all
     if (total > budget && lastTool > 0) {
         const m = messages[lastTool];
-        const room = Math.max(3000, m.content.length - (total - budget));
-        if (room < m.content.length) { total -= m.content.length - room; m.content = `${cut(m.content, 0, room)}\n[cut to keep the request small]`; }
+        const roomTok = Math.max(800, tok(m) - (total - budget));
+        if (roomTok < tok(m)) replace(m, `${cut(m.content, 0, Math.floor(m.content.length * roomTok / tok(m)))}\n[cut to keep the request small]`);
     }
     return total;
 }
+
+const usedTokensFor = (override) => override || Number(getSettings().assistantMaxTokens) || 8000;
 
 /**
  * One user turn: asks the model, runs the tools it asks for (up to 8 rounds),
@@ -520,21 +540,22 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
     const s = session(avatar);
     // Retrying: forget what the failed turn added (its question, tool rounds).
     if (retry && s.turnStart !== undefined) s.messages.length = s.turnStart;
-    curBudget = budgetChars(budget);
+    curBudget = budgetTokens(budget);
     if (!s.messages.length) s.messages.push({ role: 'user', content: `Outline of the bot:\n${outline()}`, tool: true });
     s.turnStart = s.messages.length;
     s.messages.push({ role: 'user', content: text });
-    const opts = { maxTokens: maxTokens || Number(getSettings().assistantMaxTokens) || 4000 };
+    const opts = { maxTokens: usedTokensFor(maxTokens) };
     for (let round = 0; round < 8; round++) {
         if (signal?.aborted) throw new Error('Stopped.');
         trimHistory(s.messages, curBudget);
         const req = [{ role: 'system', content: systemPrompt() }, ...mergeRoles(s.messages)];
-        s.lastRequest = req.map(m => ({ role: m.role, chars: m.content.length }));
+        s.lastRequest = req.map(m => ({ role: m.role, chars: m.content.length, tokens: estTokens(m.content) }));
+        s.lastRequest.maxTokens = opts.maxTokens;
         let reply;
         try {
             reply = String(await sendRisuRequest(req, 'assistant', opts) ?? '');
         } catch (e) {
-            throw Object.assign(new Error(e.message), { round, chars: req.reduce((n, m) => n + m.content.length, 0) });
+            throw Object.assign(new Error(e.message), { round, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
         }
         reply = reply
             .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
@@ -577,14 +598,20 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
 <div class="risu-as-head">
   <i class="fa-solid fa-comments"></i><b>Bot assistant</b><span class="risu-as-sub">${esc(char.name)} · ${esc(modelName())}</span>
   <div class="risu-as-tools">
-    <select class="text_pole risu-as-size" title="How much of the bot the model gets per request. Smaller is cheaper and works with more providers.">
-      <option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option>
-    </select>
+    <div class="menu_button menu_button_icon risu-as-opts" title="Context budget and reply length"><i class="fa-solid fa-sliders"></i></div>
     <div class="menu_button menu_button_icon risu-as-inspect" title="Tap an element of the bot to inspect it"><i class="fa-solid fa-crosshairs"></i></div>
     <div class="menu_button menu_button_icon risu-as-copylog" title="Copy this conversation (to share it when asking for help)"><i class="fa-solid fa-copy"></i></div>
     <div class="menu_button menu_button_icon risu-as-clear" title="Start a new conversation"><i class="fa-solid fa-broom"></i></div>
     <div class="menu_button menu_button_icon risu-as-close" title="Close (the conversation is kept)"><i class="fa-solid fa-xmark"></i></div>
   </div>
+</div>
+<div class="risu-as-settings" style="display:none">
+  <label>Context <select class="text_pole risu-as-size" title="How much conversation and bot text the model gets per request. Smaller is cheaper and works with more providers.">
+    <option value="small">Small (5k)</option><option value="normal">Normal (10k)</option><option value="large">Large (30k)</option><option value="custom">Custom</option>
+  </select></label>
+  <label title="Estimated tokens of conversation and bot text per request (the instructions add about 1k)">Budget <input type="number" class="text_pole risu-as-budget" min="1000" max="1000000" step="1000"> tokens</label>
+  <label title="The longest reply the model may write. Thinking models count their thinking in this too.">Reply <input type="number" class="text_pole risu-as-reply" min="256" max="200000" step="1000"> tokens</label>
+  <small>Thinking models use the reply length for their thinking too: if replies come back empty, raise it.</small>
 </div>
 <div class="risu-as-log"></div>
 <div class="risu-as-attach" style="display:none"><i class="fa-solid fa-paperclip"></i> <span></span> <a href="javascript:void(0)" class="risu-as-unattach">remove</a></div>
@@ -647,7 +674,7 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
                 };
                 row.append(mk('fa-rotate-right', 'Retry', 0));
                 if (v.empty) row.append(mk('fa-brain', 'Retry with more room to answer', v.budget || 0, Math.max(16000, (v.maxTokens || 4000) * 2)));
-                if (!v.small) row.append(mk('fa-compress', 'Retry with a smaller request', Math.max(4000, Math.min(SIZES.small, Math.floor((v.chars || SIZES.normal) / 2)))));
+                if (!v.small) row.append(mk('fa-compress', 'Retry with a smaller request', Math.max(1500, Math.min(SIZES.small, Math.floor((v.tokens || SIZES.normal) / 2)))));
                 div.append(row);
             }
         }
@@ -725,16 +752,16 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         } catch (e) {
             thinking.remove();
             const is500 = /internal server error|\b500\b|\{"error":true\}/i.test(e.message);
-            const size = e.chars ? ` The request was ${Math.round(e.chars / 1000)}k characters.` : '';
+            const size = e.chars ? ` The request was about ${e.tokens >= 1000 ? `${Math.round(e.tokens / 1000)}k` : e.tokens} tokens (estimated; ${Math.round(e.chars / 1000)}k characters), with room for a ${usedTokensFor(maxTokens)}-token reply.` : '';
             const empty = /no message generated|empty (reply|response)/i.test(e.message);
-            const usedTokens = maxTokens || Number(getSettings().assistantMaxTokens) || 4000;
+            const usedTokens = usedTokensFor(maxTokens);
             const hint = empty
                 ? ` The model sent back an empty reply. Two usual causes: a thinking model used its whole reply length (${usedTokens} tokens) on thinking about the bot text it looked up, or a content filter blocked the reply. Try "Retry with more room to answer"; if that fails too, try a smaller request or another model.`
                 : is500
                 ? ' The provider (or your proxy) answered with an error and gave no reason. The usual causes are a request that is too big for it, or a content filter refusing the bot text the assistant looked up. Try "Retry with a smaller request", or another model or provider for the assistant (Aux models → Bot assistant).'
                 : '';
             const step = e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : '';
-            const ev = { kind: 'error', text: `The request failed${step}: ${e.message}.${size}${hint}`, retry: full, chars: e.chars, small: budget > 0 && budget <= 4000, empty, budget, maxTokens: usedTokens };
+            const ev = { kind: 'error', text: `The request failed${step}: ${e.message}.${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
             s.view.push(ev);
             busy = false;
             renderEntry(ev);
@@ -747,9 +774,37 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
     panel.querySelector('.risu-as-close').addEventListener('click', () => { panel.remove(); panel = null; });
     panel.querySelector('.risu-as-clear').addEventListener('click', () => { sessions.delete(avatar); openAssistant(); });
     panel.querySelector('.risu-as-unattach').addEventListener('click', () => { attached = null; showAttach(); });
+    const st = getSettings();
     const sizeSel = panel.querySelector('.risu-as-size');
-    sizeSel.value = SIZES[getSettings().assistantContextChars] ? getSettings().assistantContextChars : 'normal';
-    sizeSel.addEventListener('change', () => { getSettings().assistantContextChars = sizeSel.value; saveSettings(); });
+    const budgetIn = panel.querySelector('.risu-as-budget');
+    const replyIn = panel.querySelector('.risu-as-reply');
+    sizeSel.value = SIZES[st.assistantContextChars] || st.assistantContextChars === 'custom' ? st.assistantContextChars : 'normal';
+    budgetIn.value = budgetTokens();
+    replyIn.value = usedTokensFor(0);
+    sizeSel.addEventListener('change', () => {
+        st.assistantContextChars = sizeSel.value;
+        if (sizeSel.value === 'custom') st.assistantContextTokens = Number(budgetIn.value) || SIZES.normal;
+        budgetIn.value = budgetTokens();
+        saveSettings();
+    });
+    budgetIn.addEventListener('change', () => {
+        const n = Math.max(1000, Math.round(Number(budgetIn.value) || SIZES.normal));
+        budgetIn.value = n;
+        st.assistantContextTokens = n;
+        st.assistantContextChars = 'custom';
+        sizeSel.value = 'custom';
+        saveSettings();
+    });
+    replyIn.addEventListener('change', () => {
+        const n = Math.max(256, Math.round(Number(replyIn.value) || 8000));
+        replyIn.value = n;
+        st.assistantMaxTokens = n;
+        saveSettings();
+    });
+    panel.querySelector('.risu-as-opts').addEventListener('click', () => {
+        const box = panel.querySelector('.risu-as-settings');
+        box.style.display = box.style.display === 'none' ? '' : 'none';
+    });
     panel.querySelector('.risu-as-copylog').addEventListener('click', async () => {
         const text = conversationLog(s, char.name);
         if (await copyText(text)) { globalThis.toastr?.success('Conversation copied.', 'Bot assistant'); return; }
@@ -790,7 +845,8 @@ export function conversationLog(s, name = '') {
     }
     if (s.lastRequest) {
         const total = s.lastRequest.reduce((n, m) => n + m.chars, 0);
-        L.push(`\nLast request: ${s.lastRequest.length} messages, ${total} characters (${s.lastRequest.map(m => `${m.role} ${m.chars}`).join(', ')})`);
+        const tokens = s.lastRequest.reduce((n, m) => n + (m.tokens ?? 0), 0);
+        L.push(`\nLast request: ${s.lastRequest.length} messages, ${total} characters, about ${tokens} tokens (estimated), reply limit ${s.lastRequest.maxTokens ?? '?'} tokens (${s.lastRequest.map(m => `${m.role} ${m.chars} chars/${m.tokens ?? '?'} tok`).join(', ')})`);
     }
     return L.join('\n');
 }

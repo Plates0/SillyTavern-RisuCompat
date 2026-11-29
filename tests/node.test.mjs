@@ -751,21 +751,22 @@ test('bot assistant: requests stay small (paging, caps, trimming, smaller retry)
     as._test.setBudget(as.SIZES.small);
     const big = await as._test.runTools('>>> read lore.1.content\n>>> read lore.2.content\n>>> read trigger.1.lua\n>>> search 가가');
     const total = big.reduce((n, r) => n + r.length, 0);
-    assert.ok(total < as.SIZES.small, `round results ${total} chars`);
+    assert.ok(total < 8000, `round results ${total} chars`);
+    assert.equal(as.estTokens('hello world!'), 3); assert.equal(as.estTokens('안녕하세요'), 5);
     assert.match(as._test.searchTool('x = 1'), /first 12 hits/);
     // history trimming keeps the newest tool result and drops older ones first
     const msgs = [
         { role: 'user', content: 'Outline\n' + 'o'.repeat(5000), tool: true },
         { role: 'user', content: 'question' },
         { role: 'assistant', content: '>>> read lore.1' },
-        { role: 'user', content: 'Tool results:\n' + 'a'.repeat(20000), tool: true },
+        { role: 'user', content: 'Tool results:\n' + '가'.repeat(8000), tool: true },
         { role: 'assistant', content: '>>> read lore.2' },
-        { role: 'user', content: 'Tool results:\n' + 'b'.repeat(12000), tool: true },
+        { role: 'user', content: 'Tool results:\n' + '나'.repeat(6000), tool: true },
     ];
-    const n = as._test.trimHistory(msgs, 15000);
-    assert.ok(n <= 15000, `trimmed to ${n}`);
+    const n = as._test.trimHistory(msgs, 7000);
+    assert.ok(n <= 7000, `trimmed to ${n} tokens`);
     assert.match(msgs[3].content, /older tool result removed/);
-    assert.match(msgs[5].content, /^Tool results:\nb/);
+    assert.match(msgs[5].content, /^Tool results:\n나/);
     // a failed request reports its size; "smaller" retries send less
     const savedGen = ctx.generateRaw;
     const sizes = [];
@@ -780,12 +781,12 @@ test('bot assistant: requests stay small (paging, caps, trimming, smaller retry)
         const settings = (await import(new URL('st/settings.js', EXT))).getSettings();
         settings.assistantContextChars = 'large';
         const err = await as.ask('Aria.png', 'Why?').catch(e => e);
-        assert.equal(err.message, 'Internal Server Error'); assert.equal(err.round, 1); assert.ok(err.chars > 12000);
-        const res = await as.ask('Aria.png', 'Why?', { retry: true, budget: 8000 });
+        assert.equal(err.message, 'Internal Server Error'); assert.equal(err.round, 1); assert.ok(err.chars > 12000); assert.ok(err.tokens > 3000);
+        const res = await as.ask('Aria.png', 'Why?', { retry: true, budget: 3000 });
         assert.equal(res.text, 'Done.');
         assert.ok(sizes.at(-1) < 12000, `smaller retry sent ${sizes.at(-1)} chars`);
         const log = as.conversationLog(as._test.sessions.get('Aria.png'), 'Aria');
-        assert.match(log, /Last request: \d+ messages, \d+ characters/);
+        assert.match(log, /Last request: \d+ messages, \d+ characters, about \d+ tokens \(estimated\), reply limit 8000 tokens/);
         settings.assistantContextChars = 'normal';
     } finally {
         ctx.generateRaw = savedGen;
