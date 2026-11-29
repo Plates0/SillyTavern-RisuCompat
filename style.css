@@ -323,3 +323,16 @@ textarea.risu-mono { white-space: pre; overflow-x: auto; }
 .risu-tr-gltable td { padding: 2px 4px; vertical-align: middle; }
 .risu-tr-gltable td:first-child { width: 40%; word-break: break-word; }
 .risu-tr-gltable input { width: 100%; }
+.risu-tr-opts { font-size: .9em; margin: 4px 0 8px; padding: 6px 8px; border-radius: 8px; background: var(--black30a, rgba(0,0,0,.25)); }
+.risu-tr-opts .checkbox_label { margin-top: 4px; }
+.risu-tr-summary { font-size: .9em; margin-bottom: 6px; }
+.risu-tr-summary .risu-tr-e { color: #e57373; }
+.risu-tr-summary .risu-tr-w { color: #e0a040; }
+.risu-tr-summary .risu-tr-ok { color: #4caf50; }
+.risu-tr-check { font-size: .85em; margin: 2px 0; }
+.risu-tr-check-error { color: #e57373; }
+.risu-tr-check-warn { color: #e0a040; }
+.risu-tr-review { font-size: .85em; margin: 4px 0; padding: 4px 6px; border-left: 3px solid #64b5f6; background: var(--black30a, rgba(0,0,0,.2)); border-radius: 4px; }
+.risu-tr-review .menu_button { width: auto; margin: 4px 4px 0 0; padding: 2px 8px; }
+.risu-tr-fix { width: 100%; margin-top: 4px; font-size: .9em; }
+.risu-tr-bar .checkbox_label { white-space: nowrap; }

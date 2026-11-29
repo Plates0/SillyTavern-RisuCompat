@@ -148,8 +148,24 @@ Bots keep working after translation because:
   attributes) get **one** translation from a glossary, used everywhere. A
   status-bar regex then still matches what the translated prompt makes the
   model write.
-- Variable and asset names are never translated, and in Lua only string
-  literals change.
+- Variable and asset names aren't translated unless you turn that on (see
+  below), and in Lua only string literals change.
+
+Two **optional** switches go further. Both are riskier because a bot only
+keeps working if every place uses the new name:
+- **Also translate variable names.** This breaks scripts that build names in
+  code (`"stat_" .. i`), and the check flags those.
+- **Also translate asset and emotion names.** The prompt, image tags and
+  expressions are renamed with them.
+
+**Check** (no model, instant, also runs after translating) looks for things
+that would break the bot: patterns that no longer compile, Lua syntax errors,
+lost or extra macros, tags and `$1` references, changed `name=value` lines,
+leftover untranslated words, text that doesn't use the glossary wording, and
+two variables ending up with the same name. **Proofread** asks the model to
+review the translation for mistranslations, grammar and inconsistent names.
+Each suggestion can be applied or dismissed. **Only show problems** filters the
+list down to what needs a look.
 
 Before saving, everything is shown side by side. You can edit any line,
 re-translate single items, fix glossary words, or untick items to keep them

@@ -34,6 +34,16 @@ const CARD_FIELDS = [
 // Trigger fields that hold names, not text.
 const TRIGGER_NAME_KEYS = new Set(['type', 'operator', 'valueType', 'sourceType', 'targetType', 'condition', 'indent', 'location', 'role', 'alertType', 'flags', 'flag', 'method', 'id', 'mode', 'var', 'inputVar', 'outputVar', 'result', 'resultVar', 'arrayVar', 'dictVar', 'indexVar', 'model', 'format']);
 
+const VAR_KEYS = new Set(['var', 'inputVar', 'outputVar', 'result', 'resultVar', 'arrayVar', 'dictVar', 'indexVar']);
+/** Trigger field holding a variable name (as opposed to an operator, role…). */
+function isVarField(obj, key) {
+    if (VAR_KEYS.has(key) || /Var$/.test(key)) return true;
+    if (key === 'value' && obj.valueType === 'var') return true;
+    if (key === 'source' && obj.sourceType === 'var') return true;
+    if (key === 'target' && obj.targetType === 'var') return true;
+    return false;
+}
+
 function isNameField(obj, key) {
     if (TRIGGER_NAME_KEYS.has(key) || /Var$/.test(key)) return true;
     if (key === 'value' && obj.valueType === 'var') return true;
@@ -53,7 +63,11 @@ function newUnit(text) {
  * Builds the translation project for a character.
  * Items: { id, section, label, kind, path, original, units, build(), translation, status, note, edited, include }
  */
-export function collectProject(char) {
+/**
+ * @param {object} char full SillyTavern character
+ * @param {{ translateVars?: boolean, translateAssets?: boolean }} opts optional, riskier parts
+ */
+export function collectProject(char, opts = {}) {
     const card = structuredClone(char.data ?? {});
     for (const [k] of CARD_FIELDS) if (card[k] === undefined && typeof char[k] === 'string') card[k] = char[k];
     card.name ??= char.name;
@@ -64,19 +78,23 @@ export function collectProject(char) {
     let n = 0;
     const add = (it) => { it.id = ++n; it.include = true; it.edited = false; it.translation = null; it.status = 'pending'; it.note = ''; items.push(it); return it; };
 
-    // --- protected names: variables, assets, toggles ---
+    // --- names: variables, assets, toggles (protected unless opted in) ---
+    const varNames = new Set(), assetNames = new Set(), fixed = new Set();
     const texts = [];
     const visit = (v) => { if (typeof v === 'string') texts.push(v); else if (v && typeof v === 'object') for (const x of Object.values(v)) visit(x); };
     visit(card); visit(rd);
-    for (const t of texts) { for (const x of T.cbsVarNames(t)) prot.add(x); for (const x of T.luaVarNames(t)) prot.add(x); }
-    for (const line of String(rd.defaultVariables ?? '').split('\n')) { const k = line.split('=')[0]?.trim(); if (k) prot.add(k); }
-    for (const line of String(rd.toggles ?? '').split('\n')) { const k = line.split('=')[0]?.trim(); if (k) { prot.add(k); prot.add('toggle_' + k); } }
-    for (const a of [...(rd.assets ?? []), ...(rd.emotions ?? [])]) if (a?.[0]) prot.add(String(a[0]));
-    for (const a of rd.ccAssets ?? []) if (a?.name) prot.add(String(a.name));
+    for (const t of texts) { for (const x of T.cbsVarNames(t)) varNames.add(x); for (const x of T.luaVarNames(t)) varNames.add(x); }
+    for (const line of String(rd.defaultVariables ?? '').split('\n')) { const k = line.split('=')[0]?.trim(); if (k) varNames.add(k); }
+    for (const line of String(rd.toggles ?? '').split('\n')) { const k = line.split('=')[0]?.trim(); if (k) { varNames.add(k); varNames.add('toggle_' + k); } }
+    for (const a of [...(rd.assets ?? []), ...(rd.emotions ?? [])]) if (a?.[0]) assetNames.add(String(a[0]));
+    for (const a of rd.ccAssets ?? []) if (a?.name) assetNames.add(String(a.name));
     for (const t of rd.triggers ?? []) {
-        const walk = (o) => { if (!o || typeof o !== 'object') return; for (const [k, v] of Object.entries(o)) { if (typeof v === 'string' && isNameField(o, k) && k !== 'type') prot.add(v); else walk(v); } };
+        const walk = (o) => { if (!o || typeof o !== 'object') return; for (const [k, v] of Object.entries(o)) { if (typeof v === 'string' && isNameField(o, k) && k !== 'type') (isVarField(o, k) ? varNames : fixed).add(v); else walk(v); } };
         walk(t.conditions); walk(t.effect);
     }
+    for (const x of fixed) prot.add(x);
+    if (!opts.translateVars) for (const x of varNames) prot.add(x);
+    if (!opts.translateAssets) for (const x of assetNames) prot.add(x);
     const collectFromUnit = (u) => { for (const raw of u.masks) T.collectTerms(raw, prot, terms); };
 
     // prose / term / code item makers
@@ -142,7 +160,11 @@ export function collectProject(char) {
             for (const [k, v] of Object.entries(o)) {
                 const p = [...path, k];
                 if (typeof v === 'string') {
-                    if (isNameField(o, k) || !T.hasForeign(v)) continue;
+                    if (!T.hasForeign(v)) continue;
+                    if (isNameField(o, k)) {
+                        if (opts.translateVars && isVarField(o, k)) term('Triggers', `${name} · ${k} (variable name)`, p, v);
+                        continue;
+                    }
                     if (k === 'code' && o.type === 'triggerlua') lua('Lua', `${name} · Lua`, p, v);
                     else if (k === 'regex' || k === 'pattern') regex('Triggers', `${name} · ${k}`, p, v);
                     else if (looksLikeProse(v)) prose('Triggers', `${name} · ${k}`, p, v);
@@ -154,16 +176,24 @@ export function collectProject(char) {
         walk(t.effect, ['rd', 'triggers', i, 'effect']);
     });
 
+    // --- asset names (optional) ---
+    if (opts.translateAssets) {
+        (rd.assets ?? []).forEach((a, i) => term('Assets', `Asset ${a?.[0]}`, ['rd', 'assets', i, 0], String(a?.[0] ?? '')));
+        (rd.emotions ?? []).forEach((a, i) => term('Assets', `Emotion ${a?.[0]}`, ['rd', 'emotions', i, 0], String(a?.[0] ?? '')));
+        (rd.ccAssets ?? []).forEach((a, i) => term('Assets', `Card asset ${a?.name}`, ['rd', 'ccAssets', i, 'name'], String(a?.name ?? '')));
+    }
+
     // --- background, variables, toggles ---
     prose('Background', 'Background embedding', ['rd', 'backgroundHTML'], String(rd.backgroundHTML ?? ''));
-    if (T.hasForeign(rd.defaultVariables)) {
+    if (T.hasForeign(rd.defaultVariables) && (opts.translateVars || String(rd.defaultVariables).split('\n').some(l => T.hasForeign(l.slice(l.indexOf('=') + 1))))) {
         const lines = String(rd.defaultVariables).split('\n');
         const units = [];
         const parts = lines.map(line => {
             const eq = line.indexOf('=');
             if (eq < 0) return { line };
             const value = line.slice(eq + 1);
-            if (!T.hasForeign(value) || prot.has(value)) return { line };
+            if (opts.translateVars) T.collectTerms(line.slice(0, eq), prot, terms);
+            if (!T.hasForeign(value) || prot.has(value)) return { key: line.slice(0, eq), value, plain: true };
             if (looksLikeProse(value)) { const u = newUnit(value); collectFromUnit(u); units.push(u); return { key: line.slice(0, eq), unit: u, value }; }
             T.collectTerms(value, prot, terms);
             return { key: line.slice(0, eq), value };
@@ -171,10 +201,29 @@ export function collectProject(char) {
         add({ section: 'Variables', label: 'Default variables', kind: 'vars', path: ['rd', 'defaultVariables'], original: rd.defaultVariables, units, parts });
     }
     if (T.hasForeign(rd.toggles)) {
-        T.collectTerms(String(rd.toggles).split('\n').map(l => l.slice(l.indexOf('=') + 1)).join('\n'), prot, terms);
+        T.collectTerms(String(rd.toggles).split('\n').map(l => (opts.translateVars ? l : l.slice(l.indexOf('=') + 1))).join('\n'), prot, terms);
         add({ section: 'Variables', label: 'Toggles', kind: 'toggles', path: ['rd', 'toggles'], original: rd.toggles, units: [] });
     }
-    return { avatar: char.avatar, name: char.name, card, rd, items, prot, terms, glossary: new Map(), glossaryEdited: new Set(), target: getSettings().translateTarget || 'English', saved: null };
+    return { avatar: char.avatar, name: char.name, card, rd, items, prot, terms, varNames, assetNames, opts: { ...opts }, glossary: new Map(), glossaryEdited: new Set(), glossaryReviews: new Map(), target: getSettings().translateTarget || 'English', saved: null };
+}
+
+/** Collects again with other options, keeping the work done so far. */
+export function rebuildProject(old, char, opts) {
+    const p = collectProject(char, opts);
+    p.glossary = old.glossary; p.glossaryEdited = old.glossaryEdited; p.glossaryRan = old.glossaryRan && [...p.terms].every(t => old.terms.has(t));
+    p.target = old.target;
+    const prev = new Map(old.items.map(i => [i.path.join('\u0001'), i]));
+    for (const it of p.items) {
+        const o = prev.get(it.path.join('\u0001'));
+        if (!o || o.kind !== it.kind || o.original !== it.original) continue;
+        it.include = o.include; it.edited = o.edited; if (o.edited) it.translation = o.translation;
+        it.units.forEach((u, k) => {
+            const ou = o.units[k];
+            if (ou && ou.masked === u.masked) { u.out = ou.out; u.error = ou.error; u.parts = ou.parts; u.partOut = ou.partOut; }
+        });
+    }
+    buildAll(p);
+    return p;
 }
 
 /* ------------------------------------------------------------------ */
@@ -208,13 +257,17 @@ export function buildItem(project, it) {
             break;
         }
         case 'vars':
-            text = it.parts.map(p => (p.key === undefined ? p.line : `${p.key}=${p.unit ? (unitText(project, p.unit) ?? p.value) : g(p.value)}`)).join('\n');
+            text = it.parts.map(p => {
+                if (p.key === undefined) return p.line;
+                const key = project.opts.translateVars ? g(p.key) : p.key;
+                return `${key}=${p.plain ? p.value : p.unit ? (unitText(project, p.unit) ?? p.value) : g(p.value)}`;
+            }).join('\n');
             break;
         case 'toggles':
             text = String(it.original).split('\n').map(line => {
                 const eq = line.indexOf('=');
                 if (eq < 0) return line;
-                return line.slice(0, eq + 1) + line.slice(eq + 1).split('=').map(seg => (/^(select|text|textarea|group|groupEnd|divider|caption)$/.test(seg) ? seg : g(seg))).join('=');
+                return (project.opts.translateVars ? g(line.slice(0, eq)) : line.slice(0, eq)) + '=' + line.slice(eq + 1).split('=').map(seg => (/^(select|text|textarea|group|groupEnd|divider|caption)$/.test(seg) ? seg : g(seg))).join('=');
             }).join('\n');
             break;
     }
@@ -222,7 +275,7 @@ export function buildItem(project, it) {
     const unitsDone = it.units.every(u => u.out !== null || u.error);
     const failed = it.units.filter(u => u.error);
     // Words this item needs from the glossary (code-like parts)
-    const needs = it.kind === 'prose' ? [] : [...T.collectTerms(it.kind === 'lua' ? it.lits.filter(l => !l.unit).map(l => l.value).join('\n') : it.kind === 'vars' ? it.parts.filter(p => p.key !== undefined && !p.unit).map(p => p.value).join('\n') : it.original, project.prot)].filter(w => project.terms.has(w));
+    const needs = it.kind === 'prose' ? [] : [...T.collectTerms(it.kind === 'lua' ? it.lits.filter(l => !l.unit).map(l => l.value).join('\n') : it.kind === 'vars' ? it.parts.filter(p => p.key !== undefined && !p.unit).map(p => (project.opts.translateVars ? p.key + '\n' : '') + (p.plain ? '' : p.value)).join('\n') : it.original, project.prot)].filter(w => project.terms.has(w));
     const missing = needs.filter(w => !project.glossary.has(w));
     if (failed.length) { it.status = 'error'; it.note = failed[0].error; }
     else if (!unitsDone || (needs.length && !project.glossaryRan)) it.status = 'pending';
@@ -408,6 +461,214 @@ export function resetItems(project, items) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Code check (no model needed)                                         */
+/* ------------------------------------------------------------------ */
+function tagNames(s) {
+    const m = new Map();
+    for (const x of String(s ?? '').matchAll(/<\/?([a-zA-Z][\w-]*)/g)) { const k = x[0].startsWith('</') ? '/' + x[1].toLowerCase() : x[1].toLowerCase(); m.set(k, (m.get(k) ?? 0) + 1); }
+    return m;
+}
+function countOf(s, re) { return (String(s ?? '').match(re) ?? []).length; }
+function sameCounts(a, b) {
+    if (a.size !== b.size) return false;
+    for (const [k, v] of a) if (b.get(k) !== v) return false;
+    return true;
+}
+function regexFlags(it, project) {
+    if (it.path[1] !== 'regex' || it.path[3] !== 'in') return '';
+    const f = String(project.rd.regex?.[it.path[2]]?.flag ?? 'g');
+    return [...new Set(f.replace(/<[^>]*>/g, '').split('').filter(c => 'dgimsuyv'.includes(c)))].join('');
+}
+
+/** Does the script pass anything but a plain string as a variable name? */
+function luaBuildsVarNames(code) {
+    for (const m of String(code).matchAll(/\b(?:getChatVar|setChatVar|getGlobalVar|setGlobalVar|getState|setState|getTempVar|setTempVar)\s*\(\s*[^,()]+,\s*([^,)]+)/g)) {
+        if (!/^(["'])(?:\\.|(?!\1).)*\1$/.test(m[1].trim())) return true;
+    }
+    return false;
+}
+
+let luaFactory = null;
+async function luaSyntaxChecker() {
+    try {
+        const { LuaFactory } = await import('../risu/shim.js');
+        luaFactory ??= new LuaFactory();
+        const engine = await luaFactory.createEngine();
+        return {
+            check: async (code) => {
+                engine.global.set('__risu_src', code);
+                const err = await engine.doString('local f, e = load(__risu_src, "=script") return e');
+                return err ? String(err) : null;
+            },
+            close: () => { try { engine.global.close(); } catch { } },
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Checks the translations for things that would break the bot: regex that no
+ * longer compiles, Lua syntax errors, macros/tags/markers lost or added,
+ * untranslated leftovers, glossary words missing, variable-name collisions.
+ * Sets it.checks = [{ level: 'error'|'warn', msg }].
+ */
+export async function checkProject(project) {
+    const lua = project.items.some(i => i.kind === 'lua' && i.translation) ? await luaSyntaxChecker() : null;
+    const counts = { error: 0, warn: 0 };
+    const translatedVarNames = new Map();
+    if (project.opts.translateVars) for (const v of project.varNames) translatedVarNames.set(v, T.applyGlossary(v, project.glossary, project.prot));
+    try {
+        for (const it of project.items) {
+            const out = [];
+            const t = it.translation;
+            if (it.include && t !== null && t !== it.original) {
+                if (/⟦\s*\d+\s*⟧/.test(t) && !/⟦\s*\d+\s*⟧/.test(it.original)) out.push({ level: 'error', msg: 'Hidden code markers (⟦n⟧) were left in the text.' });
+                if (countOf(t, /\{\{/g) !== countOf(it.original, /\{\{/g) || countOf(t, /\}\}/g) !== countOf(it.original, /\}\}/g)) out.push({ level: 'error', msg: 'The number of {{ }} macros changed.' });
+                if (it.kind !== 'regex' && !sameCounts(tagNames(it.original), tagNames(t))) out.push({ level: 'warn', msg: 'HTML tags differ from the original.' });
+                const dollars = (x) => [...String(x).matchAll(/\$(\d{1,2}|&|<[^>\s]+>)/g)].map(m => m[0]).sort().join(' ');
+                if (it.path[1] === 'regex' && dollars(it.original) !== dollars(t)) out.push({ level: 'error', msg: 'Regex references like $1 changed.' });
+                if (it.kind === 'regex') {
+                    const flags = regexFlags(it, project);
+                    let origOk = true;
+                    try { new RegExp(it.original, flags); } catch { origOk = false; }
+                    try { new RegExp(t, flags); } catch (e) { if (origOk) out.push({ level: 'error', msg: `The pattern no longer works: ${e.message}` }); }
+                }
+                if (it.kind === 'lua') {
+                    if (lua) {
+                        const [eo, et] = [await lua.check(it.original), await lua.check(t)];
+                        if (et && !eo) out.push({ level: 'error', msg: `Lua syntax error: ${et}` });
+                    } else if (T.luaStrings(t).length !== T.luaStrings(it.original).length) {
+                        out.push({ level: 'error', msg: 'The number of Lua strings changed (the Lua engine wasn\'t available for a full check).' });
+                    }
+                    if (project.opts.translateVars && luaBuildsVarNames(it.original)) {
+                        out.push({ level: 'warn', msg: 'This script builds variable names in code; translated variable names may not match them.' });
+                    }
+                }
+                if (it.kind === 'vars' || it.kind === 'toggles') {
+                    const lines = (x) => String(x).split('\n');
+                    const eqs = (x) => lines(x).map(l => countOf(l, /=/g)).join(',');
+                    if (lines(t).length !== lines(it.original).length || eqs(t) !== eqs(it.original)) out.push({ level: 'error', msg: 'The line structure (name=value) changed.' });
+                }
+            }
+            if (it.include && t !== null && project.glossaryRan && it.kind === 'prose' && it.status !== 'error') {
+                // glossary words used in the original but not in the translation
+                const missing = [];
+                for (const [k, v] of project.glossary) {
+                    if (k === v || k.length < 2 || !it.original.includes(k)) continue;
+                    if (!t.toLowerCase().includes(String(v).toLowerCase())) missing.push(`${k} → ${v}`);
+                    if (missing.length >= 3) break;
+                }
+                if (missing.length) out.push({ level: 'warn', msg: `Doesn't use the glossary translation of: ${missing.join(', ')}. Scripts that match these words may not find them.` });
+            }
+            if (it.status === 'warn' && it.note) out.push({ level: 'warn', msg: it.note });
+            if (it.status === 'error' && it.note) out.push({ level: 'error', msg: it.note });
+            it.checks = out;
+            for (const c of out) counts[c.level]++;
+        }
+        // two variables translated to the same name
+        project.varCollision = '';
+        if (translatedVarNames.size) {
+            const byFinal = new Map();
+            for (const v of project.varNames) {
+                const to = translatedVarNames.get(v) ?? v;
+                const other = byFinal.get(to);
+                if (other !== undefined && other !== v) { project.varCollision = `"${other}" and "${v}" would both become the variable "${to}". Change one of them in the glossary.`; counts.error++; break; }
+                byFinal.set(to, v);
+            }
+        }
+    } finally {
+        lua?.close();
+    }
+    return counts;
+}
+
+/* ------------------------------------------------------------------ */
+/* Proofreading with the model                                          */
+/* ------------------------------------------------------------------ */
+function proofSystem(target) {
+    return `You proofread a translation of a role-play character card into ${target}. Each JSON key maps to {"original", "translation"}. Tokens like ⟦12⟧ are hidden code: keep every token exactly once and unchanged in any fix.
+Report only real problems: wrong meaning, missing or added content, grammar or spelling mistakes, clearly unnatural phrasing, names or terms translated inconsistently (see the glossary), lost formatting (markdown, quotes, line breaks). Don't report style preferences.
+Reply with only a JSON object. For each key that has problems: {"issues": "<short description>", "fix": "<the full corrected translation>"}. Leave out keys without problems; reply {} if all are fine.`;
+}
+
+/** Translated text pieces that can be proofread: [{ it, unit, ui, pi, original, translation }]. */
+function proofPieces(project, items) {
+    const out = [];
+    for (const it of items) {
+        if (!it.include || it.edited || it.status === 'error') continue;
+        it.units.forEach((u, ui) => {
+            if (u.out === null || u.error) return;
+            if (!u.parts) { u.parts = [u.masked]; u.partOut = [u.out]; }
+            u.parts.forEach((orig, pi) => { if (T.hasForeign(orig) && u.partOut[pi] !== null) out.push({ it, unit: u, ui, pi, original: orig, translation: u.partOut[pi] }); });
+        });
+    }
+    return out;
+}
+
+export async function runProofread(project, signal, items = null) {
+    const pieces = proofPieces(project, items ?? project.items);
+    for (const it of items ?? project.items) it.reviews = [];
+    const max = (Number(getSettings().translateBatchChars) || 2500) * 2;
+    const batches = [];
+    let cur = [], size = 0;
+    for (const p of pieces) {
+        const len = p.original.length + p.translation.length;
+        if (cur.length && size + len > max) { batches.push(cur); cur = []; size = 0; }
+        cur.push(p); size += len;
+    }
+    if (cur.length) batches.push(cur);
+    let done = 0, found = 0;
+    const queue = [...batches];
+    const conc = Math.max(1, Math.min(4, Number(getSettings().translateConcurrency) || 2));
+    const worker = async () => {
+        while (queue.length && !signal.aborted) {
+            const b = queue.shift();
+            const obj = {};
+            b.forEach((p, i) => { obj[String(i + 1)] = { original: p.original, translation: p.translation }; });
+            try {
+                const res = await ask(proofSystem(project.target), glossaryLines(project, b.map(p => p.original).join('\n')) + JSON.stringify(obj, null, 1));
+                b.forEach((p, i) => {
+                    const r = res?.[String(i + 1)];
+                    if (!r || typeof r !== 'object' || !r.issues) return;
+                    const fix = typeof r.fix === 'string' && T.tokensMatch(p.original, r.fix) && r.fix !== p.translation ? r.fix : null;
+                    p.it.reviews.push({ ui: p.ui, pi: p.pi, issues: String(r.issues), fix });
+                    found++;
+                });
+            } catch (e) {
+                console.warn('[RisuCompat] proofread batch failed', e);
+            }
+            signal.progress?.(`Proofreading ${++done}/${batches.length}`, true);
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(conc, batches.length || 1) }, worker));
+    // glossary
+    if (!items && project.glossary.size && !signal.aborted) {
+        project.glossaryReviews = new Map();
+        const entries = [...project.glossary].filter(([k, v]) => k !== v);
+        for (let i = 0; i < entries.length && !signal.aborted; i += 150) {
+            const chunk = Object.fromEntries(entries.slice(i, i + 150));
+            try {
+                const res = await ask(`You check a glossary of terms translated for a role-play character card into ${project.target}: names, places, labels and options that scripts match exactly. Report wrong translations and inconsistencies (one name spelled two ways, labels in mixed styles). Reply with only a JSON object: for each term with a problem, {"issue": "<short>", "fix": "<better translation>"}; {} if all are fine.`, JSON.stringify(chunk, null, 1));
+                for (const [k, r] of Object.entries(res ?? {})) if (chunk[k] !== undefined && r?.issue) { project.glossaryReviews.set(k, { issue: String(r.issue), fix: typeof r.fix === 'string' ? r.fix : null }); found++; }
+            } catch (e) { console.warn('[RisuCompat] glossary proofread failed', e); }
+        }
+    }
+    return found;
+}
+
+/** Applies a proofreading fix to its item. */
+export function applyReview(project, it, review) {
+    const u = it.units[review.ui];
+    if (!u || review.fix === null) return false;
+    u.partOut[review.pi] = review.fix;
+    u.out = u.partOut.join('');
+    it.reviews = (it.reviews ?? []).filter(r => r !== review);
+    buildItem(project, it);
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Saving the copy                                                      */
 /* ------------------------------------------------------------------ */
 function setPath(root, path, value) {
@@ -467,12 +728,16 @@ function rowHtml(it) {
   ${it.edited ? '<span class="risu-tr-tag">edited</span>' : ''}
   ${canRedo ? '<div class="menu_button menu_button_icon risu-tr-redo" title="Translate this again"><i class="fa-solid fa-rotate"></i></div>' : ''}
 </div>
-${it.note ? `<div class="risu-tr-note">${esc(it.note)}</div>` : ''}
+${it.note && !(it.checks ?? []).some(c => c.msg === it.note) ? `<div class="risu-tr-note">${esc(it.note)}</div>` : ''}
+${(it.checks ?? []).map(c => `<div class="risu-tr-check risu-tr-check-${c.level}"><i class="fa-solid ${c.level === 'error' ? 'fa-circle-xmark' : 'fa-triangle-exclamation'}"></i> ${esc(c.msg)}</div>`).join('')}
+${(it.reviews ?? []).map((r, k) => `<div class="risu-tr-review" data-k="${k}"><div><i class="fa-solid fa-spell-check"></i> <b>Proofreading:</b> ${esc(r.issues)}</div>${r.fix !== null ? `<textarea class="text_pole risu-tr-fix" readonly rows="3">${esc(r.preview ?? '')}</textarea>` : ''}<div class="flex-container">${r.fix !== null ? '<div class="menu_button menu_button_icon risu-tr-apply"><i class="fa-solid fa-check"></i><span>Apply fix</span></div>' : ''}<div class="menu_button menu_button_icon risu-tr-dismiss"><i class="fa-solid fa-xmark"></i><span>Dismiss</span></div></div></div>`).join('')}
 <div class="risu-tr-pair">
   <textarea class="text_pole risu-tr-orig" readonly rows="${Math.min(10, Math.max(2, Math.ceil(it.original.length / 70)))}">${esc(it.original)}</textarea>
   <textarea class="text_pole risu-tr-out" rows="${Math.min(10, Math.max(2, Math.ceil(it.original.length / 70)))}" placeholder="Not translated yet">${esc(it.translation ?? '')}</textarea>
 </div></div>`;
 }
+
+const hasProblems = (it) => it.status === 'error' || it.status === 'warn' || (it.checks ?? []).length || (it.reviews ?? []).length;
 
 function sectionStats(items) {
     const c = { done: 0, warn: 0, error: 0, pending: 0 };
@@ -490,25 +755,46 @@ function estimate(project) {
     return `${project.items.length} items · about ${Math.round((chars + termChars) / 1000)}k characters of text · roughly ${requests} request${requests === 1 ? '' : 's'} to the model.`;
 }
 
-function buildReview(project, root) {
+function buildReview(project, root, onOptionsChange) {
     const sections = [...new Set(project.items.map(i => i.section))];
     root.innerHTML = `
 <div class="risu-tr">
   <h3>Translate "${esc(project.name)}"</h3>
   <p class="risu-tr-intro">The translation becomes a <b>new character</b>; the original stays as it is. It uses ${esc(modelLabel())} (set a profile for "Translate" under Auxiliary models to use another model). Variable and asset names are never translated; code stays as it is.</p>
   <p class="risu-tr-intro">${estimate(project)}</p>
+  <div class="risu-tr-opts">
+    <b>Optional</b> <small>(riskier: only bots that use these names exactly will keep working)</small><br>
+    <label class="checkbox_label"><input type="checkbox" class="risu-tr-opt" data-opt="translateVars" ${project.opts.translateVars ? 'checked' : ''}><span>Also translate <b>variable names</b>. Breaks scripts that build names in code; the check warns about those.</span></label>
+    <label class="checkbox_label"><input type="checkbox" class="risu-tr-opt" data-opt="translateAssets" ${project.opts.translateAssets ? 'checked' : ''}><span>Also translate <b>asset and emotion names</b>. The prompt, image tags and expressions are renamed with them.</span></label>
+  </div>
   <div class="flex-container alignItemsCenter risu-tr-bar">
     <label>Into <input class="text_pole risu-tr-target" value="${esc(project.target)}" style="width:10em"></label>
     <div class="menu_button menu_button_icon risu-tr-start"><i class="fa-solid fa-language"></i><span>Translate</span></div>
     <div class="menu_button menu_button_icon risu-tr-stop" style="display:none"><i class="fa-solid fa-stop"></i><span>Stop</span></div>
     <div class="menu_button menu_button_icon risu-tr-retry" title="Translate the items marked ✗ again"><i class="fa-solid fa-rotate"></i><span>Retry failed</span></div>
+    <div class="menu_button menu_button_icon risu-tr-check-btn" title="Look for things that would break the bot: regex, Lua syntax, macros, tags, untranslated words. No model needed."><i class="fa-solid fa-bug"></i><span>Check</span></div>
+    <div class="menu_button menu_button_icon risu-tr-proof" title="Ask the model to review the translation for mistranslations, grammar and inconsistent names. Costs requests."><i class="fa-solid fa-spell-check"></i><span>Proofread</span></div>
+    <label class="checkbox_label"><input type="checkbox" class="risu-tr-only"><span>Only show problems</span></label>
     <span class="risu-tr-progress"></span>
   </div>
+  <div class="risu-tr-summary"></div>
   <details class="risu-tr-section" data-section="__glossary"><summary><b>Glossary</b> <small>(${project.terms.size} words used in code; one translation each, applied everywhere)</small></summary><div class="risu-tr-body"></div></details>
   ${sections.map(s => `<details class="risu-tr-section" data-section="${esc(s)}"><summary><b>${esc(s)}</b> <small class="risu-tr-count"></small></summary><div class="risu-tr-body"></div></details>`).join('')}
 </div>`;
     const byId = new Map(project.items.map(i => [i.id, i]));
+    const summary = root.querySelector('.risu-tr-summary');
+    const refreshSummary = () => {
+        const errs = project.items.reduce((n, i) => n + (i.checks ?? []).filter(c => c.level === 'error').length, 0);
+        const warns = project.items.reduce((n, i) => n + (i.checks ?? []).filter(c => c.level === 'warn').length, 0);
+        const reviews = project.items.reduce((n, i) => n + (i.reviews ?? []).length, 0) + project.glossaryReviews.size;
+        const parts = [];
+        if (project.checked) parts.push(errs || warns ? `Check: <b class="risu-tr-e">${errs} problem${errs === 1 ? '' : 's'}</b> that can break the bot, <b class="risu-tr-w">${warns} warning${warns === 1 ? '' : 's'}</b>` : 'Check: <b class="risu-tr-ok">no problems found</b>');
+        if (project.varCollision) parts.push(`<b class="risu-tr-e">${esc(project.varCollision)}</b>`);
+        if (project.proofread) parts.push(reviews ? `Proofreading: ${reviews} suggestion${reviews === 1 ? '' : 's'}` : 'Proofreading: no issues reported');
+        summary.innerHTML = parts.join('<br>');
+    };
     const refreshCounts = () => {
+        refreshSummary();
         root.querySelectorAll('.risu-tr-section[data-section]').forEach(d => {
             const s = d.dataset.section;
             if (s === '__glossary') return;
@@ -519,11 +805,22 @@ function buildReview(project, root) {
         const s = d.dataset.section;
         const body = d.querySelector('.risu-tr-body');
         if (s === '__glossary') {
-            const rows = [...project.terms].sort((a, b) => a.localeCompare(b)).map(t => `<tr><td>${esc(t)}</td><td><input class="text_pole risu-tr-gl" data-term="${esc(t)}" value="${esc(project.glossary.get(t) ?? '')}" placeholder="not translated"></td></tr>`).join('');
+            const only = root.querySelector('.risu-tr-only')?.checked;
+            const rows = [...project.terms].sort((a, b) => a.localeCompare(b)).filter(t => !only || project.glossaryReviews.has(t) || !project.glossary.has(t)).map(t => {
+                const r = project.glossaryReviews.get(t);
+                const kind = project.varNames.has(t) ? ' <small title="variable name">var</small>' : project.assetNames.has(t) ? ' <small title="asset name">asset</small>' : '';
+                return `<tr><td>${esc(t)}${kind}</td><td><input class="text_pole risu-tr-gl" data-term="${esc(t)}" value="${esc(project.glossary.get(t) ?? '')}" placeholder="not translated">${r ? `<div class="risu-tr-review"><i class="fa-solid fa-spell-check"></i> ${esc(r.issue)}${r.fix ? ` <a href="javascript:void(0)" class="risu-tr-glfix" data-term="${esc(t)}">Use “${esc(r.fix)}”</a>` : ''}</div>` : ''}</td></tr>`;
+            }).join('');
             body.innerHTML = `<p><small>Words that appear inside code: patterns, conditions, variable values, keys, Lua strings, HTML attributes. Changing one updates every code place it's used right away. Text that was already translated keeps its wording: use ↻ on it to redo it with the new glossary.</small></p><table class="risu-tr-gltable">${rows}</table>`;
             return;
         }
-        body.innerHTML = project.items.filter(i => i.section === s).map(rowHtml).join('');
+        const only = root.querySelector('.risu-tr-only')?.checked;
+        const list = project.items.filter(i => i.section === s && (!only || hasProblems(i)));
+        for (const it of list) for (const r of it.reviews ?? []) if (r.fix !== null && r.preview === undefined) {
+            const u = it.units[r.ui];
+            r.preview = T.unmask(r.fix, u.masks, glossaryFix(project));
+        }
+        body.innerHTML = list.length ? list.map(rowHtml).join('') : '<p><small>Nothing to show here.</small></p>';
     };
     const rerenderOpen = () => {
         root.querySelectorAll('.risu-tr-section[open]').forEach(d => { if (d.dataset.section !== '__glossary') renderSection(d); });
@@ -563,7 +860,8 @@ function buildReview(project, root) {
             await runTranslation(project, signal, only);
             const left = project.items.filter(i => i.include && i.status === 'pending').length;
             const bad = project.items.filter(i => i.status === 'error').length;
-            progress.textContent = signal.aborted ? 'Stopped. Press Translate to continue.' : bad ? `Done, ${bad} item(s) failed (✗).` : left ? `${left} item(s) left.` : 'Done. Check it, then save.';
+            if (!signal.aborted) { await checkProject(project); project.checked = true; }
+            progress.textContent = signal.aborted ? 'Stopped. Press Translate to continue.' : bad ? `Done, ${bad} item(s) failed (✗).` : left ? `${left} item(s) left.` : 'Done, and checked. Review it, then save.';
         } catch (e) {
             progress.textContent = 'Error: ' + e.message;
         } finally {
@@ -576,6 +874,41 @@ function buildReview(project, root) {
             if (gl.open) renderSection(gl);
         }
     };
+    const runCheck = async () => {
+        progress.textContent = 'Checking…';
+        await checkProject(project);
+        project.checked = true;
+        progress.textContent = 'Check done.';
+        rerenderOpen();
+    };
+    bar.querySelector('.risu-tr-check-btn').addEventListener('click', () => { if (!signal) runCheck(); });
+    bar.querySelector('.risu-tr-proof').addEventListener('click', async () => {
+        if (signal) return;
+        if (!project.items.some(i => i.units.some(u => u.out !== null))) { progress.textContent = 'Translate first, then proofread.'; return; }
+        signal = { aborted: false, progress: (text, partial) => { progress.textContent = text; if (partial) rerenderOpen(); } };
+        bar.querySelector('.risu-tr-stop').style.display = '';
+        const end = busyStart('RisuAI: proofreading…');
+        try {
+            const n = await runProofread(project, signal);
+            project.proofread = true;
+            progress.textContent = signal.aborted ? 'Proofreading stopped.' : n ? `Proofreading found ${n} thing${n === 1 ? '' : 's'} to look at. Tick "Only show problems" to see them.` : 'Proofreading found nothing to fix.';
+        } catch (e) {
+            progress.textContent = 'Error: ' + e.message;
+        } finally {
+            end(); signal = null;
+            bar.querySelector('.risu-tr-stop').style.display = 'none';
+            rerenderOpen();
+            const gl = root.querySelector('.risu-tr-section[data-section="__glossary"]');
+            if (gl.open) renderSection(gl);
+        }
+    });
+    root.querySelector('.risu-tr-only').addEventListener('change', () => {
+        root.querySelectorAll('.risu-tr-section[open]').forEach(renderSection);
+    });
+    root.querySelectorAll('.risu-tr-opt').forEach(cb => cb.addEventListener('change', () => {
+        if (signal) { cb.checked = !cb.checked; return; }
+        onOptionsChange?.({ ...project.opts, [cb.dataset.opt]: cb.checked });
+    }));
     bar.querySelector('.risu-tr-start').addEventListener('click', () => run());
     bar.querySelector('.risu-tr-stop').addEventListener('click', () => { if (signal) { signal.aborted = true; progress.textContent = 'Stopping after the current request…'; } });
     bar.querySelector('.risu-tr-retry').addEventListener('click', () => {
@@ -585,6 +918,26 @@ function buildReview(project, root) {
         run(failed);
     });
     root.addEventListener('click', (e) => {
+        const glfix = e.target.closest('.risu-tr-glfix');
+        if (glfix) {
+            const term = glfix.dataset.term;
+            const r = project.glossaryReviews.get(term);
+            if (r?.fix) { project.glossary.set(term, r.fix); project.glossaryEdited.add(term); project.glossaryReviews.delete(term); buildAll(project); renderSection(glfix.closest('.risu-tr-section')); refreshCounts(); }
+            return;
+        }
+        const apply = e.target.closest('.risu-tr-apply, .risu-tr-dismiss');
+        if (apply) {
+            const row = apply.closest('.risu-tr-row');
+            const it = byId.get(Number(row.dataset.id));
+            const review = it.reviews?.[Number(apply.closest('.risu-tr-review').dataset.k)];
+            if (review) {
+                if (apply.matches('.risu-tr-apply')) applyReview(project, it, review);
+                else it.reviews = it.reviews.filter(r => r !== review);
+            }
+            renderSection(row.closest('.risu-tr-section'));
+            refreshCounts();
+            return;
+        }
         const redo = e.target.closest('.risu-tr-redo');
         if (!redo) return;
         const it = byId.get(Number(redo.closest('.risu-tr-row').dataset.id));
@@ -609,7 +962,16 @@ export async function openTranslator() {
     }
     if (!project.items.length) { globalThis.toastr?.info('Nothing to translate: no text in another script (Korean, Japanese, Chinese, Cyrillic…) was found.', 'RisuAI translate'); return; }
     const root = document.createElement('div');
-    buildReview(project, root);
+    const mount = () => {
+        const inner = document.createElement('div');
+        root.replaceChildren(inner);
+        buildReview(project, inner, (opts) => {
+            project = rebuildProject(project, char, opts);
+            projects.set(char.avatar, project);
+            mount();
+        });
+    };
+    mount();
     const popup = new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
         wide: true, large: true, allowVerticalScrolling: true, okButton: 'Save as new character', cancelButton: 'Close', allowEscapeClose: false,
         onClosing: async (p) => {

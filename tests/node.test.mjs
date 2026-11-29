@@ -498,6 +498,82 @@ test('bot translator: code stays intact, words used in code get one translation'
     }
 });
 
+test('bot translator: optional names, code check, proofreading', async () => {
+    const tr = await import(new URL('st/translate.js', EXT));
+    const DICT = { '호감도': 'Affection', '장소': 'Place', '교실': 'Classroom', '웃음': 'Smile', '그녀는': 'She', '웃는다': 'smiles', '체력': 'HP' };
+    const HANGUL = /[\uAC00-\uD7A3]+(?:[ \uAC00-\uD7A3]*[\uAC00-\uD7A3])?/g;
+    const fake = (t) => t.replace(HANGUL, (w) => DICT[w] ?? w.split(' ').map(x => DICT[x] ?? 'word').join(' '));
+    const savedGen = ctx.generateRaw;
+    let mode = 'translate';
+    ctx.generateRaw = async ({ prompt }) => {
+        const user = prompt.at(-1).content, system = prompt[0].content;
+        if (system.includes('check a glossary')) return JSON.stringify({ '교실': { issue: 'too generic', fix: 'Class 3-B' } });
+        if (system.includes('proofread')) {
+            const obj = JSON.parse(user.slice(user.indexOf('{')));
+            const out = {};
+            for (const [k, v] of Object.entries(obj)) if (v.translation.includes('smiles')) out[k] = { issues: 'grammar', fix: v.translation.replace('smiles', 'smiles warmly') };
+            return JSON.stringify(out);
+        }
+        if (user.includes('Terms:\n')) { const list = JSON.parse(user.slice(user.indexOf('Terms:\n') + 7)); return JSON.stringify(Object.fromEntries(list.map(t => [t, fake(t)]))); }
+        const obj = JSON.parse(user.slice(user.indexOf('{')));
+        return JSON.stringify(Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, fake(v)])));
+    };
+    try {
+        setupCharacter({
+            defaultVariables: '호감도=0\n장소=교실',
+            assets: [['웃음', '/user/files/risu_' + 'b'.repeat(24) + '.png', 'png']], emotions: [['웃음', '/user/files/risu_' + 'b'.repeat(24) + '.png']],
+            regex: [{ comment: 'r', in: '체력', out: '<b>{{getvar::호감도}}</b>', type: 'editdisplay', flag: 'g' }],
+            triggers: [{ comment: 't', type: 'output', conditions: [], effect: [
+                { type: 'setvar', var: '호감도', value: '1', operator: '+=' },
+                { type: 'triggerlua', code: 'setChatVar(triggerId, "호감도", 2)\nlocal n = getChatVar(triggerId, "stat" .. 1)' }] }],
+        }, []);
+        const char = characters[0];
+        char.data.description = '그녀는 웃는다 {{getvar::호감도}} <img="웃음"> {{getvar::장소}}';
+        // default: names stay
+        let project = tr.collectProject(char);
+        await tr.runTranslation(project, { aborted: false });
+        assert.equal(tr.applyProject(project).rd.defaultVariables, '호감도=0\n장소=Classroom');
+        // opt in: variable and asset names translated consistently everywhere
+        project = tr.rebuildProject(project, char, { translateVars: true, translateAssets: true });
+        await tr.runTranslation(project, { aborted: false });
+        const { card, rd } = tr.applyProject(project);
+        assert.equal(card.description, 'She smiles {{getvar::Affection}} <img="Smile"> {{getvar::Place}}');
+        assert.equal(rd.defaultVariables, 'Affection=0\nPlace=Classroom');
+        assert.equal(rd.triggers[0].effect[0].var, 'Affection');
+        assert.match(rd.triggers[0].effect[1].code, /setChatVar\(triggerId, "Affection", 2\)/);
+        assert.equal(rd.regex[0].out, '<b>{{getvar::Affection}}</b>');
+        assert.equal(rd.assets[0][0], 'Smile');
+        assert.equal(rd.emotions[0][0], 'Smile');
+        // code check
+        let counts = await tr.checkProject(project);
+        const luaItem = project.items.find(i => i.kind === 'lua');
+        assert.ok(luaItem.checks.some(c => /builds variable names in code/.test(c.msg)), 'dynamic variable names are flagged');
+        const re = project.items.find(i => i.kind === 'regex');
+        re.translation = '체력('; re.edited = true;
+        const desc = project.items.find(i => i.path.join('.') === 'card.description');
+        desc.translation = 'She smiles {{getvar::Affection} <img="Smile">'; desc.edited = true;
+        counts = await tr.checkProject(project);
+        assert.ok(re.checks.some(c => c.level === 'error' && /no longer works/.test(c.msg)));
+        assert.ok(desc.checks.some(c => c.level === 'error' && /macros changed/.test(c.msg)));
+        assert.ok(counts.error >= 2);
+        // collision: two variables → same name
+        project.glossary.set('장소', 'Affection');
+        tr.buildAll(project);
+        await tr.checkProject(project);
+        assert.match(project.varCollision, /would both become the variable "Affection"/);
+        project.glossary.set('장소', 'Place'); desc.edited = false; re.edited = false; tr.buildAll(project);
+        // proofreading: suggestion with a fix; applying it updates the text
+        const n = await tr.runProofread(project, { aborted: false });
+        assert.ok(n >= 2);
+        assert.equal(project.glossaryReviews.get('교실').fix, 'Class 3-B');
+        assert.equal(desc.reviews.length, 1);
+        assert.ok(tr.applyReview(project, desc, desc.reviews[0]));
+        assert.equal(desc.translation, 'She smiles warmly {{getvar::Affection}} <img="Smile"> {{getvar::Place}}');
+    } finally {
+        ctx.generateRaw = savedGen;
+    }
+});
+
 test('Lua plumbing with a stand-in engine (APIs, access keys, edit listeners)', async () => {
     const store = {};
     let wrapped = '';
