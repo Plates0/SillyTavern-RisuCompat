@@ -256,7 +256,10 @@ If a request fails, the error shows how big it was. **Retry with a smaller
 request** sends less. When the provider answers with an empty reply or an
 error, the error also says what it sent back (for example its
 `finish_reason`, a safety block, or how many tokens it used), and the raw
-reply can be opened under the error. A bare "Internal Server Error" usually means the provider
+reply can be opened under the error. Some thinking models (Gemini especially)
+sometimes send only their thinking and no reply text; the assistant then asks
+again, and a second time with a reminder to write the reply out, before it
+gives up. A bare "Internal Server Error" usually means the provider
 or proxy refused the request: it was too big for it, or a content filter
 objected to the bot text. "No message generated" means the reply came back
 empty: often a thinking model used its whole reply length on thinking, so

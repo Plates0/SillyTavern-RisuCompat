@@ -461,7 +461,7 @@ REPLACE:
 Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new (or module.N.regex.new…) with SET: and a JSON object.
 Modules (module.N…) are shared: one module can be on for many bots or for all chats, so an edit there changes all of them. Prefer fixing the bot itself; when the fix belongs in a module, say so clearly.
 
-Ask for only what you need: one or two lookups per round, short searches. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
+Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
 }
 
 const sessions = new Map(); // avatar → { messages: [{ role, content, ui? }], view: [] }
@@ -532,14 +532,32 @@ function trimHistory(messages, budget = SIZES.normal) {
 
 const usedTokensFor = (override) => override || Number(getSettings().assistantMaxTokens) || 8000;
 
+/** The model's thinking from a raw provider reply, if any. */
+function reasoningOf(raw) {
+    try {
+        const m = JSON.parse(raw)?.choices?.[0]?.message ?? {};
+        return String(m.reasoning_content ?? m.reasoning ?? '');
+    } catch { return ''; }
+}
+
+/** The request with a reminder that the reply itself must have the text. */
+function nudged(req) {
+    const out = req.map(m => ({ ...m }));
+    const last = out.at(-1);
+    last.content += '\n\n(Your previous reply was empty: you only thought about it. Now write your tool lines or your answer as the reply text itself.)';
+    return out;
+}
+
 /**
  * One user turn: asks the model, runs the tools it asks for (up to 8 rounds),
  * and returns the final reply with its edit proposals.
  */
 export async function ask(avatar, text, { onStep, signal, retry = false, budget = 0, maxTokens = 0 } = {}) {
     const s = session(avatar);
-    // Retrying: forget what the failed turn added (its question, tool rounds).
-    if (retry && s.turnStart !== undefined) s.messages.length = s.turnStart;
+    // Retrying, or a new question after a failed turn: forget what the failed
+    // turn added (its question and half-done lookups).
+    if ((retry || s.failed) && s.turnStart !== undefined) s.messages.length = s.turnStart;
+    s.failed = false;
     curBudget = budgetTokens(budget);
     if (!s.messages.length) s.messages.push({ role: 'user', content: `Outline of the bot:\n${outline()}`, tool: true });
     s.turnStart = s.messages.length;
@@ -551,15 +569,32 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
         const req = [{ role: 'system', content: systemPrompt() }, ...mergeRoles(s.messages)];
         s.lastRequest = req.map(m => ({ role: m.role, chars: m.content.length, tokens: estTokens(m.content) }));
         s.lastRequest.maxTokens = opts.maxTokens;
-        let reply;
-        try {
-            reply = String(await sendRisuRequest(req, 'assistant', { ...opts, capture: 'bot assistant inside SillyTavern' }) ?? '');
-        } catch (e) {
-            s.lastRaw = e.raw ?? '';
-            throw Object.assign(new Error(e.message), { round, raw: e.raw ?? '', status: e.status, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
+        let reply = '';
+        // Some models (Gemini especially) now and then answer with thinking
+        // only and an empty text. Ask again, then nudge, before giving up.
+        for (let attempt = 0; ; attempt++) {
+            let raw = '';
+            try {
+                const out = String(await sendRisuRequest(attempt < 2 ? req : nudged(req), 'assistant', { ...opts, capture: 'bot assistant inside SillyTavern' }) ?? '');
+                reply = out.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
+                if (reply) break;
+            } catch (e) {
+                raw = e.raw ?? '';
+                s.lastRaw = raw;
+                const empty = /no message generated|empty (reply|response)/i.test(e.message);
+                // the plan may still be in the thinking: use its tool lines or edits
+                const thought = reasoningOf(raw);
+                if (empty && thought && (TOOL_RE.test(thought) || EDIT_RE.test(thought))) { TOOL_RE.lastIndex = 0; EDIT_RE.lastIndex = 0; reply = thought.trim(); break; }
+                TOOL_RE.lastIndex = 0; EDIT_RE.lastIndex = 0;
+                if (!empty || attempt >= 2 || signal?.aborted) {
+                    s.failed = true;
+                    throw Object.assign(new Error(e.message), { round, raw, status: e.status, attempts: attempt + 1, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
+                }
+            }
+            if (attempt >= 2) s.failed = true;
+            if (attempt >= 2) throw Object.assign(new Error('No message generated'), { round, raw, attempts: attempt + 1, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
+            onStep?.([attempt === 0 ? 'empty reply (only thinking), asking again' : 'empty again, asking it to write the reply out'], true);
         }
-        reply = reply
-            .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
         s.messages.push({ role: 'assistant', content: reply });
         const tools = [...reply.matchAll(TOOL_RE)];
         if (!tools.length || round === 7) return { text: reply.replace(TOOL_RE, '').trim(), edits: parseEdits(reply) };
@@ -651,7 +686,7 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
                 div.append(d);
             }
         }
-        else if (v.kind === 'step') div.innerHTML = `<i class="fa-solid fa-magnifying-glass"></i> ${esc(v.text)}`;
+        else if (v.kind === 'step') div.innerHTML = `<i class="fa-solid ${v.note ? 'fa-rotate' : 'fa-magnifying-glass'}"></i> ${esc(v.text)}`;
         else if (v.kind === 'error') {
             div.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(v.text)}`;
             if (v.raw) {
@@ -756,7 +791,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
                 retry,
                 budget,
                 maxTokens,
-                onStep: (steps) => { for (const st of steps) { const sv = { kind: 'step', text: st }; s.view.push(sv); log.insertBefore(renderEntry(sv), thinking); } scroll(); },
+                onStep: (steps, note = false) => { for (const st of steps) { const sv = { kind: 'step', text: st, note }; s.view.push(sv); log.insertBefore(renderEntry(sv), thinking); } scroll(); },
             });
             const av = { kind: 'assistant', text: res.text, edits: res.edits };
             s.view.push(av);
@@ -768,12 +803,15 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             const size = e.chars ? ` The request was about ${e.tokens >= 1000 ? `${Math.round(e.tokens / 1000)}k` : e.tokens} tokens (estimated; ${Math.round(e.chars / 1000)}k characters), with room for a ${usedTokensFor(maxTokens)}-token reply.` : '';
             const empty = /no message generated|empty (reply|response)/i.test(e.message);
             const usedTokens = usedTokensFor(maxTokens);
-            const hint = empty
+            const thinkingOnly = empty && !!reasoningOf(e.raw ?? '');
+            const hint = thinkingOnly
+                ? ' The model only thought and wrote no reply text, even when asked again. Some thinking models (Gemini especially) do this now and then. Retry, or use another model for the assistant (Auxiliary models → Bot assistant).'
+                : empty
                 ? ` The model sent back an empty reply. Two usual causes: a thinking model used its whole reply length (${usedTokens} tokens) on thinking about the bot text it looked up, or a content filter blocked the reply. Try "Retry with more room to answer"; if that fails too, try a smaller request or another model.`
                 : is500
                 ? ' The provider (or your proxy) answered with an error and gave no reason. The usual causes are a request that is too big for it, or a content filter refusing the bot text the assistant looked up. Try "Retry with a smaller request", or another model or provider for the assistant (Aux models → Bot assistant).'
                 : '';
-            const step = e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : '';
+            const step = `${e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : ''}${e.attempts > 1 ? `, ${e.attempts} tries` : ''}`;
             const why = e.raw ? ` What the provider sent back: ${explainRawReply(e.raw)}.` : '';
             const ev = { kind: 'error', raw: e.raw || '', text: `The request failed${step}: ${e.message}.${why}${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
             s.view.push(ev);
