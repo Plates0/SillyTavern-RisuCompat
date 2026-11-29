@@ -116,6 +116,7 @@ export function renderSettingsPanel() {
         saveSettings();
         document.body.classList.toggle('risu-compat-fixed-ui', isActive() && s.fixedUI);
         updateToggleButton();
+        if (el.dataset.risuSetting === 'enabled') import('./hub.js').then(m => m.updateHub());
         markDirty();
         rerenderAllSoon(30, { hard: true });
         renderBackground();
@@ -193,58 +194,47 @@ async function openEditorFromChat() {
     if (await openCharacterEditor()) { renderCharacterPanel(); updateToggleButton(); }
 }
 
+const err = (title) => (e) => globalThis.toastr?.error(e?.message ?? String(e), title);
+
+/** Every tool of the extension, for the hub and the wand menu. */
+export function featureList() {
+    return [
+        { id: 'toggles', bot: true, icon: 'fa-sliders', label: 'Toggles', menu: 'RisuAI Toggles', desc: 'The bot\'s RisuAI toggles', needsBot: true, run: openTogglePopup },
+        { id: 'editor', bot: true, icon: 'fa-pen-to-square', label: 'Editor', menu: 'RisuAI Editor', desc: 'Assets, scripts, lorebook, card…', run: openEditorFromChat },
+        { id: 'realm', icon: 'fa-globe', label: 'RisuRealm', menu: 'RisuRealm', desc: 'Find and download bots', run: () => openRealmBrowser().catch(err('RisuRealm')) },
+        { id: 'import', icon: 'fa-file-import', label: 'Import file', menu: 'RisuAI Import file', desc: '.charx, .png, .risum, .risup…', run: pickAndImport },
+        { id: 'lore', bot: true, icon: 'fa-book-open', label: 'Lorebook', menu: 'RisuAI Lorebook (last reply)', desc: 'Which lorebook entries the last reply used', needsBot: true, run: () => import('./loreview.js').then(m => m.openLoreReport()) },
+        { id: 'translate', bot: true, icon: 'fa-language', label: 'Translate bot', menu: 'RisuAI Translate bot', desc: 'Translate the whole bot with an LLM', needsBot: true, run: () => import('./translate.js').then(m => m.openTranslator()).catch(err('RisuAI translate')) },
+        { id: 'assistant', bot: true, icon: 'fa-comments', label: 'Bot assistant', menu: 'RisuAI Bot assistant', desc: 'Ask an LLM about the bot, or have it change something', needsBot: true, run: () => import('./assistant.js').then(m => m.openAssistant()).catch(err('Bot assistant')) },
+        { id: 'inspect', bot: true, icon: 'fa-crosshairs', label: 'Inspect', menu: 'RisuAI Inspect a button', desc: 'Tap a button of the bot to see why it does or doesn\'t work', needsBot: true, run: () => import('./inspect.js').then(m => m.startInspect()) },
+        { id: 'perf', icon: 'fa-gauge-high', label: 'Performance', menu: 'RisuAI Performance', desc: 'What makes this chat slow', run: openPerformanceReport },
+        { id: 'cleanup', icon: 'fa-broom', label: 'Clean up', menu: 'RisuAI Clean up files', desc: 'Delete files that deleted bots left behind', run: () => import('./cleanup.js').then(m => m.runCleanup()).catch(err('RisuAI cleanup')) },
+    ];
+}
+
+function menuItem(id, icon, label, run) {
+    const item = document.createElement('div');
+    item.id = id;
+    item.className = 'list-group-item flex-container flexGap5 interactable risu-menu-item';
+    item.tabIndex = 0;
+    item.innerHTML = `<div class="fa-solid ${icon} extensionsMenuExtensionButton"></div><span>${esc(label)}</span>`;
+    item.addEventListener('click', run);
+    return item;
+}
+
+/** The wand menu: one "RisuAI" entry that opens the hub (or every tool, if asked). */
 export function addWandMenu() {
     const menu = document.getElementById('extensionsMenu');
-    if (!menu || document.getElementById('risu_toggles_menu')) return;
-    const item = document.createElement('div');
-    item.id = 'risu_toggles_menu';
-    item.className = 'list-group-item flex-container flexGap5 interactable';
-    item.tabIndex = 0;
-    item.innerHTML = '<div class="fa-solid fa-sliders extensionsMenuExtensionButton"></div><span>RisuAI Toggles</span>';
-    item.addEventListener('click', openTogglePopup);
-    const editor = document.createElement('div');
-    editor.id = 'risu_editor_menu';
-    editor.className = 'list-group-item flex-container flexGap5 interactable';
-    editor.tabIndex = 0;
-    editor.innerHTML = '<div class="fa-solid fa-pen-to-square extensionsMenuExtensionButton"></div><span>RisuAI Editor</span>';
-    editor.addEventListener('click', openEditorFromChat);
-    const realmItem = document.createElement('div');
-    realmItem.id = 'risu_realm_menu';
-    realmItem.className = 'list-group-item flex-container flexGap5 interactable';
-    realmItem.tabIndex = 0;
-    realmItem.innerHTML = '<div class="fa-solid fa-globe extensionsMenuExtensionButton"></div><span>RisuRealm</span>';
-    realmItem.addEventListener('click', () => openRealmBrowser().catch(e => globalThis.toastr?.error(e.message, 'RisuRealm')));
-    const loreItem = document.createElement('div');
-    loreItem.id = 'risu_lore_menu';
-    loreItem.className = 'list-group-item flex-container flexGap5 interactable';
-    loreItem.tabIndex = 0;
-    loreItem.innerHTML = '<div class="fa-solid fa-book-open extensionsMenuExtensionButton"></div><span>RisuAI Lorebook (last reply)</span>';
-    loreItem.addEventListener('click', () => import('./loreview.js').then(m => m.openLoreReport()));
-    const perfItem = document.createElement('div');
-    perfItem.id = 'risu_perf_menu';
-    perfItem.className = 'list-group-item flex-container flexGap5 interactable';
-    perfItem.tabIndex = 0;
-    perfItem.innerHTML = '<div class="fa-solid fa-gauge-high extensionsMenuExtensionButton"></div><span>RisuAI Performance</span>';
-    perfItem.addEventListener('click', openPerformanceReport);
-    const trItem = document.createElement('div');
-    trItem.id = 'risu_translate_menu';
-    trItem.className = 'list-group-item flex-container flexGap5 interactable';
-    trItem.tabIndex = 0;
-    trItem.innerHTML = '<div class="fa-solid fa-language extensionsMenuExtensionButton"></div><span>RisuAI Translate bot</span>';
-    trItem.addEventListener('click', () => import('./translate.js').then(m => m.openTranslator()).catch(e => globalThis.toastr?.error(e.message, 'RisuAI translate')));
-    const asItem = document.createElement('div');
-    asItem.id = 'risu_assistant_menu';
-    asItem.className = 'list-group-item flex-container flexGap5 interactable';
-    asItem.tabIndex = 0;
-    asItem.innerHTML = '<div class="fa-solid fa-comments extensionsMenuExtensionButton"></div><span>RisuAI Bot assistant</span>';
-    asItem.addEventListener('click', () => import('./assistant.js').then(m => m.openAssistant()).catch(e => globalThis.toastr?.error(e.message, 'Bot assistant')));
-    const inItem = document.createElement('div');
-    inItem.id = 'risu_inspect_menu';
-    inItem.className = 'list-group-item flex-container flexGap5 interactable';
-    inItem.tabIndex = 0;
-    inItem.innerHTML = '<div class="fa-solid fa-crosshairs extensionsMenuExtensionButton"></div><span>RisuAI Inspect a button</span>';
-    inItem.addEventListener('click', () => import('./inspect.js').then(m => m.startInspect()));
-    menu.append(item, editor, realmItem, loreItem, perfItem, trItem, asItem, inItem);
+    if (!menu) return;
+    const list = featureList();
+    const build = () => {
+        menu.querySelectorAll('.risu-menu-item').forEach(el => el.remove());
+        const items = [menuItem('risu_hub_menu', 'fa-r', 'RisuAI tools', () => import('./hub.js').then(m => m.openHub()))];
+        if (getSettings().wandMenuAll) for (const f of list) items.push(menuItem(`risu_${f.id}_menu`, f.icon, f.menu, () => f.run()));
+        menu.append(...items);
+    };
+    if (!document.getElementById('risu_hub_menu')) build();
+    import('./hub.js').then(m => m.installHub(list, build));
 }
 
 /* ------------------------------------------------------------------ */

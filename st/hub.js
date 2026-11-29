@@ -1,0 +1,244 @@
+// Feature hub: one place for all of the extension's tools, reachable from a
+// floating button (drag it anywhere), an edge tab (slides up and down), or a
+// single entry in the wand menu.
+
+import { getSettings, saveSettings } from './settings.js';
+import { getCurrentSTCharacter, getRisuData } from './bridge.js';
+
+let features = [];
+let btn = null, tab = null, panel = null;
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+
+// Positions are per device (a phone and a PC have different screens), so they
+// live in this browser's storage, as fractions of the screen.
+function loadPos(key) { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } }
+function savePos(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { } }
+const BTN_KEY = 'risuCompat.hubButton', TAB_KEY = 'risuCompat.hubTab';
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+const isRisuChat = () => { try { return !!getRisuData(getCurrentSTCharacter()); } catch { return false; } };
+
+/**
+ * Makes an element draggable (both axes, or only up and down). A short press
+ * without movement counts as a tap.
+ */
+function draggable(el, { vertical = false, onTap, onDrop }) {
+    let start = null, moved = false;
+    el.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const r = el.getBoundingClientRect();
+        start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top };
+        moved = false;
+        try { el.setPointerCapture(e.pointerId); } catch { }
+    });
+    el.addEventListener('pointermove', (e) => {
+        if (!start) return;
+        const dx = e.clientX - start.x, dy = e.clientY - start.y;
+        if (!moved && Math.hypot(dx, dy) < 6) return;
+        moved = true;
+        el.classList.add('risu-hub-dragging');
+        const r = el.getBoundingClientRect();
+        const top = clamp(start.top + dy, 0, window.innerHeight - r.height);
+        el.style.top = `${top}px`;
+        if (!vertical) { el.style.left = `${clamp(start.left + dx, 0, window.innerWidth - r.width)}px`; el.style.right = 'auto'; }
+    });
+    const end = (e) => {
+        if (!start) return;
+        start = null;
+        el.classList.remove('risu-hub-dragging');
+        if (moved) onDrop?.(); else if (e.type === 'pointerup') onTap?.();
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onTap?.(); } });
+}
+
+function placeButton() {
+    if (!btn) return;
+    const p = loadPos(BTN_KEY) ?? { x: 1, y: 0.62 };
+    const w = btn.offsetWidth || 44, h = btn.offsetHeight || 44;
+    btn.style.left = `${clamp(p.x * (window.innerWidth - w), 0, window.innerWidth - w)}px`;
+    btn.style.top = `${clamp(p.y * (window.innerHeight - h), 0, window.innerHeight - h)}px`;
+    btn.style.right = 'auto';
+}
+
+function placeTab() {
+    if (!tab) return;
+    const side = getSettings().hubTabSide === 'left' ? 'left' : 'right';
+    tab.classList.toggle('risu-hub-tab-left', side === 'left');
+    tab.style.left = side === 'left' ? '0' : 'auto';
+    tab.style.right = side === 'right' ? '0' : 'auto';
+    const y = loadPos(TAB_KEY) ?? 0.4;
+    const h = tab.offsetHeight || 56;
+    tab.style.top = `${clamp(y * (window.innerHeight - h), 0, window.innerHeight - h)}px`;
+}
+
+function makeButton() {
+    btn = document.createElement('div');
+    btn.id = 'risu-hub-button';
+    btn.className = 'risu-hub-button';
+    btn.tabIndex = 0;
+    btn.title = 'RisuAI tools (drag to move)';
+    btn.innerHTML = '<span class="risu-hub-r">R</span>';
+    document.body.append(btn);
+    draggable(btn, {
+        onTap: () => toggleHub(btn),
+        onDrop: () => {
+            const r = btn.getBoundingClientRect();
+            savePos(BTN_KEY, { x: r.left / Math.max(1, window.innerWidth - r.width), y: r.top / Math.max(1, window.innerHeight - r.height) });
+            placeButton();
+        },
+    });
+    placeButton();
+}
+
+function makeTab() {
+    tab = document.createElement('div');
+    tab.id = 'risu-hub-tab';
+    tab.className = 'risu-hub-tab';
+    tab.tabIndex = 0;
+    tab.title = 'RisuAI tools (slide up or down to move)';
+    tab.innerHTML = '<span class="risu-hub-r">R</span>';
+    document.body.append(tab);
+    draggable(tab, {
+        vertical: true,
+        onTap: () => toggleHub(tab),
+        onDrop: () => {
+            const r = tab.getBoundingClientRect();
+            savePos(TAB_KEY, r.top / Math.max(1, window.innerHeight - r.height));
+            placeTab();
+        },
+    });
+    placeTab();
+}
+
+/** Shows the button and/or tab the settings ask for. */
+export function updateHub() {
+    const s = getSettings();
+    const mode = s.enabled === false ? 'menu' : s.hubMode;
+    const wantBtn = mode === 'button' || mode === 'both';
+    const wantTab = mode === 'tab' || mode === 'both';
+    if (wantBtn && !btn) makeButton();
+    if (!wantBtn && btn) { btn.remove(); btn = null; }
+    if (wantTab && !tab) makeTab();
+    if (!wantTab && tab) { tab.remove(); tab = null; }
+    placeTab();
+}
+
+export function closeHub() {
+    panel?.remove();
+    panel = null;
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('keydown', onKey, true);
+}
+
+function outside(e) {
+    if (!panel) return;
+    if (panel.contains(e.target) || btn?.contains(e.target) || tab?.contains(e.target)) return;
+    closeHub();
+}
+function onKey(e) { if (e.key === 'Escape') closeHub(); }
+
+function toggleHub(anchor) {
+    if (panel) { closeHub(); return; }
+    openHub(anchor);
+}
+
+/** Opens the hub next to `anchor` (the button or tab), or in the middle of the screen. */
+export function openHub(anchor = null) {
+    closeHub();
+    const s = getSettings();
+    const risu = isRisuChat();
+    panel = document.createElement('div');
+    panel.id = 'risu-hub';
+    panel.className = 'risu-hub';
+    panel.setAttribute('role', 'dialog');
+    panel.innerHTML = `
+<div class="risu-hub-head"><b>RisuAI</b><span class="risu-hub-sub">${risu ? esc(getCurrentSTCharacter()?.name ?? '') : 'not a RisuAI chat'}</span>
+  <div class="menu_button menu_button_icon risu-hub-close" title="Close"><i class="fa-solid fa-xmark"></i></div></div>
+${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="risu-hub-title">${title}</div>
+<div class="risu-hub-grid${bot ? '' : ' risu-hub-grid4'}">${features.map((f, i) => {
+        if (!!f.bot !== bot) return '';
+        const off = f.needsBot && !risu;
+        return `<div class="risu-hub-item${off ? ' risu-hub-off' : ''}" data-i="${i}" tabindex="0" title="${esc(f.desc ?? f.label)}${off ? ' (open a chat with a RisuAI bot first)' : ''}">
+  <i class="fa-solid ${f.icon}"></i><span>${esc(f.label)}</span></div>`;
+    }).join('')}</div>`).join('')}
+<div class="risu-hub-foot">
+  <label>Show as <select class="text_pole risu-hub-mode">
+    <option value="button">Floating button</option><option value="tab">Edge tab</option><option value="both">Both</option><option value="menu">Wand menu only</option>
+  </select></label>
+  <label class="risu-hub-sidewrap">Tab side <select class="text_pole risu-hub-side"><option value="right">Right</option><option value="left">Left</option></select></label>
+  <label class="checkbox_label"><input type="checkbox" class="risu-hub-all"><span>Also list everything in the wand menu</span></label>
+</div>`;
+    document.body.append(panel);
+    const mode = panel.querySelector('.risu-hub-mode');
+    const side = panel.querySelector('.risu-hub-side');
+    const all = panel.querySelector('.risu-hub-all');
+    mode.value = s.hubMode;
+    side.value = s.hubTabSide === 'left' ? 'left' : 'right';
+    all.checked = !!s.wandMenuAll;
+    const showSide = () => { panel.querySelector('.risu-hub-sidewrap').style.display = mode.value === 'tab' || mode.value === 'both' ? '' : 'none'; };
+    showSide();
+    mode.addEventListener('change', () => { s.hubMode = mode.value; saveSettings(); updateHub(); showSide(); position(); });
+    side.addEventListener('change', () => { s.hubTabSide = side.value; saveSettings(); placeTab(); position(); });
+    all.addEventListener('change', () => { s.wandMenuAll = all.checked; saveSettings(); onMenuChange?.(); });
+    panel.querySelector('.risu-hub-close').addEventListener('click', closeHub);
+    const run = (el) => {
+        const f = features[Number(el.dataset.i)];
+        if (!f) return;
+        if (f.needsBot && !isRisuChat()) { globalThis.toastr?.info('Open a chat with a RisuAI bot first.'); return; }
+        closeHub();
+        try { Promise.resolve(f.run()).catch(e => globalThis.toastr?.error(e?.message ?? String(e), f.label)); }
+        catch (e) { globalThis.toastr?.error(e?.message ?? String(e), f.label); }
+    };
+    panel.addEventListener('click', (e) => { const el = e.target.closest('.risu-hub-item'); if (el) run(el); });
+    panel.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const el = e.target.closest('.risu-hub-item'); if (el) run(el); } });
+
+    const live = (a) => a && a.isConnected ? a : null;
+    function position() {
+        if (!panel) return;
+        const a = live(anchor) ?? (anchor === tab ? null : live(btn)) ?? null;
+        const pw = panel.offsetWidth, ph = panel.offsetHeight;
+        const W = window.innerWidth, H = window.innerHeight, m = 8;
+        let left, top;
+        if (!a) { left = (W - pw) / 2; top = (H - ph) / 2; }
+        else {
+            const r = a.getBoundingClientRect();
+            // beside the anchor, on the side with more room
+            left = r.left + r.width / 2 > W / 2 ? r.left - pw - m : r.right + m;
+            if (left < m || left + pw > W - m) left = clamp(r.left + r.width / 2 - pw / 2, m, W - pw - m);
+            top = clamp(r.top + r.height / 2 - ph / 2, m, H - ph - m);
+            // narrow screens: no room beside it, so above or below
+            if (pw > W - r.width - 3 * m) top = r.top > H / 2 ? clamp(r.top - ph - m, m, H - ph - m) : clamp(r.bottom + m, m, H - ph - m);
+        }
+        panel.style.left = `${clamp(left, m, Math.max(m, W - pw - m))}px`;
+        panel.style.top = `${clamp(top, m, Math.max(m, H - ph - m))}px`;
+    }
+    position();
+    setTimeout(() => {
+        document.addEventListener('pointerdown', outside, true);
+        document.addEventListener('keydown', onKey, true);
+    }, 0);
+    return panel;
+}
+
+let onMenuChange = null;
+let resizeHooked = false;
+
+/**
+ * @param {{id:string, icon:string, label:string, desc?:string, needsBot?:boolean, run:Function}[]} list
+ * @param {Function} menuChanged called when the "list everything in the wand menu" option changes
+ */
+export function installHub(list, menuChanged) {
+    features = list;
+    onMenuChange = menuChanged;
+    updateHub();
+    if (!resizeHooked) {
+        resizeHooked = true;
+        let t = 0;
+        window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { placeButton(); placeTab(); }, 100); });
+    }
+}
+
+export const _test = { features: () => features, placeButton, placeTab };

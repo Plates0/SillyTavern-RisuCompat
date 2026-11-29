@@ -20,9 +20,12 @@ export const DEFAULTS = Object.freeze({
     translateTarget: 'English', // bot translator: target language
     translateMaxTokens: 8000,   // bot translator: max reply tokens per request
     translateBatchChars: 3500,  // bot translator: characters of text per request
-    assistantMaxTokens: 4000,
-    assistantContextChars: 'normal', // bot assistant request size: small | normal | large   // bot assistant: max reply tokens
-    translateConcurrency: 3,    // bot translator: requests at once      // offer to delete a deleted bot's assets/expressions
+    assistantMaxTokens: 4000,   // bot assistant: max reply tokens
+    assistantContextChars: 'normal', // bot assistant request size: small | normal | large
+    translateConcurrency: 3,    // bot translator: requests at once
+    hubMode: 'button',          // feature hub: button | tab | both | menu (wand menu only)
+    hubTabSide: 'right',        // edge tab: left | right
+    wandMenuAll: false,         // also list every feature in the wand menu
     uploadSprites: true,        // also register emotion images as ST expressions
     syncExpressions: true,      // @@emo → /expression-set
     loreBookDepth: 5,

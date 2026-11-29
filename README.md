@@ -53,10 +53,24 @@ Use SillyTavern's own import button only for normal cards. It doesn't keep a
 CharX's `module.risum`, so a RisuAI bot imported that way loses its triggers,
 regex scripts and lorebook.
 
+## The RisuAI hub
+
+All of the extension's tools are in one place: tap the round **R** button
+that floats over the page. Drag it anywhere on the screen; it stays where you
+leave it (separately on each device). The hub has the tools for the current
+bot (Toggles, Editor, Lorebook, Translate bot, Bot assistant, Inspect) and the
+general ones (RisuRealm, Import file, Performance, Clean up).
+
+At the bottom of the hub, **Show as** switches between the floating button,
+an edge tab (a small tab on the side of the screen that only slides up and
+down), both, or neither. The wand menu always has one **RisuAI tools** entry
+that opens the hub, and **Also list everything in the wand menu** brings back
+the separate wand menu items.
+
 ## Browsing RisuRealm
 
 Click the globe button next to the **R** import button, or **RisuRealm** in
-the wand menu. Search like on the site, including `tag:romance`. You can sort
+the RisuAI hub. Search like on the site, including `tag:romance`. You can sort
 by recommended, newest, trending, most downloaded or random, and switch NSFW
 on or off. Open a bot to read its description, license and tags, then click
 **Import**. Bots download as CharX when the creator uploaded one, so you get
@@ -78,7 +92,7 @@ every asset and script, and go through the same importer as local files.
 | Trigger scripts V1 and V2 (all effect types) | `input` on send, `start` before each generation, `output` after each reply, `display` while rendering, `manual` from `risu-trigger` buttons. |
 | Lua triggers (`onInput`, `onOutput`, `onStart`, `onButtonClick`, `listenEdit`, `getState`/`setState`, `LLM`, `alertInput` …) | Runs on wasmoon, the Lua 5.4 WebAssembly engine RisuAI uses. It is loaded on first use. |
 | Chat variables | Stored per chat and mirrored to SillyTavern chat variables, so `/getvar`, `/setvar` and `{{getvar}}` work in both directions. |
-| Global variables and toggles | Stored as SillyTavern global variables. Set toggles from the **RisuAI Toggles** item in the wand menu. |
+| Global variables and toggles | Stored as SillyTavern global variables. Set toggles from **Toggles** in the RisuAI hub. |
 | Lorebook with decorators (`@@depth`, `@@role`, `@@position`, `@@probability`, `@@activate_only_after`, `@@exclude_keys`, recursion, token budget…) | RisuAI's engine picks the entries. With Chat Completion they are handed to SillyTavern's World Info, so they go into your preset's World Info slots (or at their `@@depth` and role) and count as World Info in prompt itemization. With Text Completion, or a preset without World Info slots, they are inserted as extension prompts. `{{position::name}}` slots are filled. |
 | Background embedding (character + modules) | Drawn behind the chat. Its `<style>` blocks style messages the same way they do in RisuAI. |
 | HTML/CSS in messages | markdown-it rendering and DOMPurify sanitizing, using RisuAI's settings. Class names are scoped (`x-risu-*`). Bot CSS can't affect the rest of SillyTavern. |
@@ -89,8 +103,8 @@ every asset and script, and go through the same importer as local files.
 
 ## Viewing and editing RisuAI data
 
-Click the pencil button next to the chat input, or **RisuAI Editor** in the
-wand menu. It's also in **Extensions → RisuAI Compatibility**. Imported
+Click the pencil button next to the chat input, or **Editor** in the
+RisuAI hub. It's also in **Extensions → RisuAI Compatibility**. Imported
 modules have an edit button in the module list. The editor has these tabs:
 
 | Tab | What it shows |
@@ -125,7 +139,7 @@ why each entry activated: the key and the message it matched in, "always
 active", or the entry it was pulled in from by recursive scanning. Entries
 activated by recursion are nested under that entry. Entries that matched but
 didn't fit the token budget are listed greyed out. Tap an entry to see its
-text. **RisuAI Lorebook (last reply)** in the wand menu opens the latest one.
+text. **Lorebook** in the RisuAI hub opens the latest one.
 
 The popup also checks the prompt as it was sent to the model. Each entry
 says whether it was found in it and in which message, and the bottom line
@@ -135,8 +149,8 @@ red.
 
 ## Translating a bot
 
-**Translate…** in the character panel (or **RisuAI Translate bot** in the wand
-menu) translates a whole RisuAI bot with an LLM into a **new character**. The
+**Translate…** in the character panel (or **RisuAI Translate bot** in the RisuAI
+hub) translates a whole RisuAI bot with an LLM into a **new character**. The
 original stays as it is. It covers the card text, greetings, lorebook, regex,
 triggers (Lua included), background embedding, toggles and default variables.
 
@@ -197,7 +211,7 @@ times quicker than a reasoning model.
 
 ## Inspecting buttons
 
-**RisuAI Inspect a button** in the wand menu: tap any element of a bot's
+**Inspect** in the RisuAI hub: tap any element of a bot's
 message or background, and instead of running, it shows what it's wired to:
 - **risu-trigger buttons:** the trigger it calls and whether one with that
   name exists, with similar names when it doesn't. It also says when that
@@ -215,7 +229,7 @@ report over.
 
 ## Bot assistant
 
-**RisuAI Bot assistant** in the wand menu opens a chat, separate from the
+**Bot assistant** in the RisuAI hub opens a chat, separate from the
 roleplay, with a model that can look into the current bot. It can read its
 outline, any part (card, regex, triggers and Lua, lorebook, background,
 toggles, variables, and the active modules) and search it. It also sees the
@@ -272,7 +286,7 @@ chat opens or renders. It stays until the page responds to taps again, even
 when the remaining slowness isn't the extension's. It can be turned off in the
 settings.
 
-**RisuAI Performance** in the wand menu (also at the end of Diagnostics) shows
+**Performance** in the RisuAI hub (also at the end of Diagnostics) shows
 where the time went since the chat was opened. It lists frozen frames by who
 caused them: RisuCompat, SillyTavern, another extension, or the browser laying
 out the page. It also shows how long each RisuCompat step took: rendering
