@@ -532,6 +532,31 @@ test('bot translator: a variable name used as a label is translated where shown,
     }
 });
 
+test('bot translator: short terms are sent with where they are used; counters can be left out', async () => {
+    const tr = await import(new URL('st/translate.js', EXT));
+    const sent = [];
+    const savedGen = ctx.generateRaw;
+    ctx.generateRaw = async ({ prompt }) => {
+        const user = prompt.at(-1).content;
+        sent.push(prompt[0].content + '\n' + user);
+        if (user.includes('Terms:\n')) return JSON.stringify({ '개': '', '사과': 'Apple' });
+        const obj = JSON.parse(user.slice(user.indexOf('{')));
+        return JSON.stringify(Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, v.replace('사과', 'Apples').replace(/개/g, '')])));
+    };
+    try {
+        setupCharacter({ regex: [{ comment: 'c', in: '사과 (\\d+)개', out: '<b>사과</b> $1개', type: 'editdisplay', flag: 'g' }] }, []);
+        const project = tr.collectProject(characters[0]);
+        assert.ok(project.termContexts.get('개')?.[0].includes('(\\d+)개'));
+        await tr.runTranslation(project, { aborted: false });
+        assert.match(sent[0], /Where the short terms are used:\n[\s\S]*\n개: "사과 /);
+        assert.equal(project.glossary.get('개'), '');
+        const { rd } = tr.applyProject(project);
+        assert.equal(rd.regex[0].in, 'Apple (\\d+)');
+    } finally {
+        ctx.generateRaw = savedGen;
+    }
+});
+
 test('bot translator: optional names, code check, proofreading', async () => {
     const tr = await import(new URL('st/translate.js', EXT));
     const DICT = { '호감도': 'Affection', '장소': 'Place', '교실': 'Classroom', '웃음': 'Smile', '그녀는': 'She', '웃는다': 'smiles', '체력': 'HP' };

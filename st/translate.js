@@ -210,7 +210,24 @@ export function collectProject(char, opts = {}) {
         T.collectTerms(String(rd.toggles).split('\n').map(l => (opts.translateVars ? l : l.slice(l.indexOf('=') + 1))).join('\n'), prot, terms);
         add({ section: 'Variables', label: 'Toggles', kind: 'toggles', path: ['rd', 'toggles'], original: rd.toggles, units: [] });
     }
-    return { avatar: char.avatar, name: char.name, card, rd, items, prot, terms, varNames, assetNames, opts: { ...opts }, glossary: new Map(), glossaryEdited: new Set(), glossaryReviews: new Map(), target: getSettings().translateTarget || 'English', saved: null };
+    // Where short (ambiguous) terms are used, so the model can tell e.g. the
+    // Korean counter 개 ("3개" = 3 pieces) from 개 "dog".
+    const termContexts = new Map();
+    for (const t of terms) {
+        if ([...t].length > 3) continue;
+        const snippets = [];
+        for (const text of texts) {
+            let i = text.indexOf(t);
+            while (i >= 0 && snippets.length < 2) {
+                const snip = text.slice(Math.max(0, i - 30), i + t.length + 30).replace(/\s+/g, ' ').trim();
+                if (!snippets.includes(snip)) snippets.push(snip);
+                i = text.indexOf(t, i + t.length);
+            }
+            if (snippets.length >= 2) break;
+        }
+        if (snippets.length) termContexts.set(t, snippets);
+    }
+    return { avatar: char.avatar, name: char.name, card, rd, items, prot, terms, termContexts, varNames, assetNames, opts: { ...opts }, glossary: new Map(), glossaryEdited: new Set(), glossaryReviews: new Map(), target: getSettings().translateTarget || 'English', saved: null };
 }
 
 /** Collects again with other options, keeping the work done so far. */
@@ -343,7 +360,7 @@ function glossaryLines(project, text) {
 function glossaryLinesOnly(project, text) {
     const lines = [];
     for (const [k, v] of project.glossary) {
-        if (k !== v && text.includes(k)) lines.push(`${k} = ${v}`);
+        if (k !== v && text.includes(k)) lines.push(v === '' ? `${k} = (no word of its own: leave it out)` : `${k} = ${v}`);
         if (lines.length >= 120) break;
     }
     return lines.length ? `Glossary (use these translations):\n${lines.join('\n')}\n\n` : '';
@@ -351,7 +368,7 @@ function glossaryLinesOnly(project, text) {
 
 async function translateTerms(project, list, signal) {
     const context = String(project.card.description ?? '').slice(0, 1500);
-    const system = `You translate terms from a role-play character card into ${project.target}. The terms are names, places, labels, status words, options and short phrases used in the bot's text and scripts. Translate each one as it would appear in ${project.target} text or UI. Transliterate personal names. Use one translation per meaning. Keep numbers and symbols. Reply with only a JSON object that maps every original term to its translation.`;
+    const system = `You translate terms from a role-play character card into ${project.target}. The terms are names, places, labels, status words, options and short phrases used in the bot's text and scripts. Translate each one as it would appear in ${project.target} text or UI. Transliterate personal names. Use one translation per meaning. Keep numbers and symbols. Short terms come with examples of where they are used: translate them for that use (a counter or particle like Korean 개 in "3개" means "pieces", not "dog"). If a counter or particle has no word of its own in ${project.target}, map it to "" (empty string). Reply with only a JSON object that maps every original term to its translation.`;
     const batches = [];
     let cur = [], size = 0;
     for (const t of list) {
@@ -365,10 +382,11 @@ async function translateTerms(project, list, signal) {
         while (queue.length && !signal.aborted) {
             const b = queue.shift();
             try {
-                const res = await ask(system, `Context from the character description:\n${context}\n\nTerms:\n${JSON.stringify(b)}`);
+                const uses = b.filter(t => project.termContexts?.has(t)).map(t => `${t}: ${project.termContexts.get(t).map(x => `"${x}"`).join(' · ')}`);
+                const res = await ask(system, `Context from the character description:\n${context}\n\n${uses.length ? `Where the short terms are used:\n${uses.join('\n')}\n\n` : ''}Terms:\n${JSON.stringify(b)}`);
                 for (const t of b) {
                     const v = res?.[t];
-                    if (typeof v === 'string' && v.trim() && !project.glossaryEdited.has(t)) project.glossary.set(t, v.trim());
+                    if (typeof v === 'string' && !project.glossaryEdited.has(t) && (v.trim() || [...t].length <= 3)) project.glossary.set(t, v.trim());
                 }
             } catch (e) {
                 console.warn('[RisuCompat] glossary batch failed', e);
@@ -857,7 +875,9 @@ function buildReview(project, root, onOptionsChange) {
             const rows = [...project.terms].sort((a, b) => a.localeCompare(b)).filter(t => !only || project.glossaryReviews.has(t) || !project.glossary.has(t)).map(t => {
                 const r = project.glossaryReviews.get(t);
                 const kind = project.varNames.has(t) ? ' <small title="variable name">var</small>' : project.assetNames.has(t) ? ' <small title="asset name">asset</small>' : '';
-                return `<tr><td>${esc(t)}${kind}</td><td><input class="text_pole risu-tr-gl" data-term="${esc(t)}" value="${esc(project.glossary.get(t) ?? '')}" placeholder="not translated">${r ? `<div class="risu-tr-review"><i class="fa-solid fa-spell-check"></i> ${esc(r.issue)}${r.fix ? ` <a href="javascript:void(0)" class="risu-tr-glfix" data-term="${esc(t)}">Use “${esc(r.fix)}”</a>` : ''}</div>` : ''}</td></tr>`;
+                const ctxs = project.termContexts?.get(t);
+                const left = project.glossary.get(t) === '';
+                return `<tr><td>${esc(t)}${kind}${ctxs ? `<div class="risu-tr-glctx">${ctxs.map(x => esc(x)).join('<br>')}</div>` : ''}</td><td><div class="flex-container flexNoWrap alignItemsCenter"><input class="text_pole risu-tr-gl" data-term="${esc(t)}" value="${esc(project.glossary.get(t) ?? '')}" placeholder="${left ? '(left out of the translation)' : 'not translated'}"><div class="menu_button menu_button_icon risu-tr-gldrop" data-term="${esc(t)}" title="Leave this word out of the translation (for counters and particles)"><i class="fa-solid fa-eraser"></i></div></div>${r ? `<div class="risu-tr-review"><i class="fa-solid fa-spell-check"></i> ${esc(r.issue)}${r.fix ? ` <a href="javascript:void(0)" class="risu-tr-glfix" data-term="${esc(t)}">Use “${esc(r.fix)}”</a>` : ''}</div>` : ''}</td></tr>`;
             }).join('');
             body.innerHTML = `<p><small>Words that appear inside code: patterns, conditions, variable values, keys, Lua strings, HTML attributes. Changing one updates every code place it's used right away. Text that was already translated keeps its wording: use ↻ on it to redo it with the new glossary.</small></p><table class="risu-tr-gltable">${rows}</table>`;
             return;
@@ -883,6 +903,7 @@ function buildReview(project, root, onOptionsChange) {
         } else if (t.matches('.risu-tr-gl')) {
             const term = t.dataset.term;
             if (t.value.trim()) project.glossary.set(term, t.value); else project.glossary.delete(term);
+            t.placeholder = 'not translated';
             project.glossaryEdited.add(term);
             clearTimeout(t._timer);
             t._timer = setTimeout(() => { buildAll(project); refreshCounts(); }, 300);
@@ -969,6 +990,15 @@ function buildReview(project, root, onOptionsChange) {
         run(failed);
     });
     root.addEventListener('click', (e) => {
+        const gldrop = e.target.closest('.risu-tr-gldrop');
+        if (gldrop) {
+            const term = gldrop.dataset.term;
+            project.glossary.set(term, ''); project.glossaryEdited.add(term);
+            const input = gldrop.parentElement.querySelector('.risu-tr-gl');
+            input.value = ''; input.placeholder = '(left out of the translation)';
+            buildAll(project); refreshCounts();
+            return;
+        }
         const glfix = e.target.closest('.risu-tr-glfix');
         if (glfix) {
             const term = glfix.dataset.term;
