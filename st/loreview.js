@@ -3,6 +3,7 @@
 // from), and which were left out by the token budget.
 
 import { getSettings } from './settings.js';
+import { sizeHtml } from './promptsize.js';
 
 const ctx = () => SillyTavern.getContext();
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -141,7 +142,7 @@ export function ensureLoreButton(mesEl) {
     if (!buttons) return;
     const btn = document.createElement('div');
     btn.className = 'mes_button risu-lore-btn fa-solid fa-book-open interactable';
-    btn.title = 'RisuAI lorebook entries used for this reply';
+    btn.title = 'RisuAI lorebook entries and prompt size for this reply';
     btn.tabIndex = 0;
     const edit = buttons.querySelector('.mes_edit');
     if (edit) edit.before(btn); else buttons.append(btn);
@@ -219,7 +220,7 @@ function phiHtml(phi) {
 
 /** Builds the popup body: entries as a tree, recursion children under their parent. */
 export function renderLoreReport(report) {
-    if (!report?.entries?.length) return '<p>No RisuAI lorebook entries were activated for this reply.</p>';
+    if (!report?.entries?.length) return `<p>No RisuAI lorebook entries were activated for this reply.</p>${sizeHtml(report?.size, esc)}`;
     const byName = new Map();
     for (const e of report.entries) if (!byName.has(e.name)) byName.set(e.name, e);
     const children = new Map();
@@ -241,7 +242,7 @@ export function renderLoreReport(report) {
     const deliv = checked.length ? (missing ? ` · <span class="risu-lore-sent bad">${missing} not found in the sent prompt</span>` : ' · <span class="risu-lore-sent ok">all found in the sent prompt</span>') : '';
     return `<div class="risu-lore-report">
 <div class="risu-lore-summary"><b>${injected}</b> entr${injected === 1 ? 'y' : 'ies'} injected · ${report.used}${report.budget == null ? '' : report.budget < 1e9 ? ` / ${report.budget}` : ' (no limit)'} tokens${recursed ? ` · ${recursed} via recursion` : ''}${deliv}<br><small>${esc(when)} · tap an entry to see its text</small></div>
-<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${phiHtml(report.phi)}</div>`;
+<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${phiHtml(report.phi)}${sizeHtml(report.size, esc)}</div>`;
 }
 
 export async function openLoreReport(report = null, mesId = null) {

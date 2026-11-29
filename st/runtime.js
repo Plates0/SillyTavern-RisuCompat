@@ -19,6 +19,7 @@ import { shieldText } from './shield.js';
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
 import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton, lastLoreReport, probeOf, normalizeForMatch } from './loreview.js';
+import { sizeStage, sizeSent, finishSizes } from './promptsize.js';
 import { busyStart, chatOpenHandled, paintFrame, resetPerf, timed } from './perf.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -335,14 +336,18 @@ export async function onChatCompletionPromptReady(eventData) {
     if (!isActive() || !Array.isArray(eventData?.chat)) return;
     if (isOwnRequest(eventData.chat)) return; // assistant / translator / axLLM: leave as written
     const msgs = eventData.chat;
+    const measuring = pendingMain && !eventData.dryRun;
+    if (measuring) sizeStage('built', msgs);
     for (const m of msgs) {
         if (typeof m.content === 'string') m.content = finalParse(m.content, m.role);
         else if (Array.isArray(m.content)) for (const part of m.content) if (part?.type === 'text') part.text = finalParse(part.text, m.role);
     }
     if (!pendingMain) return; // e.g. generateRaw calls from scripts or other extensions
+    if (measuring) sizeStage('parsed', msgs);
     try { ensureCharacterPhi(msgs); } catch (e) { console.error('[RisuCompat] post-history instructions', e); }
     if (lastSysPrompt?.promptend) msgs.push({ role: 'system', content: lastSysPrompt.promptend });
     if (eventData.dryRun) return;
+    sizeStage('phi', msgs);
     pendingMain = false;
     try {
         await runOp(async (db) => {
@@ -358,6 +363,8 @@ export async function onChatCompletionPromptReady(eventData) {
         }
         }, { render: false });
     } catch (e) { console.error('[RisuCompat] editRequest', e); }
+    sizeStage('lua', msgs);
+    sizeSent(msgs);
     try { checkDelivery(msgs.map(m => ({ role: m.role, text: typeof m.content === 'string' ? m.content : (m.content ?? []).map(p => p?.text ?? '').join('\n') }))); } catch (e) { console.warn('[RisuCompat] delivery check', e); }
 }
 
@@ -417,6 +424,17 @@ export async function onMessageReceived(mesId, type) {
     if (!stMsg || stMsg.is_user || stMsg.is_system) return;
     if (attachLoreReport(stMsg)) setLastLoreReport(null);
     ensureLoreButton(globalThis.document?.querySelector(`#chat .mes[mesid="${mesId}"]`));
+    // how big the prompt really was (counted in the background)
+    finishSizes(mesId).then((size) => {
+        if (!size || c.chat[mesId] !== stMsg) return;
+        stMsg.extra ??= {};
+        stMsg.extra.risu_lore ??= { at: size.at, budget: null, used: 0, entries: [] };
+        stMsg.extra.risu_lore.size = size;
+        const sw = stMsg.swipe_info?.[stMsg.swipe_id ?? 0];
+        if (sw) { sw.extra ??= {}; sw.extra.risu_lore = stMsg.extra.risu_lore; }
+        ensureLoreButton(globalThis.document?.querySelector(`#chat .mes[mesid="${mesId}"]`));
+        try { c.saveChatDebounced?.() ?? c.saveChat?.(); } catch { }
+    }).catch((e) => console.warn('[RisuCompat] prompt size', e));
     const s = getSettings();
     let resend = false;
     await runOp(async (db) => {

@@ -393,6 +393,11 @@ test('runtime: input/output hooks and interceptor', async () => {
     const lr = stChat.at(-1).extra.risu_lore;
     assert.equal(lr?.entries?.[0]?.name, 'c');
     assert.deepEqual(lr.entries[0].matches[0], { key: 'castle', kind: 'message', mesId: 1, role: 'user' });
+    // and how big the prompt really was, step by step
+    for (let i = 0; i < 50 && !stChat.at(-1).extra.risu_lore.size; i++) await new Promise(r => setTimeout(r, 20));
+    const size = stChat.at(-1).extra.risu_lore.size;
+    assert.ok(size && size.sent === size.built + size.steps.reduce((n, st) => n + st.tokens, 0), JSON.stringify(size));
+    assert.ok(size.steps.some(st => /post-history/.test(st.label)), JSON.stringify(size.steps));
 });
 
 test('Chat Completion: lorebook goes through World Info slots; delivery is checked', async () => {
@@ -822,6 +827,28 @@ test('inspector: risu-trigger names handled by Lua functions', async () => {
     const none = ins.luaFunctionFor('nothing_here');
     assert.equal(none.exact.length + none.built.length, 0);
     assert.equal(ins.luaFunctionFor('hide').exact.length, 0, 'only whole names count');
+});
+
+test('prompt size: measured at each step, biggest growth found', async () => {
+    const ps = await import(new URL('st/promptsize.js', EXT));
+    const msgs = [{ role: 'system', content: 'Main prompt {{position::lore}}' }, { role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Hello {{getvar::x}}' }];
+    ps.sizeStage('built', msgs);
+    msgs[0].content = 'Main prompt ' + 'lore text '.repeat(700);
+    msgs[2].content = 'Hello 5';
+    ps.sizeStage('parsed', msgs);
+    msgs.push({ role: 'system', content: 'Post-history instructions here.' });
+    ps.sizeStage('phi', msgs);
+    ps.sizeStage('lua', msgs);
+    ps.sizeSent(msgs);
+    const size = await ps.finishSizes(3);
+    assert.ok(size.sent > size.built * 10, JSON.stringify(size));
+    assert.equal(size.grew[0].at, 1);
+    assert.equal(size.steps[0].label, 'RisuAI macros and {{position}} lorebook slots');
+    assert.ok(size.historyDelta < 0, 'the history message got shorter');
+    const lv = await import(new URL('st/loreview.js', EXT));
+    const html = lv.renderLoreReport({ at: Date.now(), budget: null, used: 0, entries: [], size });
+    assert.match(html, /Prompt size:<\/b> about [\d.]+k tokens sent \(SillyTavern counted \d+ before RisuAI finished the prompt\)/);
+    assert.equal(await ps.finishSizes(3), null, 'used once');
 });
 
 test('the extension\'s own requests are not touched by its prompt hooks', async () => {

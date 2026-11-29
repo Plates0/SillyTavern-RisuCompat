@@ -489,3 +489,5 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-vars-savebar .menu_button { margin: 0; width: auto; padding: 6px 16px; }
 .risu-vars-status { font-size: .85em; opacity: .8; }
 .risu-vars-status.risu-vars-ok { color: var(--SmartThemeQuoteColor, #81c784); opacity: 1; }
+.risu-lore-size { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--SmartThemeBorderColor, #444); font-size: .9em; }
+.risu-lore-size ul { margin: 4px 0 2px 1.2em; padding: 0; }

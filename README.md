@@ -145,6 +145,20 @@ modules have an edit button in the module list. The editor has these tabs:
 Characters that weren't imported from RisuAI get an **Add RisuAI scripts /
 assets** button, so you can give any card regex, triggers, Lua or assets.
 
+### Prompt size and Prompt Itemization
+
+SillyTavern counts the prompt for **Prompt Itemization** before this
+extension finishes it: RisuAI macros, lorebook entries placed through
+`{{position}}` slots, post-history instructions and Lua `editRequest` scripts
+change it afterwards, sometimes by a lot. The extension measures the prompt
+at each step and adds what it added to that reply's itemization (and puts
+the prompt as really sent in its raw prompt). The book button on the reply
+shows the breakdown: how many tokens were sent, how many SillyTavern counted,
+what each step added, and which messages changed most. If the sent size
+matches what SillyTavern built and your provider still reports more, the
+difference comes from somewhere else (for example the provider's own system
+prompt or tokenizer).
+
 ### Lorebook budget
 
 A bot's lorebook scan depth and token budget come from its own lorebook
