@@ -48,6 +48,8 @@ async function hashBytes(bytes) {
 }
 
 const knownUrls = new Set();
+/** Called after files were deleted: re-check before assuming an upload exists. */
+export function forgetUploadedUrls() { knownUrls.clear(); }
 
 /**
  * Uploads bytes to /user/files, deduplicated by content hash.

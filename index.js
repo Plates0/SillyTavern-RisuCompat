@@ -15,6 +15,7 @@ import {
 import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets } from './st/render.js';
 import { startPerfObserver, installChatOpenWatcher } from './st/perf.js';
 import { installLoreButtonHandler } from './st/loreview.js';
+import { onCharacterDeleted } from './st/cleanup.js';
 import { renderSettingsPanel, renderCharacterPanel, renderModuleList, addImportButton, addWandMenu, updateToggleButton, renderAuxPanel } from './st/ui.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -41,6 +42,7 @@ async function init() {
         on(ev, onAnyMessageChange);
     }
     on(E.WORLDINFO_ENTRIES_LOADED, onWorldInfoEntriesLoaded);
+    on(E.CHARACTER_DELETED, onCharacterDeleted);
     for (const ev of [E.GENERATION_ENDED, E.GENERATION_STOPPED]) on(ev, clearPendingWorldInfo);
     on(E.CHARACTER_EDITED, () => { markDirty(); renderCharacterPanel(); });
     on(E.SETTINGS_UPDATED, () => markDirty());

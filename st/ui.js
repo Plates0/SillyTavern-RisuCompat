@@ -56,6 +56,7 @@ const CHECKS = [
     ['showEditorButton', 'Show the RisuAI editor button next to the chat input'],
     ['showBusyIndicator', 'Show a loading indicator while the page is busy'],
     ['showLoreButton', 'Show a lorebook button on messages (which RisuAI entries were used)'],
+    ['cleanupOnDelete', 'When a RisuAI bot is deleted, offer to delete its leftover assets and expressions'],
     ['uploadSprites', 'Register emotion images as Character Expressions on import'],
     ['syncExpressions', 'Sync @@emo regex results to Character Expressions'],
     ['applyToAll', 'Also apply to non-RisuAI characters (global modules, CBS)'],
@@ -76,6 +77,7 @@ export function renderSettingsPanel() {
       <div class="flex-container">
         <div id="risu_compat_import" class="menu_button menu_button_icon"><i class="fa-solid fa-file-import"></i><span>Import RisuAI file</span></div>
         <div id="risu_compat_realm" class="menu_button menu_button_icon"><i class="fa-solid fa-globe"></i><span>Browse RisuRealm</span></div>
+        <div id="risu_compat_cleanup" class="menu_button menu_button_icon" title="Delete asset files and expressions that deleted RisuAI bots left behind"><i class="fa-solid fa-broom"></i><span>Clean up unused files</span></div>
       </div>
       <small>Characters (.charx, .png, .jpg, .json), modules (.risum) and presets (.risup). Dropping these files on this panel also works.</small>
       <hr>
@@ -101,6 +103,7 @@ export function renderSettingsPanel() {
     host.insertAdjacentHTML('beforeend', html);
     const root = document.getElementById('risu_compat_settings');
     root.querySelector('#risu_compat_import').addEventListener('click', pickAndImport);
+    root.querySelector('#risu_compat_cleanup').addEventListener('click', () => import('./cleanup.js').then(m => m.runCleanup()).catch(e => globalThis.toastr?.error(e.message, 'RisuAI cleanup')));
     root.querySelector('#risu_compat_realm').addEventListener('click', () => openRealmBrowser().catch(e => globalThis.toastr?.error(e.message, 'RisuRealm')));
     root.querySelectorAll('[data-risu-setting]').forEach(el => el.addEventListener('change', async () => {
         // Show the indicator (and let it paint) first: on heavy pages the

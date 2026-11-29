@@ -133,6 +133,25 @@ does the same for the post-history instructions (global note). An entry that
 was picked but cut on the way, for length or by another script, shows up in
 red.
 
+## Deleting bots
+
+Deleting a character in SillyTavern removes its card, which holds the
+lorebook, scripts, background and settings, and optionally its chats. The
+asset files the extension uploaded (`user/files/risu_….png` and similar) and
+expression images stay. After you delete a RisuAI bot, the extension lists
+what it left behind and asks before deleting anything. **Clean up unused
+files** in the settings does the same at any time, including for bots
+deleted before this feature existed.
+
+Asset files are named after their content, so two bots with the same image
+share one file. Only files no remaining character or module uses are
+offered, and nothing is offered while a card can't be read. Expressions are
+only offered for folders whose character no longer exists.
+
+> **SillyTavern's Data Maid** lists every RisuAI asset as a "loose file",
+> even for bots you still have, because it only checks chats and the Data
+> Bank. Don't delete `risu_…` files there. Use the extension's cleanup instead.
+
 ## When a bot is slow
 
 A small "RisuAI: loading chat…" indicator appears at the top while a RisuAI

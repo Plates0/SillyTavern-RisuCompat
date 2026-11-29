@@ -2,6 +2,7 @@
 // .json), modules (.risum, module .charx, module/regex/lorebook .json) and
 // presets (.risup, .risupreset, preset .json).
 
+import { rememberSpriteFolder } from './cleanup.js';
 import { parseCharacterFile, collectAssets, convertCharbook, isModuleCard } from '../lib/cards.js';
 import { readRisum, readRisup } from '../lib/formats.js';
 import { isPng, rewritePngText, jsonToBase64 } from '../lib/png.js';
@@ -202,6 +203,7 @@ export async function importCharacter(parsed, fileName = '') {
         // Expression sprites for SillyTavern's Character Expressions extension
         if (s.uploadSprites && collected.emotions.length) {
             const charName = c.characters[idx]?.name ?? stData.name;
+            rememberSpriteFolder(charName);
             let n = 0;
             for (const e of collected.emotions) {
                 progress.set(`Registering expressions ${++n}/${collected.emotions.length}`);
