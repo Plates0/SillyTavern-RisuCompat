@@ -314,9 +314,19 @@ export function buildAll(project) { for (const it of project.items) buildItem(pr
 /* ------------------------------------------------------------------ */
 /* Talking to the model                                                 */
 /* ------------------------------------------------------------------ */
-function requestOpts() {
+/** Speed settings, clamped to sane ranges. */
+export function speed() {
     const s = getSettings();
-    return { maxTokens: Number(s.translateMaxTokens) || 4000 };
+    const clamp = (v, lo, hi, d) => Math.max(lo, Math.min(hi, Number(v) || d));
+    return {
+        batch: clamp(s.translateBatchChars, 500, 20000, 3500),
+        conc: clamp(s.translateConcurrency, 1, 8, 3),
+        maxTokens: clamp(s.translateMaxTokens, 500, 64000, 8000),
+    };
+}
+
+function requestOpts() {
+    return { maxTokens: speed().maxTokens };
 }
 
 async function ask(system, user) {
@@ -350,19 +360,23 @@ async function translateTerms(project, list, signal) {
     }
     if (cur.length) batches.push(cur);
     let done = 0;
-    for (const b of batches) {
-        if (signal.aborted) return;
-        try {
-            const res = await ask(system, `Context from the character description:\n${context}\n\nTerms:\n${JSON.stringify(b)}`);
-            for (const t of b) {
-                const v = res?.[t];
-                if (typeof v === 'string' && v.trim() && !project.glossaryEdited.has(t)) project.glossary.set(t, v.trim());
+    const queue = [...batches];
+    const worker = async () => {
+        while (queue.length && !signal.aborted) {
+            const b = queue.shift();
+            try {
+                const res = await ask(system, `Context from the character description:\n${context}\n\nTerms:\n${JSON.stringify(b)}`);
+                for (const t of b) {
+                    const v = res?.[t];
+                    if (typeof v === 'string' && v.trim() && !project.glossaryEdited.has(t)) project.glossary.set(t, v.trim());
+                }
+            } catch (e) {
+                console.warn('[RisuCompat] glossary batch failed', e);
             }
-        } catch (e) {
-            console.warn('[RisuCompat] glossary batch failed', e);
+            signal.progress?.(`Glossary ${++done}/${batches.length}`);
         }
-        signal.progress?.(`Glossary ${++done}/${batches.length}`);
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(speed().conc, batches.length || 1) }, worker));
 }
 
 function proseSystem(target) {
@@ -376,7 +390,7 @@ Reply with only the JSON object.`;
 
 /** Segments still to translate: [{ unit, seg, text }]. */
 function pendingSegments(project, items) {
-    const max = Number(getSettings().translateBatchChars) || 2500;
+    const max = speed().batch;
     const segs = [];
     for (const it of items) {
         if (!it.include || it.edited) continue;
@@ -444,7 +458,7 @@ export async function runTranslation(project, signal, only = null) {
     buildAll(project);
     // 2. text
     const segs = pendingSegments(project, items);
-    const max = Number(getSettings().translateBatchChars) || 2500;
+    const max = speed().batch;
     const batches = [];
     let cur = [], size = 0;
     for (const s of segs) {
@@ -453,19 +467,27 @@ export async function runTranslation(project, signal, only = null) {
     }
     if (cur.length) batches.push(cur);
     let done = 0;
-    const conc = Math.max(1, Math.min(4, Number(getSettings().translateConcurrency) || 2));
+    const conc = speed().conc;
     const queue = [...batches];
+    const t0 = Date.now();
+    signal.progress?.(`Translating 0/${batches.length}…`);
     const worker = async () => {
         while (queue.length && !signal.aborted) {
             const b = queue.shift();
             await translateBatch(project, b, signal);
             done++;
             buildAll(project);
-            signal.progress?.(`Translating ${done}/${batches.length}`, true);
+            const per = (Date.now() - t0) / done;
+            signal.progress?.(`Translating ${done}/${batches.length} · ${clock(Date.now() - t0)} so far${done < batches.length ? `, about ${clock(per * (batches.length - done))} left` : ''}`, true);
         }
     };
     await Promise.all(Array.from({ length: Math.min(conc, batches.length || 1) }, worker));
     buildAll(project);
+}
+
+function clock(ms) {
+    const s = Math.round(ms / 1000);
+    return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
 /** Forgets the model output of these items so they get translated again. */
@@ -627,7 +649,7 @@ function proofPieces(project, items) {
 export async function runProofread(project, signal, items = null) {
     const pieces = proofPieces(project, items ?? project.items);
     for (const it of items ?? project.items) it.reviews = [];
-    const max = (Number(getSettings().translateBatchChars) || 2500) * 2;
+    const max = speed().batch * 2;
     const batches = [];
     let cur = [], size = 0;
     for (const p of pieces) {
@@ -638,7 +660,7 @@ export async function runProofread(project, signal, items = null) {
     if (cur.length) batches.push(cur);
     let done = 0, found = 0;
     const queue = [...batches];
-    const conc = Math.max(1, Math.min(4, Number(getSettings().translateConcurrency) || 2));
+    const conc = speed().conc;
     const worker = async () => {
         while (queue.length && !signal.aborted) {
             const b = queue.shift();
@@ -765,7 +787,7 @@ function sectionStats(items) {
 
 /** Rough size of the job, shown before starting. */
 function estimate(project) {
-    const max = Number(getSettings().translateBatchChars) || 2500;
+    const max = speed().batch;
     let chars = 0;
     for (const it of project.items) for (const u of it.units) if (T.hasForeign(u.masked)) chars += u.masked.length;
     const termChars = [...project.terms].reduce((a, t) => a + t.length + 4, 0);
@@ -779,12 +801,20 @@ function buildReview(project, root, onOptionsChange) {
 <div class="risu-tr">
   <h3>Translate "${esc(project.name)}"</h3>
   <p class="risu-tr-intro">The translation becomes a <b>new character</b>; the original stays as it is. It uses ${esc(modelLabel())} (set a profile for "Translate" under Auxiliary models to use another model). Variable and asset names are never translated; code stays as it is.</p>
-  <p class="risu-tr-intro">${estimate(project)}</p>
+  <p class="risu-tr-intro risu-tr-intro-est">${estimate(project)}</p>
   <div class="risu-tr-opts">
     <b>Optional</b> <small>(riskier: only bots that use these names exactly will keep working)</small><br>
     <label class="checkbox_label"><input type="checkbox" class="risu-tr-opt" data-opt="translateVars" ${project.opts.translateVars ? 'checked' : ''}><span>Also translate <b>variable names</b>. Breaks scripts that build names in code; the check warns about those.</span></label>
     <label class="checkbox_label"><input type="checkbox" class="risu-tr-opt" data-opt="translateAssets" ${project.opts.translateAssets ? 'checked' : ''}><span>Also translate <b>asset and emotion names</b>. The prompt, image tags and expressions are renamed with them.</span></label>
   </div>
+  <details class="risu-tr-speed"><summary><b>Speed</b> <small>(fewer, bigger requests and more at once are faster)</small></summary>
+    <div class="flex-container flexGap5 alignItemsCenter">
+      <label>Text per request <input type="number" class="text_pole risu-tr-sp" data-sp="translateBatchChars" min="500" max="20000" step="500" value="${speed().batch}"> characters</label>
+      <label>Requests at once <input type="number" class="text_pole risu-tr-sp" data-sp="translateConcurrency" min="1" max="8" value="${speed().conc}"></label>
+      <label>Max reply tokens <input type="number" class="text_pole risu-tr-sp" data-sp="translateMaxTokens" min="500" max="64000" step="500" value="${speed().maxTokens}"></label>
+    </div>
+    <small>The model matters most: a fast, non-thinking model in <i>Auxiliary models → Translate</i> is many times quicker than a reasoning model. Some APIs limit requests per minute: lower "Requests at once" if you see errors. Raise "Max reply tokens" together with "Text per request", or replies get cut off and have to be retried.</small>
+  </details>
   <div class="flex-container alignItemsCenter risu-tr-bar">
     <label>Into <input class="text_pole risu-tr-target" value="${esc(project.target)}" style="width:10em"></label>
     <div class="menu_button menu_button_icon risu-tr-start"><i class="fa-solid fa-language"></i><span>Translate</span></div>
@@ -856,6 +886,9 @@ function buildReview(project, root, onOptionsChange) {
             project.glossaryEdited.add(term);
             clearTimeout(t._timer);
             t._timer = setTimeout(() => { buildAll(project); refreshCounts(); }, 300);
+        } else if (t.matches('.risu-tr-sp')) {
+            const v = Number(t.value);
+            if (Number.isFinite(v) && v > 0) { getSettings()[t.dataset.sp] = v; saveSettings(); root.querySelector('.risu-tr-intro-est').textContent = estimate(project); }
         } else if (t.matches('.risu-tr-target')) {
             project.target = t.value.trim() || 'English';
             getSettings().translateTarget = project.target; saveSettings();

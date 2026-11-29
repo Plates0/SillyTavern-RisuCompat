@@ -336,3 +336,7 @@ textarea.risu-mono { white-space: pre; overflow-x: auto; }
 .risu-tr-review .menu_button { width: auto; margin: 4px 4px 0 0; padding: 2px 8px; }
 .risu-tr-fix { width: 100%; margin-top: 4px; font-size: .9em; }
 .risu-tr-bar .checkbox_label { white-space: nowrap; }
+.risu-tr-speed { font-size: .9em; margin: 4px 0 8px; }
+.risu-tr-speed > summary { cursor: pointer; }
+.risu-tr-speed input { width: 6em; display: inline-block; }
+.risu-tr-speed label { white-space: nowrap; }

@@ -179,7 +179,15 @@ their original text until fixed.
 The request uses the **Translate** slot under Auxiliary models when it has a
 connection profile, otherwise your main connection. Quality depends on the
 model. A big bot can take dozens of requests, and the popup shows an
-estimate first. Progress is kept until you reload the page.
+estimate first and time left while it runs. Progress is kept until you
+reload the page.
+
+Each request carries a batch of items (3500 characters by default) plus the
+glossary words they use, and 3 requests run at once. Earlier translations
+aren't resent, which is why the glossary keeps them consistent. **Speed** in
+the popup changes batch size, parallel requests and max reply tokens. The
+model matters most: a fast non-thinking model in the Translate slot is many
+times quicker than a reasoning model.
 
 ## Deleting bots
 
