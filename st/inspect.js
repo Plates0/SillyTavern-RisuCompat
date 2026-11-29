@@ -3,6 +3,7 @@
 // runs. No model needed. The report can be handed to the bot assistant.
 
 import { getCurrentSTCharacter, getRisuData, isActive, sync } from './bridge.js';
+import { copyText } from '../lib/crypto.js';
 
 const ctx = () => SillyTavern.getContext();
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -218,7 +219,9 @@ ${run.newMessages ? `<li>${run.newMessages} new message(s).</li>` : ''}</ul></di
   ${an.action || el.closest('label[for], summary, button, input, a') ? '<div class="menu_button menu_button_icon risu-inspect-run-btn"><i class="fa-solid fa-play"></i><span>Run it and watch</span></div>' : ''}
   <div class="menu_button menu_button_icon risu-inspect-copy"><i class="fa-solid fa-copy"></i><span>Copy report</span></div>
   <div class="menu_button menu_button_icon risu-inspect-ask"><i class="fa-solid fa-comments"></i><span>Ask the bot assistant</span></div>
-</div>`;
+</div>
+<details class="risu-inspect-text"><summary>Report text (tap to show, then select and copy)</summary>
+<textarea class="text_pole risu-inspect-textarea" readonly rows="10">${esc(reportText(el, an, run))}</textarea></details>`;
     };
     render();
     lastReport = reportText(el, an, run);
@@ -231,7 +234,12 @@ ${run.newMessages ? `<li>${run.newMessages} new message(s).</li>` : ''}</ul></di
             lastReport = reportText(el, an, run);
             render();
         } else if (e.target.closest('.risu-inspect-copy')) {
-            try { await navigator.clipboard.writeText(lastReport); globalThis.toastr?.success('Report copied.'); } catch { globalThis.toastr?.info('Copy failed; select the text instead.'); }
+            if (await copyText(lastReport)) globalThis.toastr?.success('Report copied.');
+            else {
+                const d = wrap.querySelector('.risu-inspect-text');
+                if (d) { d.open = true; const ta = d.querySelector('textarea'); ta?.focus(); ta?.select(); }
+                globalThis.toastr?.info('Your browser blocked copying. The report text is shown below: select it and copy.');
+            }
         } else if (e.target.closest('.risu-inspect-ask')) {
             const report = lastReport;
             wrap.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click();

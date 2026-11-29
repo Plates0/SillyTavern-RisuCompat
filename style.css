@@ -372,6 +372,13 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-as-step { align-self: flex-start; font-size: .8em; opacity: .7; padding: 0 4px; }
 .risu-as-error { color: #e57373; font-size: .9em; }
 .risu-as-note { font-size: .75em; opacity: .7; margin-top: 2px; }
+.risu-as-note summary { cursor: pointer; }
+.risu-as-note[open] { opacity: 1; }
+.risu-as-note textarea, .risu-inspect-textarea { width: 100%; font-family: monospace; font-size: 12px; margin-top: 4px; user-select: text; -webkit-user-select: text; }
+.risu-as-size { width: auto; margin: 0; padding: 2px 4px; font-size: .8em; height: auto; }
+.risu-as-retry { margin-top: 6px; flex-wrap: wrap; }
+.risu-inspect-text { margin-top: 8px; }
+.risu-inspect-text summary { cursor: pointer; opacity: .8; }
 .risu-as-code { white-space: pre-wrap; font-size: .85em; padding: 6px; border-radius: 6px; background: var(--black30a, rgba(0,0,0,.3)); margin: 4px 0; max-height: 260px; overflow: auto; }
 .risu-as-edit { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 8px; }
 .risu-as-edit .menu_button { width: auto; margin: 4px 4px 0 0; padding: 2px 8px; }

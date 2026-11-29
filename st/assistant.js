@@ -8,6 +8,7 @@ import { getCurrentSTCharacter, getRisuData, saveRisuData, markDirty, sync } fro
 import { sendRisuRequest, profileForMode, listProfiles } from './auxmodels.js';
 import { getSettings, saveSettings } from './settings.js';
 import { busyStart } from './perf.js';
+import { copyText } from '../lib/crypto.js';
 
 const ctx = () => SillyTavern.getContext();
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,6 +17,16 @@ const CARD_KEYS = ['description', 'personality', 'scenario', 'first_mes', 'mes_e
 const REGEX_FIELDS = ['comment', 'in', 'out', 'type', 'flag'];
 const LORE_FIELDS = ['comment', 'key', 'secondkey', 'content'];
 const READ_CHUNK = 12000;
+/** Request size presets (characters of bot text the model gets per request). */
+export const SIZES = { small: 15000, normal: 30000, large: 90000 };
+function budgetChars(override) {
+    if (override) return override;
+    const v = getSettings().assistantContextChars;
+    return SIZES[v] ?? (Number(v) || SIZES.normal);
+}
+let curBudget = SIZES.normal; // set per request by ask()
+const share = (f, min) => Math.max(min, Math.floor(curBudget * f));
+const LORE_PAGE = 60;
 
 /* ------------------------------------------------------------------ */
 /* Bot access by path                                                   */
@@ -158,10 +169,27 @@ function luaIndex(t, k) {
 }
 
 /** Table of contents of the bot for the model. */
-export function outline() {
+export function outline(section = '', from = 1) {
     const { char, rd } = current();
     if (!char || !rd) return 'No RisuAI bot is open.';
+    from = Math.max(1, Number(from) || 1);
+    const lorePage = (list, prefix, extra = () => '') => {
+        if (section) return; // a paged listing is built below
+        list.slice(0, LORE_PAGE).forEach((e, i) => L.push(`  ${prefix}.${i + 1} "${e.comment ?? ''}" keys: ${cut(String(e.key ?? ''), 0, 60)}${extra(e)}, ${len(e.content)}`));
+        if (list.length > LORE_PAGE) L.push(`  [${list.length - LORE_PAGE} more entries: >>> outline ${prefix} ${LORE_PAGE + 1}]`);
+    };
     const L = [];
+    if (section) {
+        // ">>> outline lore 61" or ">>> outline module.2.lore 1": one page of a long lorebook
+        const mm = /^module\.(\d+)\.lore$/.exec(section);
+        const list = section === 'lore' ? rd.lorebook ?? [] : mm ? activeModules()[mm[1] - 1]?.lorebook ?? null : null;
+        if (!list) return `Unknown outline section "${section}". Use "lore" or "module.N.lore".`;
+        const len = (x) => `${String(x ?? '').length} chars`;
+        const page = list.slice(from - 1, from - 1 + LORE_PAGE * 2);
+        page.forEach((e, k) => L.push(`  ${section}.${from + k} "${e.comment ?? ''}" keys: ${cut(String(e.key ?? ''), 0, 60)}${e.alwaysActive ? ' (always active)' : ''}, ${len(e.content)}`));
+        const next = from - 1 + LORE_PAGE * 2;
+        return `${section} entries ${from}-${from - 1 + page.length} of ${list.length}:\n${L.join('\n')}${next < list.length ? `\n[more: >>> outline ${section} ${next + 1}]` : ''}`;
+    }
     const len = (s) => `${String(s ?? '').length} chars`;
     L.push(`Bot "${char.name}"`);
     L.push('Card:');
@@ -176,7 +204,7 @@ export function outline() {
         L.push(`  trigger.${i + 1} "${t.comment ?? ''}" type ${t.type}, effects: ${effects.join(', ') || 'none'}${lua.length ? `; Lua: ${lua.map((e, k) => `trigger.${i + 1}.lua${lua.length > 1 ? '.' + (k + 1) : ''} (${len(e.code)})`).join(', ')}` : ''}`);
     });
     L.push(`Lorebook (${rd.lorebook?.length ?? 0}):`);
-    (rd.lorebook ?? []).forEach((e, i) => L.push(`  lore.${i + 1} "${e.comment ?? ''}" keys: ${cut(String(e.key ?? ''), 0, 60)}${e.alwaysActive ? ' (always active)' : ''}, ${len(e.content)}`));
+    lorePage(rd.lorebook ?? [], 'lore', e => e.alwaysActive ? ' (always active)' : '');
     if (rd.backgroundHTML) L.push(`background (${len(rd.backgroundHTML)}): HTML/CSS shown behind the chat`);
     if (rd.defaultVariables) L.push(`variables (${len(rd.defaultVariables)}): default variables, name=value lines`);
     if (rd.toggles) L.push(`toggles (${len(rd.toggles)}): toggle definitions`);
@@ -190,7 +218,7 @@ export function outline() {
             const lua = (t.effect ?? []).filter(e => e.type === 'triggerlua');
             L.push(`  ${b}.trigger.${i + 1} "${t.comment ?? ''}" type ${t.type}, effects: ${(t.effect ?? []).map(e => e.type).join(', ') || 'none'}${lua.length ? `; Lua: ${lua.map((e, k) => `${b}.trigger.${i + 1}.lua${lua.length > 1 ? '.' + (k + 1) : ''} (${len(e.code)})`).join(', ')}` : ''}`);
         });
-        (m.lorebook ?? []).forEach((e, i) => L.push(`  ${b}.lore.${i + 1} "${e.comment ?? ''}" keys: ${cut(String(e.key ?? ''), 0, 60)}, ${len(e.content)}`));
+        lorePage(m.lorebook ?? [], `${b}.lore`);
         if (m.backgroundEmbedding) L.push(`  ${b}.background (${len(m.backgroundEmbedding)})`);
     });
     return L.join('\n');
@@ -201,12 +229,13 @@ function readTool(path, offset = 0) {
     if (!r?.get) return `No such part: ${path}. Use the paths from the outline.`;
     const text = r.get();
     const from = Math.max(0, Number(offset) || 0);
-    let chunk = cut(text, from, from + READ_CHUNK);
+    const size = Math.min(READ_CHUNK, share(0.3, 3000));
+    let chunk = cut(text, from, from + size);
     if (r.kind === 'code') {
         const startLine = text.slice(0, from).split('\n').length;
         chunk = chunk.split('\n').map((l, k) => `${startLine + k}| ${l}`).join('\n');
     }
-    const more = from + READ_CHUNK < text.length ? `\n[continues: >>> read ${path} ${from + READ_CHUNK}]` : '';
+    const more = from + size < text.length ? `\n[continues: >>> read ${path} ${from + size}]` : '';
     return `${path}${from ? ` from ${from}` : ''} (${text.length} chars${r.kind === 'code' ? ', line numbers added for reference, they are not part of the text' : ''}${r.set ? '' : ', read only'}):\n${chunk}${more}`;
 }
 
@@ -243,19 +272,21 @@ function searchTool(query) {
     try { test = m ? new RegExp(m[1], m[2].replace('g', '') || 'i') : null; } catch (e) { return `Bad regex: ${e.message}`; }
     const lower = q.toLowerCase();
     const hits = [];
+    const max = curBudget <= SIZES.small ? 12 : curBudget <= SIZES.normal ? 20 : 40;
+    const before = curBudget <= SIZES.small ? 50 : 80, after = curBudget <= SIZES.small ? 70 : 100;
     for (const [path, text] of allParts()) {
         const lines = text.split('\n');
-        for (let i = 0; i < lines.length && hits.length < 40; i++) {
+        for (let i = 0; i < lines.length && hits.length < max; i++) {
             const line = lines[i];
             const at = test ? line.search(test) : line.toLowerCase().indexOf(lower);
             if (at < 0) continue;
             // a window around the match (long HTML lines would hide it otherwise)
-            const from = Math.max(0, at - 90), to = Math.min(line.length, at + Math.max(q.length, 20) + 110);
+            const from = Math.max(0, at - before), to = Math.min(line.length, at + Math.max(q.length, 20) + after);
             hits.push(`${path} line ${i + 1}: ${from > 0 ? '…' : ''}${cut(line, from, to).trim()}${to < line.length ? '…' : ''}`);
         }
-        if (hits.length >= 40) break;
+        if (hits.length >= max) break;
     }
-    return hits.length ? `Search "${q}" (${hits.length}${hits.length >= 40 ? '+' : ''} hits):\n${hits.join('\n')}` : `Search "${q}": no hits.`;
+    return hits.length ? `Search "${q}" (${hits.length >= max ? `first ${max} hits; search for something more specific to see others` : `${hits.length} hits`}):\n${hits.join('\n')}` : `Search "${q}": no hits.`;
 }
 
 async function errorsTool() {
@@ -398,7 +429,7 @@ How RisuAI bots work (as this extension runs them):
 - The background embedding is HTML/CSS shown behind the chat. Only messages near the screen are rendered; ids are shared by the whole page, so the same id repeated in many messages only works for the first one.
 
 You can't see the bot directly. To look at it, reply with tool lines only, one per line:
->>> outline
+>>> outline   (or: >>> outline lore 61, for the next page of a long lorebook)
 >>> read <path> [offset]
 >>> search <text or /regex/i>
 >>> errors
@@ -414,7 +445,7 @@ REPLACE:
 Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new (or module.N.regex.new…) with SET: and a JSON object.
 Modules (module.N…) are shared: one module can be on for many bots or for all chats, so an edit there changes all of them. Prefer fixing the bot itself; when the fix belongs in a module, say so clearly.
 
-Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
+Ask for only what you need: one or two lookups per round, short searches. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
 }
 
 const sessions = new Map(); // avatar → { messages: [{ role, content, ui? }], view: [] }
@@ -430,10 +461,17 @@ async function runTools(reply) {
     const out = [];
     for (const m of reply.matchAll(TOOL_RE)) {
         const [, cmd, rest] = m;
-        if (cmd === 'outline') out.push(outline());
+        if (cmd === 'outline') { const [sec, off] = rest.trim().split(/\s+/); out.push(outline(sec ?? '', off)); }
         else if (cmd === 'read') { const [path, off] = rest.trim().split(/\s+/); out.push(readTool(path, off)); }
         else if (cmd === 'search') out.push(searchTool(rest));
         else if (cmd === 'errors') out.push(await errorsTool());
+    }
+    // all results of one round share a cap, so one round can't blow up the request
+    const cap = share(0.6, 6000);
+    let total = out.reduce((n, r) => n + r.length, 0);
+    if (total > cap) {
+        const each = Math.max(1500, Math.floor(cap / out.length));
+        return out.map(r => r.length > each ? `${cut(r, 0, each)}\n[cut to keep the request small; read a smaller part or search for something more specific]` : r);
     }
     return out;
 }
@@ -449,35 +487,54 @@ function mergeRoles(messages) {
     return out;
 }
 
-/** Keeps the history within budget: old tool results go first. */
-function trimHistory(messages, budget = 90000) {
+/**
+ * Keeps the history within budget: old tool results go first (the newest one
+ * and the outline last), then old conversation turns are shortened.
+ */
+function trimHistory(messages, budget = SIZES.normal) {
     let total = messages.reduce((n, m) => n + m.content.length, 0);
-    for (const m of messages) {
-        if (total <= budget) break;
-        if (m.tool && m.content.length > 300) { total -= m.content.length - 40; m.content = '[older tool result removed to save space]'; }
+    if (total <= budget) return total;
+    const lastTool = messages.findLastIndex(m => m.tool);
+    const drop = (m) => { total -= m.content.length - 40; m.content = '[older tool result removed to save space; look it up again if needed]'; };
+    messages.forEach((m, i) => { if (total > budget && m.tool && i > 0 && i !== lastTool && m.content.length > 300) drop(m); });
+    if (total > budget && messages[0]?.tool && lastTool !== 0 && messages[0].content.length > 300) { total -= messages[0].content.length - 60; messages[0].content = '[outline removed to save space: >>> outline to see it again]'; }
+    // still too big: shorten old turns (not the last four messages)
+    for (let i = 0; i < messages.length - 4 && total > budget; i++) {
+        const m = messages[i];
+        if (m.content.length > 2000) { const keep = cut(m.content, 0, 1500); total -= m.content.length - keep.length - 20; m.content = `${keep}\n[…shortened]`; }
     }
+    // the newest tool result last of all
+    if (total > budget && lastTool > 0) {
+        const m = messages[lastTool];
+        const room = Math.max(3000, m.content.length - (total - budget));
+        if (room < m.content.length) { total -= m.content.length - room; m.content = `${cut(m.content, 0, room)}\n[cut to keep the request small]`; }
+    }
+    return total;
 }
 
 /**
  * One user turn: asks the model, runs the tools it asks for (up to 8 rounds),
  * and returns the final reply with its edit proposals.
  */
-export async function ask(avatar, text, { onStep, signal, retry = false } = {}) {
+export async function ask(avatar, text, { onStep, signal, retry = false, budget = 0, maxTokens = 0 } = {}) {
     const s = session(avatar);
     // Retrying: forget what the failed turn added (its question, tool rounds).
     if (retry && s.turnStart !== undefined) s.messages.length = s.turnStart;
+    curBudget = budgetChars(budget);
     if (!s.messages.length) s.messages.push({ role: 'user', content: `Outline of the bot:\n${outline()}`, tool: true });
     s.turnStart = s.messages.length;
     s.messages.push({ role: 'user', content: text });
-    const opts = { maxTokens: Number(getSettings().assistantMaxTokens) || 4000 };
+    const opts = { maxTokens: maxTokens || Number(getSettings().assistantMaxTokens) || 4000 };
     for (let round = 0; round < 8; round++) {
         if (signal?.aborted) throw new Error('Stopped.');
-        trimHistory(s.messages);
+        trimHistory(s.messages, curBudget);
+        const req = [{ role: 'system', content: systemPrompt() }, ...mergeRoles(s.messages)];
+        s.lastRequest = req.map(m => ({ role: m.role, chars: m.content.length }));
         let reply;
         try {
-            reply = String(await sendRisuRequest([{ role: 'system', content: systemPrompt() }, ...mergeRoles(s.messages)], 'assistant', opts) ?? '');
+            reply = String(await sendRisuRequest(req, 'assistant', opts) ?? '');
         } catch (e) {
-            throw Object.assign(new Error(e.message), { round });
+            throw Object.assign(new Error(e.message), { round, chars: req.reduce((n, m) => n + m.content.length, 0) });
         }
         reply = reply
             .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
@@ -520,7 +577,11 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
 <div class="risu-as-head">
   <i class="fa-solid fa-comments"></i><b>Bot assistant</b><span class="risu-as-sub">${esc(char.name)} · ${esc(modelName())}</span>
   <div class="risu-as-tools">
+    <select class="text_pole risu-as-size" title="How much of the bot the model gets per request. Smaller is cheaper and works with more providers.">
+      <option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option>
+    </select>
     <div class="menu_button menu_button_icon risu-as-inspect" title="Tap an element of the bot to inspect it"><i class="fa-solid fa-crosshairs"></i></div>
+    <div class="menu_button menu_button_icon risu-as-copylog" title="Copy this conversation (to share it when asking for help)"><i class="fa-solid fa-copy"></i></div>
     <div class="menu_button menu_button_icon risu-as-clear" title="Start a new conversation"><i class="fa-solid fa-broom"></i></div>
     <div class="menu_button menu_button_icon risu-as-close" title="Close (the conversation is kept)"><i class="fa-solid fa-xmark"></i></div>
   </div>
@@ -533,7 +594,7 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
 </div>`;
     document.body.append(panel);
     const log = panel.querySelector('.risu-as-log');
-    const input = panel.querySelector('textarea');
+    const input = panel.querySelector('.risu-as-input textarea');
     const attachBox = panel.querySelector('.risu-as-attach');
     let attached = attach;
     const showAttach = () => {
@@ -547,21 +608,47 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
     const renderEntry = (v) => {
         const div = document.createElement('div');
         div.className = `risu-as-msg risu-as-${v.kind}`;
-        if (v.kind === 'user') div.innerHTML = `${formatText(v.text)}${v.attached ? '<div class="risu-as-note"><i class="fa-solid fa-paperclip"></i> inspector report</div>' : ''}`;
+        if (v.kind === 'user') {
+            div.innerHTML = formatText(v.text);
+            if (v.attached) {
+                const d = document.createElement('details');
+                d.className = 'risu-as-note';
+                d.innerHTML = '<summary><i class="fa-solid fa-paperclip"></i> inspector report (tap to show)</summary>';
+                const ta = document.createElement('textarea');
+                ta.className = 'text_pole';
+                ta.readOnly = true;
+                ta.rows = 8;
+                ta.value = typeof v.attached === 'string' ? v.attached : '(not kept)';
+                d.append(ta);
+                div.append(d);
+            }
+        }
         else if (v.kind === 'step') div.innerHTML = `<i class="fa-solid fa-magnifying-glass"></i> ${esc(v.text)}`;
         else if (v.kind === 'error') {
             div.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(v.text)}`;
             if (v.retry && s.view.at(-1) === v) {
-                const b = document.createElement('div');
-                b.className = 'menu_button menu_button_icon risu-as-retry';
-                b.innerHTML = '<i class="fa-solid fa-rotate-right"></i><span>Retry</span>';
-                b.addEventListener('click', () => {
-                    if (busy) return;
-                    s.view.splice(s.view.indexOf(v), 1);
-                    div.remove();
-                    run(v.retry, true);
-                });
-                div.append(document.createElement('br'), b);
+                const row = document.createElement('div');
+                row.className = 'flex-container flexGap5 risu-as-retry';
+                const mk = (icon, label, budget, maxTokens = 0) => {
+                    const b = document.createElement('div');
+                    b.className = 'menu_button menu_button_icon';
+                    b.innerHTML = `<i class="fa-solid ${icon}"></i><span>${label}</span>`;
+                    b.addEventListener('click', () => {
+                        if (busy) return;
+                        // forget the failed attempt: its error and its lookup steps
+                        let i = s.view.indexOf(v);
+                        while (i > 0 && s.view[i - 1].kind === 'step') i--;
+                        s.view.splice(i, s.view.indexOf(v) - i + 1);
+                        log.innerHTML = '';
+                        s.view.forEach(renderEntry);
+                        run(v.retry, true, budget, maxTokens);
+                    });
+                    return b;
+                };
+                row.append(mk('fa-rotate-right', 'Retry', 0));
+                if (v.empty) row.append(mk('fa-brain', 'Retry with more room to answer', v.budget || 0, Math.max(16000, (v.maxTokens || 4000) * 2)));
+                if (!v.small) row.append(mk('fa-compress', 'Retry with a smaller request', Math.max(4000, Math.min(SIZES.small, Math.floor((v.chars || SIZES.normal) / 2)))));
+                div.append(row);
             }
         }
         else if (v.kind === 'assistant') {
@@ -610,12 +697,12 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         if (!text || busy) return;
         input.value = '';
         const full = attached ? `${text}\n\nInspector report:\n${attached}` : text;
-        const v = { kind: 'user', text, attached: !!attached };
+        const v = { kind: 'user', text, attached: attached || false };
         s.view.push(v); renderEntry(v);
         attached = null; showAttach();
         await run(full, false);
     };
-    async function run(full, retry) {
+    async function run(full, retry, budget = 0, maxTokens = 0) {
         busy = true;
         // an older Retry button can't be used once a new request starts
         log.querySelectorAll('.risu-as-retry').forEach(b => b.remove());
@@ -627,6 +714,8 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         try {
             const res = await ask(avatar, full, {
                 retry,
+                budget,
+                maxTokens,
                 onStep: (steps) => { for (const st of steps) { const sv = { kind: 'step', text: st }; s.view.push(sv); log.insertBefore(renderEntry(sv), thinking); } scroll(); },
             });
             const av = { kind: 'assistant', text: res.text, edits: res.edits };
@@ -635,11 +724,17 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             renderEntry(av);
         } catch (e) {
             thinking.remove();
-            const hint = /internal server error|\b500\b|\{"error":true\}/i.test(e.message)
-                ? ' SillyTavern\'s server reported a failure without details: the provider may have answered with an error, or SillyTavern couldn\'t read the reply (its terminal window usually says which). If your provider shows the tokens as used, the model did generate a reply.'
+            const is500 = /internal server error|\b500\b|\{"error":true\}/i.test(e.message);
+            const size = e.chars ? ` The request was ${Math.round(e.chars / 1000)}k characters.` : '';
+            const empty = /no message generated|empty (reply|response)/i.test(e.message);
+            const usedTokens = maxTokens || Number(getSettings().assistantMaxTokens) || 4000;
+            const hint = empty
+                ? ` The model sent back an empty reply. Two usual causes: a thinking model used its whole reply length (${usedTokens} tokens) on thinking about the bot text it looked up, or a content filter blocked the reply. Try "Retry with more room to answer"; if that fails too, try a smaller request or another model.`
+                : is500
+                ? ' The provider (or your proxy) answered with an error and gave no reason. The usual causes are a request that is too big for it, or a content filter refusing the bot text the assistant looked up. Try "Retry with a smaller request", or another model or provider for the assistant (Aux models → Bot assistant).'
                 : '';
             const step = e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : '';
-            const ev = { kind: 'error', text: `The request failed${step}: ${e.message}.${hint}`, retry: full };
+            const ev = { kind: 'error', text: `The request failed${step}: ${e.message}.${size}${hint}`, retry: full, chars: e.chars, small: budget > 0 && budget <= 4000, empty, budget, maxTokens: usedTokens };
             s.view.push(ev);
             busy = false;
             renderEntry(ev);
@@ -652,6 +747,24 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
     panel.querySelector('.risu-as-close').addEventListener('click', () => { panel.remove(); panel = null; });
     panel.querySelector('.risu-as-clear').addEventListener('click', () => { sessions.delete(avatar); openAssistant(); });
     panel.querySelector('.risu-as-unattach').addEventListener('click', () => { attached = null; showAttach(); });
+    const sizeSel = panel.querySelector('.risu-as-size');
+    sizeSel.value = SIZES[getSettings().assistantContextChars] ? getSettings().assistantContextChars : 'normal';
+    sizeSel.addEventListener('change', () => { getSettings().assistantContextChars = sizeSel.value; saveSettings(); });
+    panel.querySelector('.risu-as-copylog').addEventListener('click', async () => {
+        const text = conversationLog(s, char.name);
+        if (await copyText(text)) { globalThis.toastr?.success('Conversation copied.', 'Bot assistant'); return; }
+        // copying is blocked (e.g. SillyTavern opened over plain http on a phone): show it to select by hand
+        const c = globalThis.SillyTavern?.getContext?.();
+        const ta = document.createElement('textarea');
+        ta.className = 'text_pole';
+        ta.readOnly = true;
+        ta.rows = 16;
+        ta.style.width = '100%';
+        ta.value = text;
+        const box = document.createElement('div');
+        box.append(Object.assign(document.createElement('div'), { textContent: 'Your browser blocked copying. Select the text below and copy it.' }), ta);
+        c?.callGenericPopup?.(box, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close' });
+    });
     panel.querySelector('.risu-as-inspect').addEventListener('click', () => import('./inspect.js').then(m => m.startInspect()));
     // drag by the header (desktop)
     const head = panel.querySelector('.risu-as-head');
@@ -666,4 +779,20 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
     input.focus();
 }
 
-export const _test = { sessions, systemPrompt, readTool, searchTool, trimHistory };
+/** Plain-text transcript, with the size of the last request, for sharing. */
+export function conversationLog(s, name = '') {
+    const L = [`Bot assistant conversation${name ? ` about "${name}"` : ''} (RisuAI Compatibility)`];
+    for (const v of s.view) {
+        if (v.kind === 'user') { L.push(`\n[you] ${v.text}`); if (typeof v.attached === 'string') L.push(`[inspector report]\n${v.attached}`); }
+        else if (v.kind === 'step') L.push(`[looked up] ${v.text}`);
+        else if (v.kind === 'error') L.push(`[error] ${v.text}`);
+        else if (v.kind === 'assistant') { L.push(`\n[assistant] ${v.text}`); for (const e of v.edits ?? []) L.push(`[edit ${e.path}${e.state ? `, ${e.state}` : ''}]`); }
+    }
+    if (s.lastRequest) {
+        const total = s.lastRequest.reduce((n, m) => n + m.chars, 0);
+        L.push(`\nLast request: ${s.lastRequest.length} messages, ${total} characters (${s.lastRequest.map(m => `${m.role} ${m.chars}`).join(', ')})`);
+    }
+    return L.join('\n');
+}
+
+export const _test = { sessions, systemPrompt, readTool, searchTool, trimHistory, outline, runTools, conversationLog, setBudget: (n) => { curBudget = n; } };

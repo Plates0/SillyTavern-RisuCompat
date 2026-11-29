@@ -230,6 +230,22 @@ assistant** slot under Auxiliary models, or your main connection. The
 conversation stays open per bot until you reload the page. It reads code
 rather than running it, so pair it with the inspector's "Run it and watch".
 
+The size picker in the panel's header (Small, Normal, Large) sets how much of
+the bot goes into each request. Long lorebooks are listed a page at a time,
+searches return a limited number of hits, and older lookups are dropped first.
+If a request fails, the error shows how big it was. **Retry with a smaller
+request** sends less. A bare "Internal Server Error" usually means the provider
+or proxy refused the request: it was too big for it, or a content filter
+objected to the bot text. "No message generated" means the reply came back
+empty: often a thinking model used its whole reply length on thinking, so
+**Retry with more room to answer** asks for a longer reply. The copy button in the header copies the
+conversation, so you can share it when asking for help.
+
+The inspector's **Copy report** also works when SillyTavern is opened over
+plain http (for example on a phone on your home network). If the browser
+still blocks copying, the report text opens under the buttons, ready to
+select.
+
 ## Deleting bots
 
 Deleting a character in SillyTavern removes its card, which holds the

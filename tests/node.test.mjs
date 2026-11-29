@@ -737,6 +737,62 @@ test('bot assistant: outline, read, search, edits, tool loop', async () => {
     }
 });
 
+test('bot assistant: requests stay small (paging, caps, trimming, smaller retry)', async () => {
+    const as = await import(new URL('st/assistant.js', EXT));
+    const lore = Array.from({ length: 150 }, (_, i) => ({ key: `k${i}`, comment: `Entry ${i + 1}`, content: '가'.repeat(3000), mode: 'normal' }));
+    setupCharacter({ lorebook: lore, triggers: [{ comment: 't', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code: 'x = 1\n'.repeat(5000) }] }] }, []);
+    // a long lorebook is paged in the outline
+    const o = as.outline();
+    assert.match(o, /lore\.60 "Entry 60"/); assert.doesNotMatch(o, /lore\.61 /);
+    assert.match(o, /\[90 more entries: >>> outline lore 61\]/);
+    const page = await as._test.runTools('>>> outline lore 61');
+    assert.match(page[0], /lore entries 61-150 of 150/); assert.match(page[0], /lore\.150 "Entry 150"/);
+    // one round's results share a cap
+    as._test.setBudget(as.SIZES.small);
+    const big = await as._test.runTools('>>> read lore.1.content\n>>> read lore.2.content\n>>> read trigger.1.lua\n>>> search 가가');
+    const total = big.reduce((n, r) => n + r.length, 0);
+    assert.ok(total < as.SIZES.small, `round results ${total} chars`);
+    assert.match(as._test.searchTool('x = 1'), /first 12 hits/);
+    // history trimming keeps the newest tool result and drops older ones first
+    const msgs = [
+        { role: 'user', content: 'Outline\n' + 'o'.repeat(5000), tool: true },
+        { role: 'user', content: 'question' },
+        { role: 'assistant', content: '>>> read lore.1' },
+        { role: 'user', content: 'Tool results:\n' + 'a'.repeat(20000), tool: true },
+        { role: 'assistant', content: '>>> read lore.2' },
+        { role: 'user', content: 'Tool results:\n' + 'b'.repeat(12000), tool: true },
+    ];
+    const n = as._test.trimHistory(msgs, 15000);
+    assert.ok(n <= 15000, `trimmed to ${n}`);
+    assert.match(msgs[3].content, /older tool result removed/);
+    assert.match(msgs[5].content, /^Tool results:\nb/);
+    // a failed request reports its size; "smaller" retries send less
+    const savedGen = ctx.generateRaw;
+    const sizes = [];
+    ctx.generateRaw = async ({ prompt }) => {
+        const chars = prompt.reduce((k, m) => k + m.content.length, 0);
+        sizes.push(chars);
+        if (!prompt.at(-1).content.startsWith('Tool results')) return '>>> read trigger.1.lua\n>>> read lore.5.content\n>>> search 가';
+        if (chars > 12000) throw new Error('Internal Server Error');
+        return 'Done.';
+    };
+    try {
+        const settings = (await import(new URL('st/settings.js', EXT))).getSettings();
+        settings.assistantContextChars = 'large';
+        const err = await as.ask('Aria.png', 'Why?').catch(e => e);
+        assert.equal(err.message, 'Internal Server Error'); assert.equal(err.round, 1); assert.ok(err.chars > 12000);
+        const res = await as.ask('Aria.png', 'Why?', { retry: true, budget: 8000 });
+        assert.equal(res.text, 'Done.');
+        assert.ok(sizes.at(-1) < 12000, `smaller retry sent ${sizes.at(-1)} chars`);
+        const log = as.conversationLog(as._test.sessions.get('Aria.png'), 'Aria');
+        assert.match(log, /Last request: \d+ messages, \d+ characters/);
+        settings.assistantContextChars = 'normal';
+    } finally {
+        ctx.generateRaw = savedGen;
+        as._test.sessions.clear();
+    }
+});
+
 test('the extension\'s own requests are not touched by its prompt hooks', async () => {
     const rt = await import(new URL('st/runtime.js', EXT));
     const aux = await import(new URL('st/auxmodels.js', EXT));

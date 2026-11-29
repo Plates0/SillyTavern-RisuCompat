@@ -20,7 +20,8 @@ export const DEFAULTS = Object.freeze({
     translateTarget: 'English', // bot translator: target language
     translateMaxTokens: 8000,   // bot translator: max reply tokens per request
     translateBatchChars: 3500,  // bot translator: characters of text per request
-    assistantMaxTokens: 4000,   // bot assistant: max reply tokens
+    assistantMaxTokens: 4000,
+    assistantContextChars: 'normal', // bot assistant request size: small | normal | large   // bot assistant: max reply tokens
     translateConcurrency: 3,    // bot translator: requests at once      // offer to delete a deleted bot's assets/expressions
     uploadSprites: true,        // also register emotion images as ST expressions
     syncExpressions: true,      // @@emo → /expression-set
