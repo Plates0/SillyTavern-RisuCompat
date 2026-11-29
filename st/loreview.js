@@ -79,12 +79,39 @@ export function buildLoreReport(res, greetingOff = 0, resolved = null) {
             always: !!w.always,
             forced: w.forced && w.forced !== 'none' ? w.forced : '',
             matches,
-            preview: text.length > PREVIEW ? text.slice(0, PREVIEW) + '…' : text,
+            // the entry as written, and what was sent after macros and variables ran
+            fullText: capText(text),
+            sentText: resolved?.has(a) ? capText(String(resolved.get(a) ?? '')) : null,
             probe: resolved?.has(a) ? probeOf(resolved.get(a)) : null,
         };
     });
     const used = entries.filter(e => e.state === 'injected').reduce((n, e) => n + e.tokens, 0);
     return { at: Date.now(), budget: res?.__budget ?? null, used, entries };
+}
+
+const TEXT_CAP = 20000;
+function capText(t) { return t.length > TEXT_CAP ? t.slice(0, TEXT_CAP) + `\n… (${t.length - TEXT_CAP} more characters)` : t; }
+
+/** Full texts are kept on the last few replies only, so chat files stay small. */
+const KEEP_FULL = 5;
+function trimReport(r) {
+    if (!r?.entries || r.trimmed) return;
+    for (const e of r.entries) {
+        if (e.fullText !== undefined && e.preview === undefined) e.preview = e.fullText.length > PREVIEW ? e.fullText.slice(0, PREVIEW) + '…' : e.fullText;
+        delete e.fullText;
+        delete e.sentText;
+    }
+    r.trimmed = true;
+}
+export function trimOldLoreReports(chat = ctx().chat) {
+    let kept = 0;
+    for (let i = (chat?.length ?? 0) - 1; i >= 0; i--) {
+        const m = chat[i];
+        const reports = [m?.extra?.risu_lore, ...(m?.swipe_info ?? []).map(sw => sw?.extra?.risu_lore)].filter(Boolean);
+        if (!reports.length) continue;
+        if (kept++ < KEEP_FULL) continue;
+        reports.forEach(trimReport);
+    }
 }
 
 export function setLastLoreReport(r) { lastLoreReport = r; }
@@ -96,6 +123,7 @@ export function attachLoreReport(stMsg) {
     stMsg.extra.risu_lore = lastLoreReport;
     const sw = stMsg.swipe_info?.[stMsg.swipe_id ?? 0];
     if (sw) { sw.extra ??= {}; sw.extra.risu_lore = lastLoreReport; }
+    try { trimOldLoreReports(); } catch { }
     return true;
 }
 
@@ -163,9 +191,23 @@ function entryHtml(e, children, depth) {
 <details><summary><span class="risu-lore-name">${depth ? '<i class="fa-solid fa-arrow-turn-up fa-rotate-90"></i> ' : ''}${esc(e.name)}</span>
 <span class="risu-lore-tag">${esc(e.where)}</span><span class="risu-lore-tag">${e.tokens} tok</span>${badge}
 <div class="risu-lore-why">${reason(e)}</div>${deliveryLine(e)}</summary>
-<pre class="risu-lore-content">${esc(e.preview)}</pre></details>
+${textsHtml(e)}</details>
 ${kids.length ? `<ul class="risu-lore-tree">${kids.map(k => entryHtml(k, children, depth + 1)).join('')}</ul>` : ''}
 </li>`;
+}
+
+function textsHtml(e) {
+    if (e.fullText === undefined) {
+        // older replies keep only the start of the text
+        return `<pre class="risu-lore-content">${esc(e.preview ?? '')}</pre><small class="risu-lore-note">The full text is kept for the last ${KEEP_FULL} replies only.</small>`;
+    }
+    const sent = e.sentText == null
+        ? `<div class="risu-lore-note">${e.state === 'merged' ? 'Sent as part of the entry it was merged into.' : 'Not sent to the AI: ' + (e.state === 'budget' ? 'over the token budget.' : e.state === 'dropped' ? 'the entry it should go into wasn\'t active.' : 'it goes in through a {{position}} slot.')}</div>`
+        : e.sentText === e.fullText
+            ? `<pre class="risu-lore-content">${esc(e.sentText)}</pre><small class="risu-lore-note">Same as the entry text: nothing in it changed.</small>`
+            : `<pre class="risu-lore-content">${esc(e.sentText)}</pre>`;
+    return `<details class="risu-lore-sub" open><summary>Entry text (as written)</summary><pre class="risu-lore-content">${esc(e.fullText)}</pre></details>
+<details class="risu-lore-sub"><summary>Sent to the AI (macros run, variables filled in)</summary>${sent}</details>`;
 }
 
 function phiHtml(phi) {

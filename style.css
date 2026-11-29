@@ -457,3 +457,6 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-hub-help-on { background: rgba(255, 255, 255, .15); }
 .risu-as-quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .risu-as-quick .menu_button { width: auto; margin: 0; padding: 3px 8px; font-size: .85em; }
+.risu-lore-sub { margin-top: 6px; }
+.risu-lore-sub > summary { cursor: pointer; font-size: .85em; opacity: .85; }
+.risu-lore-note { display: block; font-size: .8em; opacity: .7; margin-top: 3px; }

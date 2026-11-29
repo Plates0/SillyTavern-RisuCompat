@@ -142,7 +142,11 @@ why each entry activated: the key and the message it matched in, "always
 active", or the entry it was pulled in from by recursive scanning. Entries
 activated by recursion are nested under that entry. Entries that matched but
 didn't fit the token budget are listed greyed out. Tap an entry to see its
-text. **Lorebook** in the RisuAI hub opens the latest one.
+full text as written, and below it **Sent to the AI**: the same text after
+its macros ran, with `{{roll}}` and `{{random}}` showing what they picked and
+variables their values at that moment. Full texts are kept for the last 5
+replies (older replies show the start of each entry), so chat files stay
+small. **Lorebook** in the RisuAI hub opens the latest one.
 
 The popup also checks the prompt as it was sent to the model. Each entry
 says whether it was found in it and in which message, and the bottom line

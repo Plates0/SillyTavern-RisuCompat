@@ -325,6 +325,25 @@ test('lorebook inspector: why each entry activated, recursion parents, budget', 
     assert.ok(lv.attachLoreReport(msg));
     assert.equal(JSON.parse(JSON.stringify(msg)).extra.risu_lore.entries.length, 4);
     assert.ok(msg.swipe_info[0].extra.risu_lore);
+    {   // full entry text and what was sent (macros run)
+        const castle = res.actives.find(a => a.source === 'Castle');
+        const resolved = new Map([[castle, 'The castle has a moat and a dragon. Rolled: 4']]);
+        const r2 = lv.buildLoreReport(res, 1, resolved);
+        const c2 = r2.entries.find(e => e.name === 'Castle');
+        assert.equal(c2.fullText, 'The castle has a moat and a dragon.');
+        assert.equal(c2.sentText, 'The castle has a moat and a dragon. Rolled: 4');
+        const h2 = lv.renderLoreReport(r2);
+        assert.match(h2, /Entry text \(as written\)[\s\S]*Sent to the AI[\s\S]*Rolled: 4/);
+        assert.match(h2, /Not sent to the AI: over the token budget/);
+        // only the last few replies keep full texts
+        const chat = Array.from({ length: 8 }, () => ({ mes: 'x', extra: { risu_lore: structuredClone(r2) } }));
+        lv.trimOldLoreReports(chat);
+        assert.ok(chat[7].extra.risu_lore.entries[0].fullText !== undefined);
+        assert.ok(chat[3].extra.risu_lore.entries[0].fullText !== undefined);
+        assert.equal(chat[2].extra.risu_lore.entries[0].fullText, undefined);
+        assert.ok(chat[2].extra.risu_lore.trimmed && typeof chat[2].extra.risu_lore.entries[0].preview === 'string');
+        assert.match(lv.renderLoreReport(chat[0].extra.risu_lore), /kept for the last 5 replies/);
+    }
 });
 
 test('runtime: input/output hooks and interceptor', async () => {
