@@ -76,7 +76,7 @@ the separate wand menu items.
 **Variables** in the RisuAI hub lists the bot's variables in the open chat
 (gold, affection, whether a menu is open…) next to the bot's defaults. Change
 values, put one back to its default or add one, then press **Save**: it says
-how many changes it saved (closing the window saves unsaved changes too).
+how many changes it saved (closing the window with unsaved changes asks whether to leave them).
 **Reset all** puts everything back to the defaults. Scripts, the display and SillyTavern's `{{getvar}}` see the
 change right away. Handy when a button seems to do nothing: you can see
 whether anything changed.

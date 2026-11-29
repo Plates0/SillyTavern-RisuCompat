@@ -155,6 +155,12 @@ export async function openVariables() {
         try { await writeVariables(set.map(r => [r.name, null])); pending.clear(); showPending('✓ Reset to the defaults'); } catch (e) { globalThis.toastr?.error(e.message ?? String(e), 'RisuAI variables'); }
         draw();
     });
-    // closing with unsaved changes saves them, so nothing is lost by accident
-    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close', allowVerticalScrolling: true, onClosing: async () => { if (pending.size) await saveAll(); return true; } });
+    // closing with unsaved changes asks first: leave them, or go back and save
+    const onClosing = async () => {
+        if (!pending.size) return true;
+        const n = pending.size;
+        const leave = await c.callGenericPopup(`You have ${n} unsaved change${n === 1 ? '' : 's'}. Leave without saving?`, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Leave without saving', cancelButton: 'Go back' });
+        return !!leave;
+    };
+    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close', allowVerticalScrolling: true, onClosing });
 }
