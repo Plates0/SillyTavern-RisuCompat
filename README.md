@@ -215,9 +215,11 @@ times quicker than a reasoning model.
 
 **Inspect** in the RisuAI hub: tap any element of a bot's
 message or background, and instead of running, it shows what it's wired to:
-- **risu-trigger buttons:** the trigger it calls and whether one with that
-  name exists, with similar names when it doesn't. It also says when that
-  trigger isn't of type "manual", which buttons need.
+- **risu-trigger buttons:** the trigger it calls and whether a manual trigger
+  or a Lua function with that name exists (RisuAI calls the Lua function of
+  that name too, including functions built in a loop like
+  `_G["shop_buy_" .. i]`), with similar names when neither does. It also says
+  when the trigger isn't of type "manual", which buttons need.
 - **risu-btn buttons:** whether a Lua `onButtonClick` handles it.
 - **Labels, links and form fields:** for CSS tab or checkbox tricks, a
   warning when the same id exists in several messages. Only the first copy
@@ -238,7 +240,8 @@ toggles, variables, and the active modules) and search it. It also sees the
 extension's recent errors and the last inspector report. Ask it why
 something doesn't work, or to change something.
 
-Changes come as proposals with a before/after diff. Nothing changes until
+Under its latest answer are quick follow-ups: **Continue**, **Propose a
+fix**, **Sum it up** and **Check again**. Changes come as proposals with a before/after diff. Nothing changes until
 you press **Apply**, and every applied change has **Undo**. Modules are
 shared between bots, so a module edit says who else uses it (for example
 "on for all chats" or "used by 3 bots") before you apply it. It uses the **Bot

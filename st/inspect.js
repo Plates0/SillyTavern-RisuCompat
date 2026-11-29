@@ -49,6 +49,26 @@ function editDistance(a, b) {
     return d[a.length][b.length];
 }
 
+const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Lua functions a risu-trigger name would call: defined by name
+ * (function NAME, NAME = function, _G["NAME"] = ...) or built in code
+ * (_G["shop_buy_" .. i] = ...).
+ */
+export function luaFunctionFor(name) {
+    const exact = [], built = [];
+    const n = reEsc(name);
+    const defRe = new RegExp(`(?:^|[^\\w.:])function\\s+(?:_G\\.)?${n}\\s*\\(|(?:^|[^\\w.:])(?:_G\\.)?${n}\\s*=\\s*function\\b|_G\\s*\\[\\s*(["'])${n}\\1\\s*\\]\\s*=`, 'm');
+    for (const c of luaCodes()) {
+        if (defRe.test(c.code)) { exact.push(c.where); continue; }
+        for (const m of c.code.matchAll(/_G\s*\[\s*(["'])([^"'\n]*)\1\s*\.\.[^\]\n]*\]\s*=/g)) {
+            if (m[2] && name.startsWith(m[2])) { built.push({ where: c.where, pattern: `"${m[2]}…"` }); break; }
+        }
+    }
+    return { exact, built };
+}
+
 /** Names that look like a typo or a variant of `name`. */
 function closest(name, names) {
     const norm = (s) => String(s).toLowerCase().replace(/\s+/g, '');
@@ -74,11 +94,17 @@ export function analyze(el) {
             const trig = allTriggers();
             const same = trig.filter(x => (x.t.comment ?? '') === name);
             const manual = same.filter(x => x.t.type === 'manual');
+            // RisuAI also runs every Lua trigger with the button's name as the
+            // mode, which calls the Lua global function of that name.
+            const luaFn = luaFunctionFor(name);
             if (manual.length) add('ok', `Found: ${manual.map(x => x.where).join(', ')}.`);
+            if (luaFn.exact.length) add('ok', `Handled by Lua: ${luaFn.exact.map(x => `function "${name}" in ${x}`).join(', ')}. RisuAI calls the Lua function with the button's name.`);
+            else if (luaFn.built.length && !manual.length) add('ok', `Probably handled by Lua: ${luaFn.built.map(x => `${x.where} builds functions named ${x.pattern}`).join('; ')}. RisuAI calls the Lua function with the button's name; "Run it and watch" shows whether it exists when the button is used.`);
+            if (manual.length || luaFn.exact.length || luaFn.built.length) { /* found */ }
             else if (same.length) add('error', `A trigger named "${name}" exists (${same.map(x => `${x.where}, type "${x.t.type}"`).join('; ')}), but buttons only run triggers of type "manual". In RisuAI it wouldn't run either.`);
             else {
                 const near = closest(name, trig.map(x => x.t.comment ?? '').filter(Boolean));
-                add('error', `No trigger is named "${name}". ${near.length ? `Similar names: ${near.map(x => `"${x}"`).join(', ')}.` : `This bot has ${trig.length} trigger(s).`} A translated or edited bot may have renamed it.`);
+                add('error', `No trigger or Lua function is named "${name}". ${near.length ? `Similar names: ${near.map(x => `"${x}"`).join(', ')}.` : `This bot has ${trig.length} trigger(s).`} A translated or edited bot may have renamed it.`);
             }
             const lua = manual.flatMap(x => (x.t.effect ?? []).filter(e => e.type === 'triggerlua'));
             if (lua.length) add('info', 'That trigger runs Lua: errors show up when you press "Run it and watch".');

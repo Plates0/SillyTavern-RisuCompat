@@ -794,6 +794,18 @@ test('bot assistant: requests stay small (paging, caps, trimming, smaller retry)
     }
 });
 
+test('inspector: risu-trigger names handled by Lua functions', async () => {
+    const ins = await import(new URL('st/inspect.js', EXT));
+    setupCharacter({ triggers: [{ comment: 'main', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code: '_G["shop_hide"] = function(id)\n  setChatVar(id, "shop", "0")\nend\nfunction inv_hide(id) end\nfor i = 1, 3 do\n  _G["shop_buy_core_" .. i] = function(id) end\nend' }] }] }, []);
+    assert.deepEqual(ins.luaFunctionFor('shop_hide').exact.length, 1);
+    assert.deepEqual(ins.luaFunctionFor('inv_hide').exact.length, 1);
+    const built = ins.luaFunctionFor('shop_buy_core_2');
+    assert.equal(built.exact.length, 0); assert.equal(built.built.length, 1); assert.match(built.built[0].pattern, /shop_buy_core_/);
+    const none = ins.luaFunctionFor('nothing_here');
+    assert.equal(none.exact.length + none.built.length, 0);
+    assert.equal(ins.luaFunctionFor('hide').exact.length, 0, 'only whole names count');
+});
+
 test('the extension\'s own requests are not touched by its prompt hooks', async () => {
     const rt = await import(new URL('st/runtime.js', EXT));
     const aux = await import(new URL('st/auxmodels.js', EXT));

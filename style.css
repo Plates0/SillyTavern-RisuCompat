@@ -447,3 +447,5 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-hub-help-row > i { width: 1.4em; text-align: center; margin-top: 2px; opacity: .85; }
 .risu-hub-help-row b { display: block; margin-bottom: 2px; }
 .risu-hub-help-on { background: rgba(255, 255, 255, .15); }
+.risu-as-quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.risu-as-quick .menu_button { width: auto; margin: 0; padding: 3px 8px; font-size: .85em; }

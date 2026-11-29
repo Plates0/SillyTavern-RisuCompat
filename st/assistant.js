@@ -440,7 +440,7 @@ function systemPrompt() {
 How RisuAI bots work (as this extension runs them):
 - Card text uses CBS macros like {{getvar::x}}, {{setvar::x::1}}, {{#if ...}}...{{/if}}.
 - Regex scripts: "in" is a pattern, "out" its replacement; type editinput (user text), editoutput (model reply), editprocess (prompt), editdisplay (what is shown only). Display regex often builds HTML/CSS status panels.
-- Triggers run on start/input/output/display/request or "manual". A button with risu-trigger="NAME" runs the manual trigger whose comment is NAME (risu-id passes {{trigger_id}}). risu-btn="X" calls the Lua function onButtonClick; forms with risu-form call onFormSubmit. Scripts and onclick in HTML are removed, so other interactivity must be CSS (:checked, :hover, <details>).
+- Triggers run on start/input/output/display/request or "manual". A button with risu-trigger="NAME" runs the manual trigger whose comment is NAME, and also runs every Lua trigger with NAME as the mode, which calls the Lua global function NAME(triggerId) if it exists (e.g. function NAME(id) or _G["NAME"] = function, also built in loops like _G["shop_" .. i]). risu-id passes {{trigger_id}}. risu-btn="X" calls the Lua function onButtonClick; forms with risu-form call onFormSubmit. Scripts and onclick in HTML are removed, so other interactivity must be CSS (:checked, :hover, <details>).
 - Lua (Lua 5.4) uses RisuAI's API (getChatVar/setChatVar, listenEdit, alertNormal...).
 - The background embedding is HTML/CSS shown behind the chat. Only messages near the screen are rendered; ids are shared by the whole page, so the same id repeated in many messages only works for the first one.
 
@@ -461,7 +461,7 @@ REPLACE:
 Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new (or module.N.regex.new…) with SET: and a JSON object.
 Modules (module.N…) are shared: one module can be on for many bots or for all chats, so an edit there changes all of them. Prefer fixing the bot itself; when the fix belongs in a module, say so clearly.
 
-Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
+Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. If you want to look something up, put the tool lines in that same reply: don't announce a lookup and stop. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
 }
 
 const sessions = new Map(); // avatar → { messages: [{ role, content, ui? }], view: [] }
@@ -729,9 +729,29 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
         else if (v.kind === 'assistant') {
             div.innerHTML = formatText(v.text.replace(EDIT_RE, '').trim() || (v.edits?.length ? 'Proposed changes:' : '(no answer)'));
             for (const e of v.edits ?? []) div.append(editCard(e));
+            if (s.view.at(-1) === v && s.view.length > 1) div.append(quickReplies(v));
         }
         log.append(div);
         return div;
+    };
+    // one-tap follow-ups under the latest answer
+    const quickReplies = (v) => {
+        const row = document.createElement('div');
+        row.className = 'risu-as-quick';
+        const opts = [
+            ['fa-forward', 'Continue', 'Continue.'],
+            ...(v.edits?.length ? [] : [['fa-wrench', 'Propose a fix', 'Propose the fix as edits I can apply.']]),
+            ['fa-list', 'Sum it up', 'Sum up briefly what you found and what to do.'],
+            ['fa-magnifying-glass', 'Check again', 'Double-check this by reading the relevant code again, then tell me if anything changes.'],
+        ];
+        for (const [icon, label, text] of opts) {
+            const b = document.createElement('div');
+            b.className = 'menu_button menu_button_icon';
+            b.innerHTML = `<i class="fa-solid ${icon}"></i><span>${label}</span>`;
+            b.addEventListener('click', () => { if (busy) return; row.remove(); input.value = text; send(); });
+            row.append(b);
+        }
+        return row;
     };
     const editCard = (e) => {
         const card = document.createElement('div');
@@ -780,7 +800,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
     async function run(full, retry, budget = 0, maxTokens = 0) {
         busy = true;
         // an older Retry button can't be used once a new request starts
-        log.querySelectorAll('.risu-as-retry').forEach(b => b.remove());
+        log.querySelectorAll('.risu-as-retry, .risu-as-quick').forEach(b => b.remove());
         const thinking = document.createElement('div');
         thinking.className = 'risu-as-msg risu-as-step';
         thinking.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Thinking…';
