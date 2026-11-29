@@ -494,6 +494,47 @@ export async function openPerformanceReport() {
     await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close' });
 }
 
+/*
+ * Captures warning toasts and console warnings with where they came from, so
+ * a stray warning (e.g. from a slash command another script runs) can be
+ * traced to its source from Diagnostics.
+ */
+const recentWarnings = [];
+function callerFrames() {
+    const stack = String(new Error().stack ?? '').split('\n').slice(2);
+    const files = [];
+    for (const line of stack) {
+        const m = line.match(/(https?:\/\/[^\s)]+?):\d+:\d+/);
+        if (!m) continue;
+        let p = m[1];
+        try { p = decodeURIComponent(new URL(p).pathname); } catch { }
+        if (p.includes('/st/ui.js') || p.includes('toastr')) continue;
+        if (!files.includes(p)) files.push(p);
+        if (files.length >= 6) break;
+    }
+    return files;
+}
+function noteWarning(kind, args) {
+    try {
+        const text = args.map(a => (typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch { return String(a); } })())).join(' ').slice(0, 400);
+        const same = recentWarnings.find(w => w.kind === kind && w.text === text);
+        if (same) { same.count++; same.at = new Date().toLocaleTimeString(); return; }
+        recentWarnings.push({ kind, text, count: 1, from: callerFrames(), at: new Date().toLocaleTimeString() });
+        if (recentWarnings.length > 12) recentWarnings.shift();
+    } catch { }
+}
+const origWarn = console.warn.bind(console);
+console.warn = (...args) => { noteWarning('console', args); origWarn(...args); };
+function hookToastr() {
+    const t = globalThis.toastr;
+    if (!t?.warning || t.warning.__risuHooked) return;
+    const orig = t.warning.bind(t);
+    t.warning = (...args) => { noteWarning('toast', args); return orig(...args); };
+    t.warning.__risuHooked = true;
+}
+hookToastr();
+setTimeout(hookToastr, 3000);
+
 async function openDiagnostics() {
     const c = ctx();
     const char = getCurrentSTCharacter();
@@ -531,6 +572,7 @@ async function openDiagnostics() {
     const rendered = document.querySelectorAll('#chat .mes_text.risu-rendered').length;
     add('Messages rendered by RisuAI pipeline', `${rendered} / ${document.querySelectorAll('#chat .mes').length}`);
     add('Recent errors', recentErrors.length ? '\n  ' + recentErrors.join('\n  ') : 'none');
+    add('Recent warnings', recentWarnings.length ? '\n  ' + recentWarnings.map(w => `[${w.at}] ${w.kind}${w.count > 1 ? ` ×${w.count}` : ''}: ${w.text}${w.from.length ? `\n      from: ${w.from.join(' ← ')}` : ''}`).join('\n  ') : 'none');
     lines.push('', '--- Performance ---', perfReport([...botStats(), ...pageWeightLines()]));
     const text = lines.join('\n');
     const wrap = document.createElement('div');
