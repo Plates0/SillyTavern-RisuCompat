@@ -12,6 +12,7 @@ export const DEFAULTS = Object.freeze({
     lorebookEngine: true,       // Risu lorebook engine (decorators, @@depth ...)
     backgroundEmbedding: true,
     fixedUI: true,
+    fitScreen: true,            // phones: keep floating bot UI between the top bar and the browser's toolbars
     showEditorButton: true,     // pencil button next to the chat input
     showBusyIndicator: true,    // spinner while RisuAI work keeps the page busy
     showLoreButton: true,       // book button on messages: which lorebook entries were used

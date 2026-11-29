@@ -228,8 +228,10 @@ message or background, and instead of running, it shows what it's wired to:
   else, and `pointer-events: none`.
 
 **Run it and watch** then clicks it for real and lists the errors and warnings
-it caused and which variables changed. **Ask the bot assistant** hands the
-report over.
+it caused and which variables changed. It also says whether any message's
+text changed, whether the element's message was redrawn with different HTML,
+and which checkboxes or radio buttons (the state that CSS tricks use) were
+checked before and after. **Ask the bot assistant** hands the report over.
 
 ## Bot assistant
 
@@ -371,6 +373,15 @@ copy `dist/index.js` and `dist/glue.wasm` from the
   again when its text, the chat variables or the card change. A floating UI
   placed inside an old message, rather than in the background embedding,
   only appears once that message has been scrolled near.
+
+## Floating bot UI on phones
+
+Bot UI that floats over the chat (`position: fixed`) normally covers the whole
+window, so on a phone it can end up behind SillyTavern's top bar or the
+browser's toolbars. With **Phones: keep floating bot UI inside the visible
+screen** (on by default), on screens up to 1000 px wide it's placed inside the
+chat column instead, and CSS sizes in `vh` are changed to `dvh`, the part of
+the screen you can actually see.
 
 ## Settings
 

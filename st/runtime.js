@@ -473,6 +473,7 @@ export async function onChatChanged() {
     const active = isActive();
     document.body.classList.toggle('risu-compat-active', active);
     document.body.classList.toggle('risu-compat-fixed-ui', active && getSettings().fixedUI);
+    document.body.classList.toggle('risu-compat-fit-screen', active && getSettings().fitScreen);
     updateToggleButton();
     if (!active) {
         chatOpenHandled();

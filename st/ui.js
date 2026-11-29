@@ -54,6 +54,7 @@ const CHECKS = [
     ['loreViaWorldInfo', 'Chat Completion: send the RisuAI lorebook through the preset\'s World Info slots'],
     ['backgroundEmbedding', 'Show background embeddings'],
     ['fixedUI', 'Let floating bot UI stay on screen (turns off the chat blur for RisuAI bots)'],
+    ['fitScreen', 'Phones: keep floating bot UI inside the visible screen (below the top bar, not behind the browser\'s toolbars)'],
     ['showEditorButton', 'Show the RisuAI editor button next to the chat input'],
     ['showBusyIndicator', 'Show a loading indicator while the page is busy'],
     ['showLoreButton', 'Show a lorebook button on messages (which RisuAI entries were used)'],
@@ -115,6 +116,7 @@ export function renderSettingsPanel() {
         s[el.dataset.risuSetting] = el.checked;
         saveSettings();
         document.body.classList.toggle('risu-compat-fixed-ui', isActive() && s.fixedUI);
+        document.body.classList.toggle('risu-compat-fit-screen', isActive() && s.fitScreen);
         updateToggleButton();
         if (el.dataset.risuSetting === 'enabled') import('./hub.js').then(m => m.updateHub());
         markDirty();

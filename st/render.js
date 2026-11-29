@@ -52,6 +52,20 @@ function signatureFor(mesId) {
     return `${mesId}:${text.length}:${hash(text)}:${stateFp}:${epoch}`;
 }
 
+/**
+ * Phones: "100vh" is the screen *including* the parts behind the browser's
+ * toolbars, so bot UI sized or placed with vh ends up partly hidden. dvh is
+ * the visible part. Only CSS (style blocks and style attributes) is changed.
+ */
+const dvhOk = (() => { try { return globalThis.CSS?.supports?.('height', '1dvh') ?? false; } catch { return false; } })();
+const VH_RE = /(\d*\.?\d+)vh\b/g;
+export function fitUnits(html) {
+    if (!dvhOk || !getSettings().fitScreen || !html.includes('vh')) return html;
+    return html
+        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (m, a, css, b) => a + css.replace(VH_RE, '$1dvh') + b)
+        .replace(/(\sstyle\s*=\s*)("[^"]*"|'[^']*')/gi, (m, a, v) => a + v.replace(VH_RE, '$1dvh'));
+}
+
 function hash(s) {
     let h = 2166136261;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -153,7 +167,7 @@ export async function renderMessage(mesId, { force = false } = {}) {
         const wrapper = textEl.firstElementChild;
         const unchanged = textEl.__risuHtml === html && wrapper?.classList.contains('risu-chattext') && textEl.childElementCount === 1;
         if (!unchanged) {
-            textEl.innerHTML = `<div class="chattext risu-chattext">${html}</div>`;
+            textEl.innerHTML = `<div class="chattext risu-chattext">${fitUnits(html)}</div>`;
             textEl.__risuHtml = html;
         }
         textEl.setAttribute(RENDER_ATTR, sig);
@@ -296,7 +310,7 @@ export async function renderBackground({ force = false } = {}) {
         // expensive, especially on phones: skip it when nothing changed.
         if (html === bgHtml && layer.isConnected && layer.childNodes.length) return;
         bgHtml = html;
-        layer.innerHTML = html;
+        layer.innerHTML = fitUnits(html);
         activateControls(layer);
     } catch (e) {
         bgKey = null;

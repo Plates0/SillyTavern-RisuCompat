@@ -174,6 +174,20 @@ function diffVars(a, b) {
     return out;
 }
 
+const hashStr = (t) => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
+
+/** What a message (or the background) shows: its HTML and CSS-trick state. */
+function viewState(scope) {
+    if (!scope) return null;
+    const box = scope.querySelector?.('.mes_text') ?? scope;
+    const name = (x) => x.id ? `#${x.id}` : x.name ? `[name=${x.name}]` : x.tagName.toLowerCase();
+    return {
+        html: hashStr(box.innerHTML),
+        checked: [...box.querySelectorAll('input:checked')].map(name),
+        open: box.querySelectorAll('details[open]').length,
+    };
+}
+
 /** Clicks the element and records errors, warnings and variable changes. */
 export async function runAndWatch(el) {
     const caught = [];
@@ -189,6 +203,9 @@ export async function runAndWatch(el) {
     window.addEventListener('unhandledrejection', onErr);
     const before = snapshotVars();
     const msgsBefore = ctx().chat?.length ?? 0;
+    const scope = el.closest('.mes') ?? el.closest('#risu-compat-bg');
+    const viewBefore = viewState(scope);
+    const textsBefore = (ctx().chat ?? []).map(m => hashStr(String(m?.mes ?? '')));
     const t0 = performance.now();
     try {
         el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
@@ -203,7 +220,19 @@ export async function runAndWatch(el) {
         window.removeEventListener('unhandledrejection', onErr);
     }
     const after = snapshotVars();
+    const viewAfter = viewState(scope?.isConnected ? scope : document.querySelector(`#chat .mes[mesid="${scope?.getAttribute?.('mesid')}"]`));
+    const changedTexts = (ctx().chat ?? []).map((m, i) => (textsBefore[i] !== undefined && textsBefore[i] !== hashStr(String(m?.mes ?? '')) ? i : -1)).filter(i => i >= 0);
+    const view = [];
+    if (changedTexts.length) view.push(`message text changed: #${changedTexts.join(', #')}`);
+    else view.push('no message text changed');
+    if (viewBefore && viewAfter) {
+        view.push(viewBefore.html === viewAfter.html ? 'this element\'s message looks the same afterwards (its HTML didn\'t change)' : 'this element\'s message was redrawn with different HTML');
+        const cb = viewBefore.checked.join(' '), ca = viewAfter.checked.join(' ');
+        if (cb || ca) view.push(cb === ca ? `checked boxes/radios (CSS state), unchanged: ${cb}` : `checked boxes/radios (CSS state): ${cb || 'none'} → ${ca || 'none'}`);
+        if (viewBefore.open || viewAfter.open) view.push(`open <details>: ${viewBefore.open} → ${viewAfter.open}`);
+    }
     return {
+        view,
         ms: Math.round(performance.now() - t0),
         problems: caught.filter(x => !/^warning: \[RisuCompat\] (performance|WI)/.test(x)),
         changes: diffVars(before, after),
@@ -222,6 +251,7 @@ function reportText(el, an, run) {
         lines.push(run.problems.length ? run.problems.map(p => `  ${p}`).join('\n') : '  no errors or warnings');
         lines.push(run.changes.length ? `  variables changed: ${run.changes.join('; ')}` : '  no variables changed');
         if (run.newMessages) lines.push(`  ${run.newMessages} new message(s)`);
+        for (const v of run.view ?? []) lines.push(`  ${v}`);
     }
     return lines.join('\n');
 }
@@ -240,7 +270,7 @@ async function showReport(el) {
 ${run ? `<div class="risu-inspect-run"><b>Ran it</b> (${run.ms} ms)<ul>
 ${run.problems.length ? run.problems.map(p => `<li class="risu-inspect-error"><i class="fa-solid fa-circle-xmark"></i> ${esc(p)}</li>`).join('') : '<li class="risu-inspect-ok"><i class="fa-solid fa-circle-check"></i> No errors or warnings.</li>'}
 <li>${run.changes.length ? `Variables changed: ${esc(run.changes.join('; '))}` : 'No variables changed. If the button should change something, the trigger may not have run or its conditions weren\'t met.'}</li>
-${run.newMessages ? `<li>${run.newMessages} new message(s).</li>` : ''}</ul></div>` : ''}
+${run.newMessages ? `<li>${run.newMessages} new message(s).</li>` : ''}${(run.view ?? []).map(v => `<li>${esc(v[0].toUpperCase() + v.slice(1))}.</li>`).join('')}</ul></div>` : ''}
 <div class="flex-container flexGap5">
   ${an.action || el.closest('label[for], summary, button, input, a') ? '<div class="menu_button menu_button_icon risu-inspect-run-btn"><i class="fa-solid fa-play"></i><span>Run it and watch</span></div>' : ''}
   <div class="menu_button menu_button_icon risu-inspect-copy"><i class="fa-solid fa-copy"></i><span>Copy report</span></div>
