@@ -439,9 +439,12 @@ function trimHistory(messages, budget = 90000) {
  * One user turn: asks the model, runs the tools it asks for (up to 8 rounds),
  * and returns the final reply with its edit proposals.
  */
-export async function ask(avatar, text, { onStep, signal } = {}) {
+export async function ask(avatar, text, { onStep, signal, retry = false } = {}) {
     const s = session(avatar);
+    // Retrying: forget what the failed turn added (its question, tool rounds).
+    if (retry && s.turnStart !== undefined) s.messages.length = s.turnStart;
     if (!s.messages.length) s.messages.push({ role: 'user', content: `Outline of the bot:\n${outline()}`, tool: true });
+    s.turnStart = s.messages.length;
     s.messages.push({ role: 'user', content: text });
     const opts = { maxTokens: Number(getSettings().assistantMaxTokens) || 4000 };
     for (let round = 0; round < 8; round++) {
@@ -517,7 +520,21 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
         div.className = `risu-as-msg risu-as-${v.kind}`;
         if (v.kind === 'user') div.innerHTML = `${formatText(v.text)}${v.attached ? '<div class="risu-as-note"><i class="fa-solid fa-paperclip"></i> inspector report</div>' : ''}`;
         else if (v.kind === 'step') div.innerHTML = `<i class="fa-solid fa-magnifying-glass"></i> ${esc(v.text)}`;
-        else if (v.kind === 'error') div.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(v.text)}`;
+        else if (v.kind === 'error') {
+            div.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(v.text)}`;
+            if (v.retry && s.view.at(-1) === v) {
+                const b = document.createElement('div');
+                b.className = 'menu_button menu_button_icon risu-as-retry';
+                b.innerHTML = '<i class="fa-solid fa-rotate-right"></i><span>Retry</span>';
+                b.addEventListener('click', () => {
+                    if (busy) return;
+                    s.view.splice(s.view.indexOf(v), 1);
+                    div.remove();
+                    run(v.retry, true);
+                });
+                div.append(document.createElement('br'), b);
+            }
+        }
         else if (v.kind === 'assistant') {
             div.innerHTML = formatText(v.text.replace(EDIT_RE, '').trim() || (v.edits?.length ? 'Proposed changes:' : '(no answer)'));
             for (const e of v.edits ?? []) div.append(editCard(e));
@@ -562,12 +579,17 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
     const send = async () => {
         const text = input.value.trim();
         if (!text || busy) return;
-        busy = true;
         input.value = '';
         const full = attached ? `${text}\n\nInspector report:\n${attached}` : text;
         const v = { kind: 'user', text, attached: !!attached };
         s.view.push(v); renderEntry(v);
         attached = null; showAttach();
+        await run(full, false);
+    };
+    async function run(full, retry) {
+        busy = true;
+        // an older Retry button can't be used once a new request starts
+        log.querySelectorAll('.risu-as-retry').forEach(b => b.remove());
         const thinking = document.createElement('div');
         thinking.className = 'risu-as-msg risu-as-step';
         thinking.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Thinking…';
@@ -575,6 +597,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         const end = busyStart('RisuAI: asking the bot assistant…');
         try {
             const res = await ask(avatar, full, {
+                retry,
                 onStep: (steps) => { for (const st of steps) { const sv = { kind: 'step', text: st }; s.view.push(sv); log.insertBefore(renderEntry(sv), thinking); } scroll(); },
             });
             const av = { kind: 'assistant', text: res.text, edits: res.edits };
@@ -583,12 +606,14 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             renderEntry(av);
         } catch (e) {
             thinking.remove();
-            const ev = { kind: 'error', text: `The request failed: ${e.message}` };
-            s.view.push(ev); renderEntry(ev);
+            const ev = { kind: 'error', text: `The request failed: ${e.message}`, retry: full };
+            s.view.push(ev);
+            busy = false;
+            renderEntry(ev);
         } finally {
             end(); busy = false; scroll();
         }
-    };
+    }
     panel.querySelector('.risu-as-send').addEventListener('click', send);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     panel.querySelector('.risu-as-close').addEventListener('click', () => { panel.remove(); panel = null; });
