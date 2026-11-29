@@ -139,9 +139,16 @@ export function updateHub() {
     updateLockLook();
 }
 
+let reposition = null;
+let vpTimer = 0;
+function onViewport() { clearTimeout(vpTimer); vpTimer = setTimeout(() => reposition?.(), 60); }
+
 export function closeHub() {
     panel?.remove();
     panel = null;
+    reposition = null;
+    window.visualViewport?.removeEventListener('resize', onViewport);
+    window.removeEventListener('resize', onViewport);
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('keydown', onKey, true);
 }
@@ -236,8 +243,13 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
     function position() {
         if (!panel) return;
         const a = live(anchor) ?? (anchor === tab ? null : live(btn)) ?? null;
-        const pw = panel.offsetWidth, ph = panel.offsetHeight;
-        const W = window.innerWidth, H = window.innerHeight, m = 8;
+        // The visible part of the page: on phones 100vh/innerHeight can include
+        // the area behind the browser's toolbars (and the keyboard).
+        const vv = window.visualViewport;
+        const W = Math.min(window.innerWidth, vv?.width ?? Infinity), H = Math.min(window.innerHeight, vv?.height ?? Infinity), m = 8;
+        const oy = vv?.offsetTop ?? 0, ox = vv?.offsetLeft ?? 0;
+        panel.style.maxHeight = `${Math.max(120, H - 2 * m)}px`;
+        const pw = panel.offsetWidth, ph = Math.min(panel.offsetHeight, H - 2 * m);
         let left, top;
         if (!a) { left = (W - pw) / 2; top = (H - ph) / 2; }
         else {
@@ -249,10 +261,13 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
             // narrow screens: no room beside it, so above or below
             if (pw > W - r.width - 3 * m) top = r.top > H / 2 ? clamp(r.top - ph - m, m, H - ph - m) : clamp(r.bottom + m, m, H - ph - m);
         }
-        panel.style.left = `${clamp(left, m, Math.max(m, W - pw - m))}px`;
-        panel.style.top = `${clamp(top, m, Math.max(m, H - ph - m))}px`;
+        panel.style.left = `${ox + clamp(left - ox, m, Math.max(m, W - pw - m))}px`;
+        panel.style.top = `${oy + clamp(top - oy, m, Math.max(m, H - ph - m))}px`;
     }
     position();
+    reposition = position;
+    window.visualViewport?.addEventListener('resize', onViewport);
+    window.addEventListener('resize', onViewport);
     setTimeout(() => {
         document.addEventListener('pointerdown', outside, true);
         document.addEventListener('keydown', onKey, true);

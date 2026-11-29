@@ -412,7 +412,7 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-hub-tab .risu-hub-r { font-size: 15px; }
 .risu-hub-dragging { opacity: 1; cursor: grabbing; box-shadow: 0 4px 18px rgba(0, 0, 0, .6); }
 .risu-hub {
-    position: fixed; z-index: 2950; box-sizing: border-box; width: min(360px, calc(100vw - 16px)); overscroll-behavior: contain; max-height: calc(100vh - 16px); overflow-y: auto;
+    position: fixed; z-index: 2950; box-sizing: border-box; width: min(360px, calc(100vw - 16px)); overscroll-behavior: contain; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; -webkit-overflow-scrolling: touch;
     background: var(--SmartThemeBlurTintColor, rgba(25, 25, 32, .97)); color: var(--SmartThemeBodyColor, #ddd);
     border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 12px; box-shadow: 0 6px 24px rgba(0, 0, 0, .55);
     backdrop-filter: blur(var(--SmartThemeBlurStrength, 8px)); padding: 8px;
