@@ -418,6 +418,86 @@ test('Chat Completion: lorebook goes through World Info slots; delivery is check
     }
 });
 
+test('bot translator: code stays intact, words used in code get one translation', async () => {
+    const tr = await import(new URL('st/translate.js', EXT));
+    const DICT = { '상태창': 'Status', '체력': 'HP', '교실': 'Classroom', '이미지 출력': 'Image output', '끄기': 'Off', '켜기': 'On', '아리아': 'Aria', '웃는다': 'smiles', '안녕하세요 여러분 반갑습니다 오늘도': 'Hello everyone, nice to meet you again today', '그녀는': 'She', '기사다': 'is a knight', '수업': 'Lesson' };
+    const HANGUL = /[\uAC00-\uD7A3]+(?:[ \uAC00-\uD7A3]*[\uAC00-\uD7A3])?/g;
+    const fake = (text) => text.replace(HANGUL, (w) => DICT[w] ?? w.split(' ').map(x => DICT[x] ?? 'word').join(' '));
+    const requests = [];
+    const savedGen = ctx.generateRaw;
+    ctx.generateRaw = async ({ prompt }) => {
+        const user = prompt.at(-1).content;
+        requests.push(prompt);
+        if (user.includes('Terms:\n')) {
+            const list = JSON.parse(user.slice(user.indexOf('Terms:\n') + 7));
+            return JSON.stringify(Object.fromEntries(list.map(t => [t, fake(t)])));
+        }
+        const obj = JSON.parse(user.slice(user.indexOf('{')));
+        const out = {};
+        for (const [k, v] of Object.entries(obj)) out[k] = v.includes('DROP') ? v.replace(/⟦\d+⟧/, '') : fake(v);
+        return '```json\n' + JSON.stringify(out) + '\n```';
+    };
+    try {
+        setupCharacter({
+            defaultVariables: '장소=교실\n호감도=0',
+            toggles: 'img=이미지 출력=select=끄기,켜기',
+            assets: [['웃음', '/user/files/risu_' + 'a'.repeat(24) + '.png', 'png']],
+            emotions: [],
+            regex: [
+                { comment: '상태창', in: '^\\[상태창\\] 체력: (\\d+)$', out: '<div class="hp" title="체력">체력 $1</div>', type: 'editdisplay', flag: 'g' },
+                { comment: '', in: '[가-힣]+', out: 'x', type: 'editdisplay', flag: 'g' },
+            ],
+            lorebook: [{ key: '교실, 수업', comment: '교실', content: '@@depth 2\n그녀는 기사다 DROP ⟦ {{getvar::호감도}}', mode: 'normal', insertorder: 1 }],
+            triggers: [{ comment: '수업', type: 'manual', conditions: [{ type: 'var', var: '장소', value: '교실', operator: '=' }],
+                effect: [{ type: 'setvar', var: '장소', value: '교실', operator: '=' },
+                    { type: 'triggerlua', code: 'local s = "체력"\nsetChatVar(triggerId, "호감도", 1)\nalert("안녕하세요 여러분 반갑습니다 오늘도")' }] }],
+        }, []);
+        const char = characters[0];
+        char.name = '아리아';
+        char.data.description = '그녀는 기사다. {{setvar::장소::교실}}{{#if {{equal::{{getvar::장소}}::교실}}}}<img="웃음"> 웃는다{{/if}}';
+        const project = tr.collectProject(char);
+        assert.ok(project.prot.has('장소') && project.prot.has('호감도') && project.prot.has('웃음'), 'variable and asset names are protected');
+        const signal = { aborted: false };
+        await tr.runTranslation(project, signal);
+        const { card, rd } = tr.applyProject(project);
+        assert.equal(card.name, 'Aria');
+        assert.equal(card.description, 'She is a knight. {{setvar::장소::Classroom}}{{#if {{equal::{{getvar::장소}}::Classroom}}}}<img="웃음"> smiles{{/if}}');
+        assert.equal(rd.regex[0].in, '^\\[Status\\] HP: (\\d+)$');
+        assert.equal(rd.regex[0].out, '<div class="hp" title="HP">HP $1</div>');
+        assert.equal(rd.regex[1].in, '[가-힣]+', 'character classes are untouched');
+        assert.equal(rd.regex[0].comment, 'Status');
+        assert.equal(rd.defaultVariables, '장소=Classroom\n호감도=0');
+        assert.equal(rd.toggles, 'img=Image output=select=Off,On');
+        assert.equal(rd.triggers[0].comment, 'Lesson');
+        assert.deepEqual(rd.triggers[0].conditions[0], { type: 'var', var: '장소', value: 'Classroom', operator: '=' });
+        assert.equal(rd.triggers[0].effect[0].value, 'Classroom');
+        assert.equal(rd.triggers[0].effect[1].code, 'local s = "HP"\nsetChatVar(triggerId, "호감도", 1)\nalert("Hello everyone, nice to meet you again today")');
+        assert.equal(rd.lorebook[0].key, 'Classroom, Lesson');
+        assert.equal(rd.lorebook[0].comment, 'Classroom');
+        // the model dropped a code marker twice: the item failed and the original is kept
+        const lore = project.items.find(i => i.path.join('.') === 'rd.lorebook.0.content');
+        assert.equal(lore.status, 'error');
+        assert.equal(rd.lorebook[0].content, '@@depth 2\n그녀는 기사다 DROP ⟦ {{getvar::호감도}}');
+        assert.equal(rd.translatedFrom.avatar, 'Aria.png');
+        // editing the glossary updates every place the word is used, without new requests
+        const n = requests.length;
+        project.glossary.set('교실', 'Hall');
+        tr.buildAll(project);
+        const r2 = tr.applyProject(project);
+        assert.equal(r2.rd.defaultVariables, '장소=Hall\n호감도=0');
+        assert.equal(r2.rd.triggers[0].conditions[0].value, 'Hall');
+        assert.match(r2.card.description, /\{\{equal::\{\{getvar::장소\}\}::Hall\}\}/);
+        assert.equal(requests.length, n);
+        // a hand edit is kept and saved even if the item had failed
+        lore.translation = 'She is a knight. {{getvar::호감도}}'; lore.edited = true;
+        assert.equal(tr.applyProject(project).rd.lorebook[0].content, 'She is a knight. {{getvar::호감도}}');
+        // code markers never reach the saved text
+        assert.doesNotMatch(JSON.stringify(r2), /⟦\d+⟧/);
+    } finally {
+        ctx.generateRaw = savedGen;
+    }
+});
+
 test('Lua plumbing with a stand-in engine (APIs, access keys, edit listeners)', async () => {
     const store = {};
     let wrapped = '';

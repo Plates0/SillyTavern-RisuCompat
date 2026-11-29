@@ -133,6 +133,34 @@ does the same for the post-history instructions (global note). An entry that
 was picked but cut on the way, for length or by another script, shows up in
 red.
 
+## Translating a bot
+
+**Translate…** in the character panel (or **RisuAI Translate bot** in the wand
+menu) translates a whole RisuAI bot with an LLM into a **new character**. The
+original stays as it is. It covers the card text, greetings, lorebook, regex,
+triggers (Lua included), background embedding, toggles and default variables.
+
+Bots keep working after translation because:
+- Code is hidden from the model: macros, HTML tags, styles, scripts,
+  decorators, `$1` references and URLs.
+- Words that code compares or matches (regex patterns, trigger conditions,
+  variable values, lorebook keys, toggle labels, Lua strings, HTML
+  attributes) get **one** translation from a glossary, used everywhere. A
+  status-bar regex then still matches what the translated prompt makes the
+  model write.
+- Variable and asset names are never translated, and in Lua only string
+  literals change.
+
+Before saving, everything is shown side by side. You can edit any line,
+re-translate single items, fix glossary words, or untick items to keep them
+as they are. Items where the model broke the hidden code are marked ✗ and keep
+their original text until fixed.
+
+The request uses the **Translate** slot under Auxiliary models when it has a
+connection profile, otherwise your main connection. Quality depends on the
+model. A big bot can take dozens of requests, and the popup shows an
+estimate first. Progress is kept until you reload the page.
+
 ## Deleting bots
 
 Deleting a character in SillyTavern removes its card, which holds the

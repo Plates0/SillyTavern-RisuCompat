@@ -86,6 +86,46 @@ async function toPng(bytes) {
     return new Uint8Array(await blob.arrayBuffer());
 }
 
+/**
+ * Creates a new character from a SillyTavern card object and an image, and
+ * registers expression sprites from already uploaded emotion images.
+ * @param {object} stCard chara_card_v2 object
+ * @param {Uint8Array|null} imageBytes avatar image (any format)
+ * @param {[string, string][]} emotions [name, url] pairs
+ * @returns {Promise<{ avatar: string, index: number }>}
+ */
+export async function createCharacterCopy(stCard, imageBytes, emotions = [], onProgress) {
+    const c = ctx();
+    const s = getSettings();
+    onProgress?.('Creating character…');
+    const png = rewritePngText(await toPng(imageBytes), [{ key: 'chara', value: jsonToBase64(stCard) }]);
+    const form = new FormData();
+    form.append('avatar', new File([png], `${safeName(stCard.data.name)}.png`, { type: 'image/png' }));
+    form.append('file_type', 'png');
+    const res = await fetch('/api/characters/import', { method: 'POST', headers: c.getRequestHeaders({ omitContentType: true }), body: form });
+    if (!res.ok) throw new Error(`Creating the character failed (${res.status})`);
+    const j = await res.json();
+    if (j.error || !j.file_name) throw new Error('SillyTavern rejected the character card');
+    const avatar = `${j.file_name}.png`;
+    await c.getCharacters();
+    const idx = c.characters.findIndex(ch => ch.avatar === avatar);
+    if (s.uploadSprites && emotions.length) {
+        const charName = c.characters[idx]?.name ?? stCard.data.name;
+        rememberSpriteFolder(charName);
+        let n = 0;
+        for (const [name, url] of emotions) {
+            onProgress?.(`Registering expressions ${++n}/${emotions.length}`);
+            try {
+                const r = await fetch(url);
+                if (!r.ok) continue;
+                const bytes = new Uint8Array(await r.arrayBuffer());
+                await uploadSprite(charName, spriteLabel(name), bytes, sniffExt(bytes, 'png'));
+            } catch { }
+        }
+    }
+    return { avatar, index: idx };
+}
+
 function spriteLabel(name) {
     return String(name).toLowerCase().trim().replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '') || 'neutral';
 }

@@ -226,7 +226,13 @@ export function addWandMenu() {
     perfItem.tabIndex = 0;
     perfItem.innerHTML = '<div class="fa-solid fa-gauge-high extensionsMenuExtensionButton"></div><span>RisuAI Performance</span>';
     perfItem.addEventListener('click', openPerformanceReport);
-    menu.append(item, editor, realmItem, loreItem, perfItem);
+    const trItem = document.createElement('div');
+    trItem.id = 'risu_translate_menu';
+    trItem.className = 'list-group-item flex-container flexGap5 interactable';
+    trItem.tabIndex = 0;
+    trItem.innerHTML = '<div class="fa-solid fa-language extensionsMenuExtensionButton"></div><span>RisuAI Translate bot</span>';
+    trItem.addEventListener('click', () => import('./translate.js').then(m => m.openTranslator()).catch(e => globalThis.toastr?.error(e.message, 'RisuAI translate')));
+    menu.append(item, editor, realmItem, loreItem, perfItem, trItem);
 }
 
 /* ------------------------------------------------------------------ */
@@ -313,12 +319,14 @@ export function renderCharacterPanel() {
   <div class="menu_button menu_button_icon" id="risu_show_vars"><i class="fa-solid fa-table-list"></i><span>Variables</span></div>
   <div class="menu_button menu_button_icon" id="risu_diag"><i class="fa-solid fa-stethoscope"></i><span>Diagnostics</span></div>
   <div class="menu_button menu_button_icon" id="risu_lore_to_wi"><i class="fa-solid fa-book-atlas"></i><span>Lorebook → World Info</span></div>
+  <div class="menu_button menu_button_icon" id="risu_translate" title="Translate the whole bot with an LLM into a new character"><i class="fa-solid fa-language"></i><span>Translate…</span></div>
   ${rd.lowLevelAccess ? `<div class="menu_button menu_button_icon" id="risu_toggle_lla"><i class="fa-solid fa-shield-halved"></i><span>${rd.lowLevelAccessApproved ? 'Revoke' : 'Allow'} low-level access</span></div>` : ''}
 </div>`;
     host.querySelector('#risu_open_editor').addEventListener('click', async () => { if (await openCharacterEditor()) { renderCharacterPanel(); updateToggleButton(); } });
     host.querySelector('#risu_open_toggles').addEventListener('click', openTogglePopup);
     host.querySelector('#risu_show_vars').addEventListener('click', openVariablesPopup);
     host.querySelector('#risu_lore_to_wi').addEventListener('click', exportLoreToWorldInfo);
+    host.querySelector('#risu_translate').addEventListener('click', () => import('./translate.js').then(m => m.openTranslator()).catch(e => globalThis.toastr?.error(e.message, 'RisuAI translate')));
     host.querySelector('#risu_diag').addEventListener('click', openDiagnostics);
     host.querySelector('#risu_toggle_lla')?.addEventListener('click', async () => {
         const next = { ...rd, lowLevelAccessApproved: !rd.lowLevelAccessApproved };

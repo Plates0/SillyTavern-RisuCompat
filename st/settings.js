@@ -16,7 +16,11 @@ export const DEFAULTS = Object.freeze({
     showBusyIndicator: true,    // spinner while RisuAI work keeps the page busy
     showLoreButton: true,       // book button on messages: which lorebook entries were used
     loreViaWorldInfo: true,     // Chat Completion: send the RisuAI lorebook through World Info slots
-    cleanupOnDelete: true,      // offer to delete a deleted bot's assets/expressions
+    cleanupOnDelete: true,
+    translateTarget: 'English', // bot translator: target language
+    translateMaxTokens: 4000,   // bot translator: max reply tokens per request
+    translateBatchChars: 2500,  // bot translator: characters of text per request
+    translateConcurrency: 2,    // bot translator: requests at once      // offer to delete a deleted bot's assets/expressions
     uploadSprites: true,        // also register emotion images as ST expressions
     syncExpressions: true,      // @@emo → /expression-set
     loreBookDepth: 5,

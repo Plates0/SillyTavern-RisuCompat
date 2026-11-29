@@ -294,3 +294,32 @@ textarea.risu-mono { white-space: pre; overflow-x: auto; }
 .risu-lore-sent.ok { color: #4caf50; }
 .risu-lore-sent.bad { color: #e57373; }
 .risu-lore-phi { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--SmartThemeBorderColor, #666); font-size: .9em; }
+
+/* Bot translator */
+.risu-tr { text-align: left; }
+.risu-tr-intro { font-size: .9em; opacity: .85; }
+.risu-tr-bar { gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; }
+.risu-tr-bar .menu_button { width: auto; white-space: nowrap; }
+.risu-tr-progress { font-size: .9em; opacity: .85; }
+.risu-tr-section { margin: 6px 0; border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 8px; padding: 4px 8px; }
+.risu-tr-section > summary { cursor: pointer; padding: 4px 0; }
+.risu-tr-row { margin: 8px 0; padding-bottom: 8px; border-bottom: 1px dashed var(--SmartThemeBorderColor, #555); }
+.risu-tr-head { display: flex; align-items: center; gap: 8px; }
+.risu-tr-head .checkbox_label { flex: 1; min-width: 0; }
+.risu-tr-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.risu-tr-head .menu_button { width: auto; margin: 0; padding: 2px 8px; }
+.risu-tr-status { font-weight: bold; min-width: 1em; text-align: center; }
+.risu-tr-done .risu-tr-status { color: #4caf50; }
+.risu-tr-warn .risu-tr-status { color: #e0a040; }
+.risu-tr-error .risu-tr-status { color: #e57373; }
+.risu-tr-note { font-size: .85em; color: #e0a040; margin: 2px 0; }
+.risu-tr-error .risu-tr-note { color: #e57373; }
+.risu-tr-tag { font-size: .75em; padding: 0 6px; border-radius: 999px; border: 1px solid var(--SmartThemeBorderColor, #666); }
+.risu-tr-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+.risu-tr-pair textarea { width: 100%; min-height: 3em; font-size: .9em; resize: vertical; }
+.risu-tr-orig { opacity: .8; }
+@media (max-width: 700px) { .risu-tr-pair { grid-template-columns: 1fr; } }
+.risu-tr-gltable { width: 100%; border-collapse: collapse; }
+.risu-tr-gltable td { padding: 2px 4px; vertical-align: middle; }
+.risu-tr-gltable td:first-child { width: 40%; word-break: break-word; }
+.risu-tr-gltable input { width: 100%; }

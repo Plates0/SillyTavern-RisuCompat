@@ -38,8 +38,10 @@ export function profileForMode(mode) {
     return listProfiles().some(p => p.id === id) ? id : '';
 }
 
-function mainRequest(messages) {
-    return ctx().generateRaw({ prompt: messages });
+function mainRequest(messages, opts = {}) {
+    const req = { prompt: messages };
+    if (opts.maxTokens) req.responseLength = Number(opts.maxTokens);
+    return ctx().generateRaw(req);
 }
 
 /**
@@ -47,21 +49,21 @@ function mainRequest(messages) {
  * @param {{role:string, content:string}[]} messages
  * @param {string} mode Risu model slot: model | submodel | emotion | memory | otherAx | translate
  */
-export async function sendRisuRequest(messages, mode = 'model') {
+export async function sendRisuRequest(messages, mode = 'model', opts = {}) {
     const profileId = profileForMode(mode);
-    if (!profileId) return String(await mainRequest(messages) ?? '');
+    if (!profileId) return String(await mainRequest(messages, opts) ?? '');
     const s = getSettings();
     const svc = ctx().ConnectionManagerRequestService;
     try {
         const prompt = svc.constructPrompt(messages, profileId);
-        const res = await svc.sendRequest(profileId, prompt, Number(s.auxMaxTokens) || 1024, { stream: false, extractData: true, includePreset: true, includeInstruct: true });
+        const res = await svc.sendRequest(profileId, prompt, Number(opts.maxTokens) || Number(s.auxMaxTokens) || 1024, { stream: false, extractData: true, includePreset: true, includeInstruct: true });
         const text = typeof res === 'string' ? res : (res?.content ?? '');
         return String(text);
     } catch (e) {
         const detail = e?.cause?.message ?? e?.message ?? String(e);
         if (s.auxFallbackToMain) {
             console.warn('[RisuCompat] aux model failed, using the main connection:', detail);
-            return String(await mainRequest(messages) ?? '');
+            return String(await mainRequest(messages, opts) ?? '');
         }
         throw new Error(`Auxiliary model request failed: ${detail}`);
     }
