@@ -18,7 +18,7 @@ const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extens
 /** Version of the code that is actually running (catches a stale browser cache after an update). */
 export let extVersion = '?';
 fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
-export const CODE_VERSION = '0.4.13';
+export const CODE_VERSION = '0.4.14';
 
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
@@ -382,11 +382,13 @@ export function installChatOpenWatcher(isRisuCharacter) {
         const t = event.target instanceof Element ? event.target : null;
         if (!t) return;
         const c = SillyTavern.getContext();
-        const sel = t.closest('.character_select[chid], .select_chat_block, .recentChat');
+        const sel = t.closest('.character_select, .select_chat_block, .recentChat');
         if (!sel) return;
         let risu = false;
         if (sel.matches('.character_select')) {
-            const chid = sel.getAttribute('chid');
+            // SillyTavern stores the index in data-chid (older versions: chid).
+            const chid = sel.getAttribute('data-chid') ?? sel.getAttribute('chid');
+            if (chid === null || chid === '') return; // group or persona entry
             if (String(chid) === String(c.characterId)) return; // already open: nothing will load
             risu = isRisuCharacter(chid);
         } else if (sel.matches('.recentChat')) {
