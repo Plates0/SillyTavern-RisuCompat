@@ -6,6 +6,7 @@ import { getSettings, saveSettings } from './settings.js';
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 
 let features = [];
+const HUB_OPTIONS_HELP = 'Show as: a floating button you can drag anywhere, an edge tab that slides up and down the side of the screen, both, or neither (then use "RisuAI tools" in the wand menu). Tab side puts the tab on the left or right. Lock position stops the button and tab from moving when touched by accident. "Also list everything in the wand menu" adds every tool there as well.';
 let btn = null, tab = null, panel = null;
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
@@ -168,7 +169,14 @@ export function openHub(anchor = null) {
     panel.setAttribute('role', 'dialog');
     panel.innerHTML = `
 <div class="risu-hub-head"><b>RisuAI</b><span class="risu-hub-sub">${risu ? esc(getCurrentSTCharacter()?.name ?? '') : 'not a RisuAI chat'}</span>
+  <div class="menu_button menu_button_icon risu-hub-help-btn" title="What each button does"><i class="fa-solid fa-question"></i></div>
   <div class="menu_button menu_button_icon risu-hub-close" title="Close"><i class="fa-solid fa-xmark"></i></div></div>
+<div class="risu-hub-help" style="display:none">
+  <div class="risu-hub-help-intro">Tap <i class="fa-solid fa-question"></i> again to go back to the buttons. Tools under <b>This bot</b> work on the RisuAI bot of the open chat; they're greyed out in other chats.</div>
+  ${[...features.filter(f => f.bot), ...features.filter(f => !f.bot)].map(f => `<div class="risu-hub-help-row"><i class="fa-solid ${f.icon}"></i><div><b>${esc(f.label)}</b><div>${esc(f.help ?? f.desc ?? '')}</div></div></div>`).join('')}
+  <div class="risu-hub-help-row"><i class="fa-solid fa-gear"></i><div><b>Options at the bottom</b><div>${esc(HUB_OPTIONS_HELP)}</div></div></div>
+</div>
+<div class="risu-hub-main">
 ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="risu-hub-title">${title}</div>
 <div class="risu-hub-grid${bot ? '' : ' risu-hub-grid4'}">${features.map((f, i) => {
         if (!!f.bot !== bot) return '';
@@ -183,7 +191,7 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
   <label class="risu-hub-sidewrap">Tab side <select class="text_pole risu-hub-side"><option value="right">Right</option><option value="left">Left</option></select></label>
   <label class="checkbox_label risu-hub-lockwrap"><input type="checkbox" class="risu-hub-lock"><span><i class="fa-solid fa-lock"></i> Lock position</span></label>
   <label class="checkbox_label"><input type="checkbox" class="risu-hub-all"><span>Also list everything in the wand menu</span></label>
-</div>`;
+</div></div>`;
     document.body.append(panel);
     const mode = panel.querySelector('.risu-hub-mode');
     const side = panel.querySelector('.risu-hub-side');
@@ -204,6 +212,15 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
     side.addEventListener('change', () => { s.hubTabSide = side.value; saveSettings(); placeTab(); position(); });
     all.addEventListener('change', () => { s.wandMenuAll = all.checked; saveSettings(); onMenuChange?.(); });
     panel.querySelector('.risu-hub-close').addEventListener('click', closeHub);
+    const helpBtn = panel.querySelector('.risu-hub-help-btn');
+    helpBtn.addEventListener('click', () => {
+        const help = panel.querySelector('.risu-hub-help');
+        const on = help.style.display === 'none';
+        help.style.display = on ? '' : 'none';
+        panel.querySelector('.risu-hub-main').style.display = on ? 'none' : '';
+        helpBtn.classList.toggle('risu-hub-help-on', on);
+        position();
+    });
     const run = (el) => {
         const f = features[Number(el.dataset.i)];
         if (!f) return;

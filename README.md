@@ -59,7 +59,8 @@ All of the extension's tools are in one place: tap the round **R** button
 that floats over the page. Drag it anywhere on the screen; it stays where you
 leave it (separately on each device). The hub has the tools for the current
 bot (Toggles, Editor, Lorebook, Translate bot, Bot assistant, Inspect) and the
-general ones (RisuRealm, Import file, Performance, Clean up).
+general ones (RisuRealm, Import file, Performance, Clean up). The **?** button
+next to the close button explains what each one does.
 
 At the bottom of the hub, **Show as** switches between the floating button,
 an edge tab (a small tab on the side of the screen that only slides up and
