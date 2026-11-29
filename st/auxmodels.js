@@ -83,7 +83,19 @@ export function describeError(e) {
  * @param {{role:string, content:string}[]} messages
  * @param {string} mode Risu model slot: model | submodel | emotion | memory | otherAx | translate
  */
+/**
+ * Text that every API accepts: no half emoji (lone UTF-16 surrogates, e.g.
+ * from cutting a string in the middle of one) and no NUL characters. Some
+ * providers answer such requests with a bare "Internal Server Error".
+ */
+export function wellFormed(text) {
+    let t = String(text ?? '');
+    t = typeof t.toWellFormed === 'function' ? t.toWellFormed() : t.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+    return t.replace(/\u0000/g, '');
+}
+
 export async function sendRisuRequest(messages, mode = 'model', opts = {}) {
+    messages = (messages ?? []).map(m => (typeof m?.content === 'string' ? { ...m, content: wellFormed(m.content) } : m));
     const profileId = profileForMode(mode);
     if (!profileId) return String(await mainRequest(messages, opts) ?? '');
     const s = getSettings();

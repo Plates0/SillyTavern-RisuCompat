@@ -144,6 +144,14 @@ export function resolvePath(path) {
     return null;
 }
 
+/** slice() that never splits an emoji (surrogate pair) in half. */
+function cut(text, from, to = text.length) {
+    const isLow = (i) => { const c = text.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
+    if (from > 0 && from < text.length && isLow(from)) from--;
+    if (to > 0 && to < text.length && isLow(to)) to++;
+    return text.slice(from, to);
+}
+
 function luaIndex(t, k) {
     const idx = (t.effect ?? []).slice(0, k + 1).filter(e => e.type === 'triggerlua').length;
     return idx > 1 ? `.${idx}` : '';
@@ -168,7 +176,7 @@ export function outline() {
         L.push(`  trigger.${i + 1} "${t.comment ?? ''}" type ${t.type}, effects: ${effects.join(', ') || 'none'}${lua.length ? `; Lua: ${lua.map((e, k) => `trigger.${i + 1}.lua${lua.length > 1 ? '.' + (k + 1) : ''} (${len(e.code)})`).join(', ')}` : ''}`);
     });
     L.push(`Lorebook (${rd.lorebook?.length ?? 0}):`);
-    (rd.lorebook ?? []).forEach((e, i) => L.push(`  lore.${i + 1} "${e.comment ?? ''}" keys: ${String(e.key ?? '').slice(0, 60)}${e.alwaysActive ? ' (always active)' : ''}, ${len(e.content)}`));
+    (rd.lorebook ?? []).forEach((e, i) => L.push(`  lore.${i + 1} "${e.comment ?? ''}" keys: ${cut(String(e.key ?? ''), 0, 60)}${e.alwaysActive ? ' (always active)' : ''}, ${len(e.content)}`));
     if (rd.backgroundHTML) L.push(`background (${len(rd.backgroundHTML)}): HTML/CSS shown behind the chat`);
     if (rd.defaultVariables) L.push(`variables (${len(rd.defaultVariables)}): default variables, name=value lines`);
     if (rd.toggles) L.push(`toggles (${len(rd.toggles)}): toggle definitions`);
@@ -182,7 +190,7 @@ export function outline() {
             const lua = (t.effect ?? []).filter(e => e.type === 'triggerlua');
             L.push(`  ${b}.trigger.${i + 1} "${t.comment ?? ''}" type ${t.type}, effects: ${(t.effect ?? []).map(e => e.type).join(', ') || 'none'}${lua.length ? `; Lua: ${lua.map((e, k) => `${b}.trigger.${i + 1}.lua${lua.length > 1 ? '.' + (k + 1) : ''} (${len(e.code)})`).join(', ')}` : ''}`);
         });
-        (m.lorebook ?? []).forEach((e, i) => L.push(`  ${b}.lore.${i + 1} "${e.comment ?? ''}" keys: ${String(e.key ?? '').slice(0, 60)}, ${len(e.content)}`));
+        (m.lorebook ?? []).forEach((e, i) => L.push(`  ${b}.lore.${i + 1} "${e.comment ?? ''}" keys: ${cut(String(e.key ?? ''), 0, 60)}, ${len(e.content)}`));
         if (m.backgroundEmbedding) L.push(`  ${b}.background (${len(m.backgroundEmbedding)})`);
     });
     return L.join('\n');
@@ -193,7 +201,7 @@ function readTool(path, offset = 0) {
     if (!r?.get) return `No such part: ${path}. Use the paths from the outline.`;
     const text = r.get();
     const from = Math.max(0, Number(offset) || 0);
-    let chunk = text.slice(from, from + READ_CHUNK);
+    let chunk = cut(text, from, from + READ_CHUNK);
     if (r.kind === 'code') {
         const startLine = text.slice(0, from).split('\n').length;
         chunk = chunk.split('\n').map((l, k) => `${startLine + k}| ${l}`).join('\n');
@@ -238,8 +246,12 @@ function searchTool(query) {
     for (const [path, text] of allParts()) {
         const lines = text.split('\n');
         for (let i = 0; i < lines.length && hits.length < 40; i++) {
-            const ok = test ? test.test(lines[i]) : lines[i].toLowerCase().includes(lower);
-            if (ok) hits.push(`${path} line ${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+            const line = lines[i];
+            const at = test ? line.search(test) : line.toLowerCase().indexOf(lower);
+            if (at < 0) continue;
+            // a window around the match (long HTML lines would hide it otherwise)
+            const from = Math.max(0, at - 90), to = Math.min(line.length, at + Math.max(q.length, 20) + 110);
+            hits.push(`${path} line ${i + 1}: ${from > 0 ? '…' : ''}${cut(line, from, to).trim()}${to < line.length ? '…' : ''}`);
         }
         if (hits.length >= 40) break;
     }

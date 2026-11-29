@@ -693,6 +693,11 @@ test('bot assistant: outline, read, search, edits, tool loop', async () => {
     assert.match(as._test.readTool('trigger.1'), /<Lua, \d+ characters: read trigger\.1\.lua>/);
     assert.match(as._test.readTool('nope.1'), /No such part/);
     assert.match(as._test.searchTool('setChatVar'), /trigger\.1\.lua line 2/);
+    // long lines: the hit is shown around the match, never with half an emoji
+    characters[0].data.extensions.risu_st.backgroundHTML = '😀'.repeat(150) + '<button risu-trigger="shop_hide">x</button>' + '😀'.repeat(150);
+    const hit = as._test.searchTool('shop_hide');
+    assert.match(hit, /background line 1: …😀+<button risu-trigger="shop_hide">x<\/button>😀+…/u);
+    assert.ok(hit.toWellFormed() === hit, 'no lone surrogates');
     // edits
     const edits = as.parseEdits('Fix:\n=====[EDIT trigger.1.lua]=====\nFIND:\n2|   setChatVar(id, "hp", 1)\nREPLACE:\n  setChatVar(id, "hp", 2)\n=====[END]=====\n=====[EDIT regex.1.in]=====\nSET:\nHP: ((\n=====[END]=====\n=====[EDIT lore.new]=====\nSET:\n{"key":"moat","content":"Water."}\n=====[END]=====');
     assert.equal(edits.length, 3);
@@ -751,6 +756,11 @@ test('the extension\'s own requests are not touched by its prompt hooks', async 
         const chat = [{ role: 'user', content: 'HP {{getvar::hp}}' }];
         await rt.onChatCompletionPromptReady({ chat, dryRun: true });
         assert.equal(chat[0].content, 'HP 7');
+        // half an emoji (e.g. a cut-off line) never reaches the API
+        let sent = null;
+        ctx.generateRaw = async ({ prompt }) => { sent = prompt; return 'ok'; };
+        await aux.sendRisuRequest([{ role: 'user', content: 'cut 😀'.slice(0, 5) + ' and\u0000 nul' }], 'assistant');
+        assert.equal(sent[0].content, 'cut \uFFFD and nul');
         // errors thrown as JSON objects become readable
         ctx.generateRaw = async () => { throw { error: { message: 'quota exceeded' } }; };
         await assert.rejects(aux.sendRisuRequest([{ role: 'user', content: 'x' }], 'assistant'), /quota exceeded/);
