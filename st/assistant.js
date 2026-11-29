@@ -461,7 +461,17 @@ REPLACE:
 Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new (or module.N.regex.new…) with SET: and a JSON object.
 Modules (module.N…) are shared: one module can be on for many bots or for all chats, so an edit there changes all of them. Prefer fixing the bot itself; when the fix belongs in a module, say so clearly.
 
-Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. If you want to look something up, put the tool lines in that same reply: don't announce a lookup and stop. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
+Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. If you want to look something up, put the tool lines in that same reply: don't announce a lookup and stop. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so.
+
+When the bot itself looks fine: don't keep searching or guessing. After a reasonable look (the parts involved read, the errors checked, usually no more than 4 or 5 lookup rounds), say plainly that you found nothing wrong in the bot, and that the cause is probably elsewhere. Then list the likely places, most likely first, each with a quick way to check it:
+- this extension (it recreates RisuAI inside SillyTavern and some things behave differently): check whether the same bot works in RisuAI itself, and use the inspector's "Run it and watch" on the element;
+- other SillyTavern extensions or themes (custom CSS, other extensions changing messages or clicks): turn them off and try again;
+- SillyTavern settings (for example message formatting, "Show background embeddings", the extension's own settings);
+- the browser or device (Safari and phones behave differently; layout on small screens: the hub's phone/tablet layout): try another browser or device;
+- something the bot expects that isn't there (a variable set by an earlier message, an asset, a module).
+Say which of these fit what you saw, and why. A clear "the bot is fine, look here instead" is a good answer: it saves the user from trying model after model.
+
+Answer in the user's language, concisely.`;
 }
 
 const sessions = new Map(); // avatar → { messages: [{ role, content, ui? }], view: [] }
@@ -743,6 +753,7 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
             ...(v.edits?.length ? [] : [['fa-wrench', 'Propose a fix', 'Propose the fix as edits I can apply.']]),
             ['fa-list', 'Sum it up', 'Sum up briefly what you found and what to do.'],
             ['fa-magnifying-glass', 'Check again', 'Double-check this by reading the relevant code again, then tell me if anything changes.'],
+            ['fa-signs-post', 'Is it the bot?', 'If you can\'t find a problem in the bot itself, say so plainly and tell me where else the cause could be (the extension, other extensions, settings, browser or device) and how to check each.'],
         ];
         for (const [icon, label, text] of opts) {
             const b = document.createElement('div');

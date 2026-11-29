@@ -249,7 +249,11 @@ extension's recent errors and the last inspector report. Ask it why
 something doesn't work, or to change something.
 
 Under its latest answer are quick follow-ups: **Continue**, **Propose a
-fix**, **Sum it up** and **Check again**. Changes come as proposals with a before/after diff. Nothing changes until
+fix**, **Sum it up**, **Check again** and **Is it the bot?**. When the bot
+itself looks fine, the assistant says so after a few lookups and lists where
+else the cause could be (this extension, other extensions or themes,
+settings, the browser or device) with a quick way to check each, instead of
+searching on and on. Changes come as proposals with a before/after diff. Nothing changes until
 you press **Apply**, and every applied change has **Undo**. Modules are
 shared between bots, so a module edit says who else uses it (for example
 "on for all chats" or "used by 3 bots") before you apply it. It uses the **Bot
