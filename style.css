@@ -140,16 +140,13 @@ body.risu-compat-fixed-ui #chat {
     -webkit-backdrop-filter: none !important;
 }
 /* Bot CSS heights in vh are rewritten to var(--risu-vh): the visible screen
-   by default. On phones and tablets floating bot UI (position: fixed) is
+   by default. In the phone/tablet layout (hub) floating bot UI (position: fixed) is
    placed inside the chat column (#sheld, below the top bar) instead of the
    whole window, and vh means the chat area's height, so full-screen bot UI
    fits between the top bar and the input bar. */
 body { --risu-vh: 1vh; }
 @supports (height: 1dvh) { body { --risu-vh: 1dvh; } }
-@media (max-width: 1000px), (any-pointer: coarse) {
-    body.risu-compat-fixed-ui.risu-compat-fit-screen #sheld { contain: layout; }
-    body.risu-compat-fixed-ui.risu-compat-fit-screen #sheld { --risu-vh: var(--risu-chat-vh, 1vh); }
-}
+body.risu-device-mobile.risu-compat-fixed-ui.risu-compat-fit-screen #sheld { contain: layout; --risu-vh: var(--risu-chat-vh, 1vh); }
 
 #risu_toggles_button, #risu_editor_button { cursor: pointer; }
 

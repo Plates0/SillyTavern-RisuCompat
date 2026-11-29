@@ -6,6 +6,7 @@ import { getSettings, saveSettings } from './settings.js';
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 
 let features = [];
+const DEVICE_HELP = 'The screen button next to ? switches how bots\' floating UI (shops, menus, status panels) is laid out on this device. Desktop: as on a computer. Phone/tablet: kept inside the chat area, so it isn\'t hidden behind the top bar, the input bar or the browser\'s toolbars. Each device remembers its own choice; desktop is the default.';
 const HUB_OPTIONS_HELP = 'Show as: a floating button you can drag anywhere, an edge tab that slides up and down the side of the screen, both, or neither (then use "RisuAI tools" in the wand menu). Tab side puts the tab on the left or right. Lock position stops the button and tab from moving when touched by accident. "Also list everything in the wand menu" adds every tool there as well.';
 let btn = null, tab = null, panel = null;
 
@@ -15,7 +16,16 @@ function esc(s) { return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp
 // live in this browser's storage, as fractions of the screen.
 function loadPos(key) { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } }
 function savePos(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { } }
-const BTN_KEY = 'risuCompat.hubButton', TAB_KEY = 'risuCompat.hubTab';
+const BTN_KEY = 'risuCompat.hubButton', TAB_KEY = 'risuCompat.hubTab', DEVICE_KEY = 'risuCompat.device';
+
+/** Desktop or mobile layout for bot UI; chosen per device (this browser), desktop by default. */
+export function getDevice() { try { return localStorage.getItem(DEVICE_KEY) === 'mobile' ? 'mobile' : 'desktop'; } catch { return 'desktop'; } }
+export function setDevice(d) { try { localStorage.setItem(DEVICE_KEY, d === 'mobile' ? 'mobile' : 'desktop'); } catch { } applyDevice(); }
+export function applyDevice() { document.body.classList.toggle('risu-device-mobile', getDevice() === 'mobile'); }
+const DEVICE_LOOK = {
+    desktop: { icon: 'fa-desktop', title: 'Layout: desktop (tap for phone/tablet)' },
+    mobile: { icon: 'fa-mobile-screen', title: 'Layout: phone/tablet (tap for desktop)' },
+};
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 const isRisuChat = () => { try { return !!getRisuData(getCurrentSTCharacter()); } catch { return false; } };
@@ -176,11 +186,13 @@ export function openHub(anchor = null) {
     panel.setAttribute('role', 'dialog');
     panel.innerHTML = `
 <div class="risu-hub-head"><b>RisuAI</b><span class="risu-hub-sub">${risu ? esc(getCurrentSTCharacter()?.name ?? '') : 'not a RisuAI chat'}</span>
+  <div class="menu_button menu_button_icon risu-hub-device" title="${DEVICE_LOOK[getDevice()].title}"><i class="fa-solid ${DEVICE_LOOK[getDevice()].icon}"></i></div>
   <div class="menu_button menu_button_icon risu-hub-help-btn" title="What each button does"><i class="fa-solid fa-question"></i></div>
   <div class="menu_button menu_button_icon risu-hub-close" title="Close"><i class="fa-solid fa-xmark"></i></div></div>
 <div class="risu-hub-help" style="display:none">
   <div class="risu-hub-help-intro">Tap <i class="fa-solid fa-question"></i> again to go back to the buttons. Tools under <b>This bot</b> work on the RisuAI bot of the open chat; they're greyed out in other chats.</div>
   ${[...features.filter(f => f.bot), ...features.filter(f => !f.bot)].map(f => `<div class="risu-hub-help-row"><i class="fa-solid ${f.icon}"></i><div><b>${esc(f.label)}</b><div>${esc(f.help ?? f.desc ?? '')}</div></div></div>`).join('')}
+  <div class="risu-hub-help-row"><i class="fa-solid fa-desktop"></i><div><b>Desktop / phone layout</b><div>${esc(DEVICE_HELP)}</div></div></div>
   <div class="risu-hub-help-row"><i class="fa-solid fa-gear"></i><div><b>Options at the bottom</b><div>${esc(HUB_OPTIONS_HELP)}</div></div></div>
 </div>
 <div class="risu-hub-main">
@@ -219,6 +231,14 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
     side.addEventListener('change', () => { s.hubTabSide = side.value; saveSettings(); placeTab(); position(); });
     all.addEventListener('change', () => { s.wandMenuAll = all.checked; saveSettings(); onMenuChange?.(); });
     panel.querySelector('.risu-hub-close').addEventListener('click', closeHub);
+    const devBtn = panel.querySelector('.risu-hub-device');
+    devBtn.addEventListener('click', () => {
+        const next = getDevice() === 'mobile' ? 'desktop' : 'mobile';
+        setDevice(next);
+        devBtn.title = DEVICE_LOOK[next].title;
+        devBtn.innerHTML = `<i class="fa-solid ${DEVICE_LOOK[next].icon}"></i>`;
+        globalThis.toastr?.info(next === 'mobile' ? 'Phone/tablet layout: bot UI stays inside the chat area.' : 'Desktop layout.', 'RisuAI', { timeOut: 2500 });
+    });
     const helpBtn = panel.querySelector('.risu-hub-help-btn');
     helpBtn.addEventListener('click', () => {
         const help = panel.querySelector('.risu-hub-help');
@@ -285,6 +305,7 @@ let resizeHooked = false;
 export function installHub(list, menuChanged) {
     features = list;
     onMenuChange = menuChanged;
+    applyDevice();
     updateHub();
     if (!resizeHooked) {
         resizeHooked = true;

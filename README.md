@@ -60,7 +60,8 @@ that floats over the page. Drag it anywhere on the screen; it stays where you
 leave it (separately on each device). The hub has the tools for the current
 bot (Toggles, Editor, Lorebook, Translate bot, Bot assistant, Inspect) and the
 general ones (RisuRealm, Import file, Performance, Clean up). The **?** button
-next to the close button explains what each one does.
+next to the close button explains what each one does, and the screen button
+next to it switches between the desktop and phone/tablet layout for bot UI.
 
 At the bottom of the hub, **Show as** switches between the floating button,
 an edge tab (a small tab on the side of the screen that only slides up and
@@ -383,12 +384,12 @@ copy `dist/index.js` and `dist/glue.wasm` from the
 
 Bot UI that floats over the chat (`position: fixed`) normally covers the whole
 window, so it can end up behind SillyTavern's top bar, its input bar or the
-browser's toolbars. With **Phones and tablets: keep floating bot UI inside
-the chat area** (on by default), on phones, tablets and other touch screens (and any
-screen up to 1000 px wide) it's placed inside the chat column instead, and
-CSS sizes in `vh` mean the height of the chat area, so a full-screen shop or
-menu fits between the top bar and the input bar. Elsewhere `vh` means the
-visible part of the screen.
+browser's toolbars. Switch the hub to the **phone/tablet layout** with the screen button next to
+**?** (each device remembers its choice; desktop is the default). Floating bot
+UI is then placed inside the chat column, and CSS sizes in `vh` mean the
+height of the chat area, so a full-screen shop or menu fits between the top
+bar and the input bar. In the desktop layout `vh` means the visible part of
+the screen. **Fit bot UI to the screen** in the settings turns both off.
 
 ## Settings
 
