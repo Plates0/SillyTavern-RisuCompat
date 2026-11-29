@@ -148,8 +148,12 @@ Bots keep working after translation because:
   attributes) get **one** translation from a glossary, used everywhere. A
   status-bar regex then still matches what the translated prompt makes the
   model write.
-- Variable and asset names aren't translated unless you turn that on (see
-  below), and in Lua only string literals change.
+- Variable names stay where they're used as names (`{{getvar::호감도}}`,
+  `setChatVar(id, "호감도", …)`, trigger fields, default variables). The same
+  word is translated, through the glossary, where it's shown or matched: a
+  status line `호감도: 5` becomes `Affection: 5` in the lorebook, the regex and
+  the Lua pattern alike. Asset names stay unless you turn that on (see below).
+  In Lua only string literals change.
 
 Two **optional** switches go further. Both are riskier because a bot only
 keeps working if every place uses the new name:

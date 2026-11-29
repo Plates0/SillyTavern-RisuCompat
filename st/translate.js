@@ -93,7 +93,10 @@ export function collectProject(char, opts = {}) {
         walk(t.conditions); walk(t.effect);
     }
     for (const x of fixed) prot.add(x);
-    if (!opts.translateVars) for (const x of varNames) prot.add(x);
+    // Variable names are kept where they're used as names (see
+    // applyGlossaryKeepingVarRefs, Lua var-name arguments, trigger fields,
+    // default-variable keys), but translated where the same word is shown or
+    // matched (status labels, patterns, lorebook text).
     if (!opts.translateAssets) for (const x of assetNames) prot.add(x);
     const collectFromUnit = (u) => { for (const raw of u.masks) T.collectTerms(raw, prot, terms); };
 
@@ -117,8 +120,11 @@ export function collectProject(char, opts = {}) {
     const lua = (section, label, path, code) => {
         if (!T.hasForeign(code)) return;
         const lits = [];
+        const varArgs = T.luaVarArgStarts(code);
         for (const lit of T.luaStrings(code)) {
             if (!T.hasForeign(lit.value) || prot.has(lit.value)) continue;
+            // a string that is exactly a variable name is (very likely) used as one
+            if (!opts.translateVars && (varArgs.has(lit.start) || varNames.has(lit.value))) continue;
             if (looksLikeProse(lit.value)) { const u = newUnit(lit.value); collectFromUnit(u); lits.push({ value: lit.value, unit: u }); }
             else { T.collectTerms(lit.value, prot, terms); lits.push({ value: lit.value, unit: null }); }
         }
@@ -230,7 +236,8 @@ export function rebuildProject(old, char, opts) {
 /* Building translations from units + glossary                         */
 /* ------------------------------------------------------------------ */
 function glossaryFix(project) {
-    return (raw) => T.applyGlossary(raw, project.glossary, project.prot);
+    if (project.opts.translateVars) return (raw) => T.applyGlossary(raw, project.glossary, project.prot);
+    return (raw) => T.applyGlossaryKeepingVarRefs(raw, project.glossary, project.prot);
 }
 
 function unitText(project, u) {
@@ -241,11 +248,14 @@ function unitText(project, u) {
 /** Recomputes an item's translation (unless the user edited it). */
 export function buildItem(project, it) {
     if (it.edited) return;
-    const g = (s) => T.applyGlossary(s, project.glossary, project.prot);
+    const g = glossaryFix(project);
     let text = null;
     switch (it.kind) {
         case 'term': text = g(it.original); break;
-        case 'regex': text = T.applyGlossaryRegex(it.original, project.glossary, project.prot); break;
+        case 'regex':
+            // {{macros}} inside a pattern (<cbs> flag) are code, the rest is regex
+            text = String(it.original).split(/(\{\{[\s\S]*?\}\})/).map((part, k) => (k % 2 ? g(part) : T.applyGlossaryRegex(part, project.glossary, project.prot))).join('');
+            break;
         case 'prose': text = unitText(project, it.units[0]); break;
         case 'lua': {
             const byValue = new Map(it.lits.map(l => [l.value, l]));
@@ -291,7 +301,8 @@ export function buildItem(project, it) {
 }
 
 function withoutNames(text, names) {
-    let s = String(text ?? '');
+    // code (macros, tags) may keep names on purpose
+    let s = String(text ?? '').replace(/\{\{[\s\S]*?\}\}/g, '').replace(/<[^<>]*>/g, '');
     for (const n of [...names].sort((a, b) => b.length - a.length)) if (n && T.hasForeign(n)) s = s.split(n).join('');
     return s;
 }
@@ -314,6 +325,12 @@ async function ask(system, user) {
 }
 
 function glossaryLines(project, text) {
+    const keep = project.opts.translateAssets ? [] : [...project.assetNames].filter(n => T.hasForeign(n) && text.includes(n)).slice(0, 80);
+    const keepLine = keep.length ? `Keep these names exactly as written, untranslated (they name images and files): ${keep.join(', ')}\n\n` : '';
+    return keepLine + glossaryLinesOnly(project, text);
+}
+
+function glossaryLinesOnly(project, text) {
     const lines = [];
     for (const [k, v] of project.glossary) {
         if (k !== v && text.includes(k)) lines.push(`${k} = ${v}`);
@@ -554,8 +571,9 @@ export async function checkProject(project) {
             if (it.include && t !== null && project.glossaryRan && it.kind === 'prose' && it.status !== 'error') {
                 // glossary words used in the original but not in the translation
                 const missing = [];
+                const shownText = it.units.map(u => u.masked).join('\n'); // what the model translated, code left out
                 for (const [k, v] of project.glossary) {
-                    if (k === v || k.length < 2 || !it.original.includes(k)) continue;
+                    if (k === v || k.length < 2 || !shownText.includes(k)) continue;
                     if (!t.toLowerCase().includes(String(v).toLowerCase())) missing.push(`${k} → ${v}`);
                     if (missing.length >= 3) break;
                 }

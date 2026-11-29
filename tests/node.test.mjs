@@ -456,7 +456,7 @@ test('bot translator: code stays intact, words used in code get one translation'
         char.name = '아리아';
         char.data.description = '그녀는 기사다. {{setvar::장소::교실}}{{#if {{equal::{{getvar::장소}}::교실}}}}<img="웃음"> 웃는다{{/if}}';
         const project = tr.collectProject(char);
-        assert.ok(project.prot.has('장소') && project.prot.has('호감도') && project.prot.has('웃음'), 'variable and asset names are protected');
+        assert.ok(project.varNames.has('장소') && project.varNames.has('호감도') && project.prot.has('웃음'), 'variable names known, asset names protected');
         const signal = { aborted: false };
         await tr.runTranslation(project, signal);
         const { card, rd } = tr.applyProject(project);
@@ -493,6 +493,40 @@ test('bot translator: code stays intact, words used in code get one translation'
         assert.equal(tr.applyProject(project).rd.lorebook[0].content, 'She is a knight. {{getvar::호감도}}');
         // code markers never reach the saved text
         assert.doesNotMatch(JSON.stringify(r2), /⟦\d+⟧/);
+    } finally {
+        ctx.generateRaw = savedGen;
+    }
+});
+
+test('bot translator: a variable name used as a label is translated where shown, kept where used as a name', async () => {
+    const tr = await import(new URL('st/translate.js', EXT));
+    const DICT = { '호감도': 'Affection', '출력': 'Output', '상태': 'Status' };
+    const HANGUL = /[\uAC00-\uD7A3]+(?:[ \uAC00-\uD7A3]*[\uAC00-\uD7A3])?/g;
+    const fake = (t) => t.replace(HANGUL, (w) => DICT[w] ?? w.split(' ').map(x => DICT[x] ?? 'word').join(' '));
+    const savedGen = ctx.generateRaw;
+    ctx.generateRaw = async ({ prompt }) => {
+        const user = prompt.at(-1).content;
+        if (user.includes('Terms:\n')) { const list = JSON.parse(user.slice(user.indexOf('Terms:\n') + 7)); return JSON.stringify(Object.fromEntries(list.map(t => [t, fake(t)]))); }
+        const obj = JSON.parse(user.slice(user.indexOf('{')));
+        return JSON.stringify(Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, fake(v)])));
+    };
+    try {
+        setupCharacter({
+            defaultVariables: '호감도=0',
+            regex: [{ comment: 's', in: '호감도: (\\d+)', out: '<b>{{getvar::호감도}}</b> {{? $호감도 + 1}}', type: 'editdisplay', flag: 'g' }],
+            lorebook: [{ key: 'x', comment: 'rules', content: '상태 출력: "호감도: N" {{getvar::호감도}}', mode: 'normal' }],
+            triggers: [{ comment: 't', type: 'output', conditions: [{ type: 'var', var: '호감도', value: '10', operator: '>' }], effect: [
+                { type: 'triggerlua', code: 'local n = string.match(data, "호감도: (%d+)")\nsetChatVar(triggerId, "호감도", n)\nlocal k = "호감도"' }] }],
+        }, []);
+        const project = tr.collectProject(characters[0]);
+        await tr.runTranslation(project, { aborted: false });
+        const { rd } = tr.applyProject(project);
+        assert.equal(rd.lorebook[0].content, 'Status Output: "Affection: N" {{getvar::호감도}}');
+        assert.equal(rd.regex[0].in, 'Affection: (\\d+)');
+        assert.equal(rd.regex[0].out, '<b>{{getvar::호감도}}</b> {{? $호감도 + 1}}');
+        assert.equal(rd.triggers[0].effect[0].code, 'local n = string.match(data, "Affection: (%d+)")\nsetChatVar(triggerId, "호감도", n)\nlocal k = "호감도"');
+        assert.equal(rd.triggers[0].conditions[0].var, '호감도');
+        assert.equal(rd.defaultVariables, '호감도=0');
     } finally {
         ctx.generateRaw = savedGen;
     }
