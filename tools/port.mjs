@@ -114,6 +114,9 @@ const PATCHES = [
     ['scripts.js', "                data = risuChatParser(data.replace(reg, outScript), {\n                    chatID: chatID,\n                    cbsConditions\n                });",
         "                const replaced = data.replace(reg, outScript);\n                if (replaced === cbsFixedPoint) {\n                    data = replaced;\n                } else {\n                    data = risuChatParser(replaced, {\n                        chatID: chatID,\n                        cbsConditions\n                    });\n                    cbsFixedPoint = data === replaced ? data : null;\n                }"],
     ['scripts.js', "    function executeScript(pscript) {", "    let cbsFixedPoint = null;\n    function executeScript(pscript) {"],
+    // Inspector "Run it and watch": record which RisuAI Lua APIs a script calls.
+    ['scriptings.js', "                declareAPI = (name, func)=>{\n                    luaEngine.global.set(name, func);\n                };",
+        "                declareAPI = (name, func)=>{\n                    luaEngine.global.set(name, (...args)=>{\n                        globalThis.__risuLuaApi?.(name, args);\n                        return func(...args);\n                    });\n                };"],
     // Timing hooks for the performance report (wrappers appended below).
     ['triggers.js', 'export async function runTrigger(char, mode, arg) {', 'async function __runTriggerImpl(char, mode, arg) {'],
     ['scriptings.js', 'export async function runScripted(code, arg) {', 'async function __runScriptedImpl(code, arg) {'],

@@ -60,13 +60,30 @@ export function luaFunctionFor(name) {
     const exact = [], built = [];
     const n = reEsc(name);
     const defRe = new RegExp(`(?:^|[^\\w.:])function\\s+(?:_G\\.)?${n}\\s*\\(|(?:^|[^\\w.:])(?:_G\\.)?${n}\\s*=\\s*function\\b|_G\\s*\\[\\s*(["'])${n}\\1\\s*\\]\\s*=`, 'm');
+    let source = '';
     for (const c of luaCodes()) {
-        if (defRe.test(c.code)) { exact.push(c.where); continue; }
+        const m = defRe.exec(c.code);
+        if (m) { exact.push(c.where); source ||= luaBlockAt(c.code, m.index); continue; }
         for (const m of c.code.matchAll(/_G\s*\[\s*(["'])([^"'\n]*)\1\s*\.\.[^\]\n]*\]\s*=/g)) {
             if (m[2] && name.startsWith(m[2])) { built.push({ where: c.where, pattern: `"${m[2]}…"` }); break; }
         }
     }
-    return { exact, built };
+    return { exact, built, source };
+}
+
+/** The Lua function starting near `at`: up to its closing "end" at the same indentation (at most 40 lines). */
+function luaBlockAt(code, at) {
+    const start = code.lastIndexOf('\n', at) + 1;
+    const lines = code.slice(start).split('\n');
+    const indent = /^\s*/.exec(lines[0])[0].length;
+    const out = [lines[0]];
+    for (let i = 1; i < lines.length && out.length < 40; i++) {
+        out.push(lines[i]);
+        const l = lines[i];
+        if (/^\s*end\b/.test(l) && /^\s*/.exec(l)[0].length === indent) break;
+    }
+    if (out.length >= 40) out.push('…');
+    return out.join('\n');
 }
 
 /** Names that look like a typo or a variant of `name`. */
@@ -99,6 +116,7 @@ export function analyze(el) {
             const luaFn = luaFunctionFor(name);
             if (manual.length) add('ok', `Found: ${manual.map(x => x.where).join(', ')}.`);
             if (luaFn.exact.length) add('ok', `Handled by Lua: ${luaFn.exact.map(x => `function "${name}" in ${x}`).join(', ')}. RisuAI calls the Lua function with the button's name.`);
+            if (luaFn.source) add('code', luaFn.source);
             else if (luaFn.built.length && !manual.length) add('ok', `Probably handled by Lua: ${luaFn.built.map(x => `${x.where} builds functions named ${x.pattern}`).join('; ')}. RisuAI calls the Lua function with the button's name; "Run it and watch" shows whether it exists when the button is used.`);
             if (manual.length || luaFn.exact.length || luaFn.built.length) { /* found */ }
             else if (same.length) add('error', `A trigger named "${name}" exists (${same.map(x => `${x.where}, type "${x.t.type}"`).join('; ')}), but buttons only run triggers of type "manual". In RisuAI it wouldn't run either.`);
@@ -206,6 +224,9 @@ export async function runAndWatch(el) {
     const scope = el.closest('.mes') ?? el.closest('#risu-compat-bg');
     const viewBefore = viewState(scope);
     const textsBefore = (ctx().chat ?? []).map(m => hashStr(String(m?.mes ?? '')));
+    const trace = [];
+    const { traceLua } = await import('./render.js');
+    traceLua(trace);
     const t0 = performance.now();
     try {
         el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
@@ -214,6 +235,7 @@ export async function runAndWatch(el) {
         for (let i = 0; i < 50 && document.getElementById('risu-compat-busy'); i++) await new Promise(r => setTimeout(r, 100));
         await new Promise(r => setTimeout(r, 300));
     } finally {
+        traceLua(null);
         console.error = origErr; console.warn = origWarn;
         if (t) { t.error = origTE; t.warning = origTW; }
         window.removeEventListener('error', onErr);
@@ -223,6 +245,11 @@ export async function runAndWatch(el) {
     const viewAfter = viewState(scope?.isConnected ? scope : document.querySelector(`#chat .mes[mesid="${scope?.getAttribute?.('mesid')}"]`));
     const changedTexts = (ctx().chat ?? []).map((m, i) => (textsBefore[i] !== undefined && textsBefore[i] !== hashStr(String(m?.mes ?? '')) ? i : -1)).filter(i => i >= 0);
     const view = [];
+    if (trace.length) {
+        const counts = new Map();
+        for (const n of trace) counts.set(n, (counts.get(n) ?? 0) + 1);
+        view.push(`Lua called: ${[...counts].map(([n, c]) => c > 1 ? `${n} ×${c}` : n).join(', ')}`);
+    } else if (el.closest('[risu-trigger], [risu-btn]')) view.push('Lua called no RisuAI functions');
     if (changedTexts.length) view.push(`message text changed: #${changedTexts.join(', #')}`);
     else view.push('no message text changed');
     if (viewBefore && viewAfter) {
@@ -245,7 +272,7 @@ export async function runAndWatch(el) {
 /* ------------------------------------------------------------------ */
 function reportText(el, an, run) {
     const lines = [`Inspected in ${where(el)}:`, shortHtml(el, 800), ''];
-    for (const l of an.lines) lines.push(`${{ ok: '✓', warn: '!', error: '✗', info: '·' }[l.level]} ${l.text}`);
+    for (const l of an.lines) lines.push(l.level === 'code' ? `  Lua:\n${l.text.split('\n').map(x => `    ${x}`).join('\n')}` : `${{ ok: '✓', warn: '!', error: '✗', info: '·' }[l.level]} ${l.text}`);
     if (run) {
         lines.push('', `Ran it (${run.ms} ms):`);
         lines.push(run.problems.length ? run.problems.map(p => `  ${p}`).join('\n') : '  no errors or warnings');
@@ -266,7 +293,7 @@ async function showReport(el) {
         const icon = { ok: 'fa-circle-check', warn: 'fa-triangle-exclamation', error: 'fa-circle-xmark', info: 'fa-circle-info' };
         wrap.innerHTML = `<h3>Inspect · ${esc(where(el))}</h3>
 <pre class="risu-inspect-html">${esc(shortHtml(el, 1500))}</pre>
-<ul class="risu-inspect-lines">${an.lines.map(l => `<li class="risu-inspect-${l.level}"><i class="fa-solid ${icon[l.level]}"></i> ${esc(l.text)}</li>`).join('')}</ul>
+<ul class="risu-inspect-lines">${an.lines.map(l => l.level === 'code' ? `<li class="risu-inspect-code"><pre class="risu-inspect-html">${esc(l.text)}</pre></li>` : `<li class="risu-inspect-${l.level}"><i class="fa-solid ${icon[l.level]}"></i> ${esc(l.text)}</li>`).join('')}</ul>
 ${run ? `<div class="risu-inspect-run"><b>Ran it</b> (${run.ms} ms)<ul>
 ${run.problems.length ? run.problems.map(p => `<li class="risu-inspect-error"><i class="fa-solid fa-circle-xmark"></i> ${esc(p)}</li>`).join('') : '<li class="risu-inspect-ok"><i class="fa-solid fa-circle-check"></i> No errors or warnings.</li>'}
 <li>${run.changes.length ? `Variables changed: ${esc(run.changes.join('; '))}` : 'No variables changed. If the button should change something, the trigger may not have run or its conditions weren\'t met.'}</li>

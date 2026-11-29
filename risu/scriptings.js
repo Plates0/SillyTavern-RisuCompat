@@ -68,7 +68,10 @@ async function __runScriptedImpl(code, arg) {
                     editListeners.add(eventType);
                 });
                 declareAPI = (name, func)=>{
-                    luaEngine.global.set(name, func);
+                    luaEngine.global.set(name, (...args)=>{
+                        globalThis.__risuLuaApi?.(name, args);
+                        return func(...args);
+                    });
                 };
             }
             if (ScriptingEngineState.type === 'py') {

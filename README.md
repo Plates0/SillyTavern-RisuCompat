@@ -230,8 +230,13 @@ message or background, and instead of running, it shows what it's wired to:
 **Run it and watch** then clicks it for real and lists the errors and warnings
 it caused and which variables changed. It also says whether any message's
 text changed, whether the element's message was redrawn with different HTML,
-and which checkboxes or radio buttons (the state that CSS tricks use) were
-checked before and after. **Ask the bot assistant** hands the report over.
+which checkboxes or radio buttons (the state that CSS tricks use) were
+checked before and after, and which RisuAI Lua functions the script called.
+For a button handled by a Lua function, the report shows that function's code. **Ask the bot assistant** hands the report over.
+
+When a script calls `reloadDisplay` or `reloadChat`, the messages are drawn
+again from scratch. That also unticks checkboxes and closes `<details>` that
+the HTML doesn't open by itself, which is how some bots close shops and menus.
 
 ## Bot assistant
 
@@ -377,11 +382,13 @@ copy `dist/index.js` and `dist/glue.wasm` from the
 ## Floating bot UI on phones
 
 Bot UI that floats over the chat (`position: fixed`) normally covers the whole
-window, so on a phone it can end up behind SillyTavern's top bar or the
-browser's toolbars. With **Phones: keep floating bot UI inside the visible
-screen** (on by default), on screens up to 1000 px wide it's placed inside the
-chat column instead, and CSS sizes in `vh` are changed to `dvh`, the part of
-the screen you can actually see.
+window, so it can end up behind SillyTavern's top bar, its input bar or the
+browser's toolbars. With **Phones and tablets: keep floating bot UI inside
+the chat area** (on by default), on phones, tablets and other touch screens (and any
+screen up to 1000 px wide) it's placed inside the chat column instead, and
+CSS sizes in `vh` mean the height of the chat area, so a full-screen shop or
+menu fits between the top bar and the input bar. Elsewhere `vh` means the
+visible part of the screen.
 
 ## Settings
 

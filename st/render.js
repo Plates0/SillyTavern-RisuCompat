@@ -53,17 +53,32 @@ function signatureFor(mesId) {
 }
 
 /**
- * Phones: "100vh" is the screen *including* the parts behind the browser's
- * toolbars, so bot UI sized or placed with vh ends up partly hidden. dvh is
- * the visible part. Only CSS (style blocks and style attributes) is changed.
+ * "100vh" is the whole window, including what SillyTavern's top bar, its
+ * input bar and (on phones) the browser's toolbars cover, so bot UI sized or
+ * placed with vh ends up partly hidden. vh in the bot's CSS becomes
+ * --risu-vh: the visible part of the screen (dvh), and on phones and tablets
+ * the height of the chat area itself (see style.css). Only CSS is changed:
+ * style blocks and style attributes.
  */
-const dvhOk = (() => { try { return globalThis.CSS?.supports?.('height', '1dvh') ?? false; } catch { return false; } })();
-const VH_RE = /(\d*\.?\d+)vh\b/g;
+const VH_RE = /(-?)(\d*\.?\d+)vh\b/g;
+const toVar = (css) => css.replace(VH_RE, (m, sign, n) => `calc(${sign}${n} * var(--risu-vh, 1vh))`);
 export function fitUnits(html) {
-    if (!dvhOk || !getSettings().fitScreen || !html.includes('vh')) return html;
+    if (!getSettings().fitScreen || !html.includes('vh')) return html;
     return html
-        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (m, a, css, b) => a + css.replace(VH_RE, '$1dvh') + b)
-        .replace(/(\sstyle\s*=\s*)("[^"]*"|'[^']*')/gi, (m, a, v) => a + v.replace(VH_RE, '$1dvh'));
+        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (m, a, css, b) => a + toVar(css) + b)
+        .replace(/(\sstyle\s*=\s*)("[^"]*"|'[^']*')/gi, (m, a, v) => a + toVar(v));
+}
+
+/** Keeps --risu-chat-vh at 1% of the chat area's height. */
+let chatObserver = null;
+export function watchChatHeight() {
+    const chat = document.getElementById('chat');
+    if (!chat || typeof ResizeObserver !== 'function' || chatObserver) return;
+    chatObserver = new ResizeObserver(() => {
+        const h = chat.clientHeight;
+        if (h > 0) document.body.style.setProperty('--risu-chat-vh', `${(h / 100).toFixed(3)}px`);
+    });
+    chatObserver.observe(chat);
 }
 
 function hash(s) {
@@ -174,6 +189,36 @@ export async function renderMessage(mesId, { force = false } = {}) {
         textEl.classList.add('risu-rendered');
         if (!unchanged) activateControls(textEl);
         commitSoon();
+    } finally {
+        queueMicrotask(() => { suspended--; });
+    }
+}
+
+let luaTrace = null;
+/** Collects the names of the RisuAI Lua functions scripts call (for the inspector). */
+export function traceLua(list) { luaTrace = list; }
+
+let rebuildAll = false;
+const rebuildIds = new Set();
+let rebuildTimer = 0;
+function rebuildSoon(mesId) {
+    if (mesId === null) rebuildAll = true; else if (Number.isFinite(mesId)) rebuildIds.add(mesId);
+    clearTimeout(rebuildTimer);
+    rebuildTimer = setTimeout(rebuildDom, 0);
+}
+/** Puts fresh copies of the rendered HTML in place (no re-parsing). */
+export function rebuildDom() {
+    const all = rebuildAll, ids = new Set(rebuildIds);
+    rebuildAll = false; rebuildIds.clear();
+    suspended++;
+    try {
+        for (const textEl of document.querySelectorAll('#chat .mes .mes_text.risu-rendered')) {
+            const mesId = Number(textEl.closest('.mes')?.getAttribute('mesid'));
+            if (!all && !ids.has(mesId)) continue;
+            if (typeof textEl.__risuHtml !== 'string') continue;
+            textEl.innerHTML = `<div class="chattext risu-chattext">${fitUnits(textEl.__risuHtml)}</div>`;
+            activateControls(textEl);
+        }
     } finally {
         queueMicrotask(() => { suspended--; });
     }
@@ -374,6 +419,7 @@ export function installStyleResets() {
 }
 
 export function installInteractionHandlers() {
+    watchChatHeight();
     const handler = async (event) => {
         if (!isActive()) return;
         const target = event.target instanceof Element ? event.target : null;
@@ -427,6 +473,15 @@ export function installInteractionHandlers() {
     }, true);
 
     ReloadGUIPointer.subscribe(() => rerenderAllSoon());
+    // RisuAI rebuilds the messages when a script asks for a reload: things
+    // kept only in the page (checked boxes, open <details>, which CSS tricks
+    // use to open shops, menus and tabs) go back to how the HTML has them.
+    // A normal re-render keeps the page as it is when the HTML didn't change.
+    globalThis.__risuLuaApi = (name, args) => {
+        luaTrace?.push(name);
+        if (name === 'reloadDisplay') rebuildSoon(null);
+        else if (name === 'reloadChat') rebuildSoon(Number(args?.[1]) + greetingOffset());
+    };
     RenderEpoch.subscribe((v) => { if (v) rerenderAllSoon(30, { hard: true }); });
     ReloadChatPointer.subscribe((v) => {
         const off = greetingOffset();
