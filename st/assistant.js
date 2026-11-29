@@ -6,7 +6,7 @@
 
 import { getCurrentSTCharacter, getRisuData, saveRisuData, markDirty, sync } from './bridge.js';
 import { sendRisuRequest, profileForMode, listProfiles } from './auxmodels.js';
-import { getSettings } from './settings.js';
+import { getSettings, saveSettings } from './settings.js';
 import { busyStart } from './perf.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -28,19 +28,101 @@ function current() {
 
 function cardValue(char, k) { return String(char?.[k] ?? char?.data?.[k] ?? ''); }
 
+/** Modules active in this chat, in outline order, as stored (unfiltered). */
+function activeModules() {
+    const st = getSettings().modules ?? [];
+    return (sync().__activeModules ?? []).map(a => st.find(m => m.id === a.id)).filter(Boolean);
+}
+
+/** Who uses a module: "on for all chats", the characters that enabled it, this chat. */
+export function moduleUsers(id) {
+    const s = getSettings();
+    const c = ctx();
+    if ((s.enabledModules ?? []).includes(id)) return { all: true, text: 'This module is on for all chats, so the change affects every bot.' };
+    const names = (c.characters ?? []).filter(ch => getRisuData(ch)?.modules?.includes(id)).map(ch => ch.name);
+    const chat = (c.chatMetadata?.risu_modules ?? []).includes(id);
+    const shallow = (c.characters ?? []).some(ch => ch.shallow);
+    const parts = [];
+    if (names.length) parts.push(`used by ${names.length} bot${names.length === 1 ? '' : 's'}: ${names.slice(0, 6).join(', ')}${names.length > 6 ? '…' : ''}`);
+    if (chat) parts.push('on for this chat');
+    return { all: false, count: names.length, text: `This module is ${parts.join(', ') || 'not enabled anywhere right now'}. Every bot that uses it gets the change.${shallow ? ' (Characters SillyTavern hasn\'t fully loaded yet aren\'t counted.)' : ''}` };
+}
+
+/**
+ * Parts of a bot or module. `src` is the object (character RisuAI data or a
+ * module), `keys` the field names it uses, `change(fn)` builds the change.
+ */
+function containerPath(src, keys, change, p, base) {
+    const n = (x) => Number(x) - 1;
+    const json = (o) => JSON.stringify(o, null, 2);
+    switch (p[0]) {
+        case 'regex': {
+            if (p[1] === 'new') return { kind: 'new', add: (o) => change((r) => { (r.regex ??= []).push({ comment: '', in: '', out: '', type: 'editdisplay', flag: 'g', ...o }); }) };
+            const i = n(p[1]); const r = src.regex?.[i];
+            if (!r) return null;
+            if (!p[2]) return { kind: 'json', get: () => json(r), set: (v) => change((x) => { x.regex[i] = JSON.parse(v); }) };
+            if (!REGEX_FIELDS.includes(p[2])) return null;
+            return { kind: 'text', get: () => String(r[p[2]] ?? ''), set: (v) => change((x) => { x.regex[i][p[2]] = v; }) };
+        }
+        case 'trigger': {
+            const K = keys.trigger;
+            if (p[1] === 'new') return { kind: 'new', add: (o) => change((r) => { (r[K] ??= []).push({ comment: '', type: 'manual', conditions: [], effect: [], ...o }); }) };
+            const i = n(p[1]); const t = src[K]?.[i];
+            if (!t) return null;
+            if (p[2] === 'lua') {
+                const luas = (t.effect ?? []).map((e, k) => [e, k]).filter(([e]) => e.type === 'triggerlua');
+                const which = luas[p[3] ? n(p[3]) : 0];
+                if (!which) return null;
+                const k = which[1];
+                return { kind: 'code', get: () => String(t.effect[k].code ?? ''), set: (v) => change((x) => { x[K][i].effect[k].code = v; }) };
+            }
+            if (p[2]) return null;
+            const shown = { ...t, effect: (t.effect ?? []).map((e, k) => (e.type === 'triggerlua' ? { ...e, code: `<Lua, ${String(e.code ?? '').length} characters: read ${base}trigger.${i + 1}.lua${luaIndex(t, k)}>` } : e)) };
+            const restoreLua = (o, old) => {
+                // Lua code is shown as a placeholder; keep the real code for those
+                const oldLua = (old.effect ?? []).filter(e => e.type === 'triggerlua');
+                let k = 0;
+                o.effect = (o.effect ?? []).map(e => {
+                    if (e.type !== 'triggerlua') return e;
+                    const prev = oldLua[k++];
+                    return /^<Lua, \d+ characters/.test(String(e.code ?? '')) ? { ...e, code: prev?.code ?? '' } : e;
+                });
+                return o;
+            };
+            return { kind: 'json', get: () => json(shown), set: (v) => change((x) => { x[K][i] = restoreLua(JSON.parse(v), x[K][i]); }) };
+        }
+        case 'lore': {
+            if (p[1] === 'new') return { kind: 'new', add: (o) => change((r) => { (r.lorebook ??= []).push({ key: '', secondkey: '', comment: '', content: '', mode: 'normal', insertorder: 100, alwaysActive: false, selective: false, ...o }); }) };
+            const i = n(p[1]); const e = src.lorebook?.[i];
+            if (!e) return null;
+            if (!p[2]) return { kind: 'json', get: () => json(e), set: (v) => change((x) => { x.lorebook[i] = JSON.parse(v); }) };
+            if (!LORE_FIELDS.includes(p[2])) return null;
+            return { kind: 'text', get: () => String(e[p[2]] ?? ''), set: (v) => change((x) => { x.lorebook[i][p[2]] = v; }) };
+        }
+        case 'background': return { kind: 'code', get: () => String(src[keys.background] ?? ''), set: (v) => change((x) => { x[keys.background] = v; }) };
+    }
+    return null;
+}
+
 /**
  * Resolves a path to { get(), set?(value), kind } or null.
  * Paths: card.<field>, card.alternate_greetings.<n>, regex.<n>[.<field>],
  * trigger.<n>[.lua[.<k>]], lore.<n>[.<field>], background, variables,
- * toggles, assets, module.<n>.<regex|trigger|lore>.<n> (read only).
- * Numbers are 1-based, as shown in the outline.
+ * toggles, assets, and the same under module.<n>. (regex, trigger, lore,
+ * background). Numbers are 1-based, as shown in the outline.
  */
 export function resolvePath(path) {
     const { char, rd } = current();
     if (!char || !rd) return null;
     const p = String(path).trim().split('.');
     const n = (x) => Number(x) - 1;
-    const json = (o) => JSON.stringify(o, null, 2);
+    if (p[0] === 'module') {
+        const m = activeModules()[n(p[1])];
+        if (!m) return null;
+        const r = containerPath(m, { trigger: 'trigger', background: 'backgroundEmbedding' }, (fn) => ({ module: { id: m.id, fn } }), p.slice(2), `module.${p[1]}.`);
+        if (r) r.module = { id: m.id, name: m.name };
+        return r;
+    }
     switch (p[0]) {
         case 'card': {
             if (p[1] === 'alternate_greetings' && p[2] !== undefined) {
@@ -53,61 +135,11 @@ export function resolvePath(path) {
             if (!CARD_KEYS.includes(p[1])) return null;
             return { kind: 'text', get: () => cardValue(char, p[1]), set: (v) => ({ card: { [p[1]]: v } }) };
         }
-        case 'regex': {
-            if (p[1] === 'new') return { kind: 'new', add: (o) => ({ rd: (r) => { (r.regex ??= []).push({ comment: '', in: '', out: '', type: 'editdisplay', flag: 'g', ...o }); } }) };
-            const i = n(p[1]); const r = rd.regex?.[i];
-            if (!r) return null;
-            if (!p[2]) return { kind: 'json', get: () => json(r), set: (v) => ({ rd: (x) => { x.regex[i] = JSON.parse(v); } }) };
-            if (!REGEX_FIELDS.includes(p[2])) return null;
-            return { kind: 'text', get: () => String(r[p[2]] ?? ''), set: (v) => ({ rd: (x) => { x.regex[i][p[2]] = v; } }) };
-        }
-        case 'trigger': {
-            if (p[1] === 'new') return { kind: 'new', add: (o) => ({ rd: (r) => { (r.triggers ??= []).push({ comment: '', type: 'manual', conditions: [], effect: [], ...o }); } }) };
-            const i = n(p[1]); const t = rd.triggers?.[i];
-            if (!t) return null;
-            if (p[2] === 'lua') {
-                const luas = (t.effect ?? []).map((e, k) => [e, k]).filter(([e]) => e.type === 'triggerlua');
-                const which = luas[p[3] ? n(p[3]) : 0];
-                if (!which) return null;
-                const k = which[1];
-                return { kind: 'code', get: () => String(t.effect[k].code ?? ''), set: (v) => ({ rd: (x) => { x.triggers[i].effect[k].code = v; } }) };
-            }
-            if (p[2]) return null;
-            const shown = { ...t, effect: (t.effect ?? []).map((e, k) => (e.type === 'triggerlua' ? { ...e, code: `<Lua, ${String(e.code ?? '').length} characters: read trigger.${i + 1}.lua${luaIndex(t, k)}>` } : e)) };
-            const restoreLua = (o, old) => {
-                // Lua code is shown as a placeholder; keep the real code for those
-                const oldLua = (old.effect ?? []).filter(e => e.type === 'triggerlua');
-                let k = 0;
-                o.effect = (o.effect ?? []).map(e => {
-                    if (e.type !== 'triggerlua') return e;
-                    const prev = oldLua[k++];
-                    return /^<Lua, \d+ characters/.test(String(e.code ?? '')) ? { ...e, code: prev?.code ?? '' } : e;
-                });
-                return o;
-            };
-            return { kind: 'json', get: () => json(shown), set: (v) => ({ rd: (x) => { x.triggers[i] = restoreLua(JSON.parse(v), x.triggers[i]); } }) };
-        }
-        case 'lore': {
-            if (p[1] === 'new') return { kind: 'new', add: (o) => ({ rd: (r) => { (r.lorebook ??= []).push({ key: '', secondkey: '', comment: '', content: '', mode: 'normal', insertorder: 100, alwaysActive: false, selective: false, ...o }); } }) };
-            const i = n(p[1]); const e = rd.lorebook?.[i];
-            if (!e) return null;
-            if (!p[2]) return { kind: 'json', get: () => json(e), set: (v) => ({ rd: (x) => { x.lorebook[i] = JSON.parse(v); } }) };
-            if (!LORE_FIELDS.includes(p[2])) return null;
-            return { kind: 'text', get: () => String(e[p[2]] ?? ''), set: (v) => ({ rd: (x) => { x.lorebook[i][p[2]] = v; } }) };
-        }
-        case 'background': return { kind: 'code', get: () => String(rd.backgroundHTML ?? ''), set: (v) => ({ rd: (x) => { x.backgroundHTML = v; } }) };
+        case 'regex': case 'trigger': case 'lore': case 'background':
+            return containerPath(rd, { trigger: 'triggers', background: 'backgroundHTML' }, (fn) => ({ rd: fn }), p, '');
         case 'variables': return { kind: 'text', get: () => String(rd.defaultVariables ?? ''), set: (v) => ({ rd: (x) => { x.defaultVariables = v; } }) };
         case 'toggles': return { kind: 'text', get: () => String(rd.toggles ?? ''), set: (v) => ({ rd: (x) => { x.toggles = v; } }) };
         case 'assets': return { kind: 'text', get: () => [...(rd.assets ?? []).map(a => `asset ${a[0]} (${a[2] ?? ''})`), ...(rd.emotions ?? []).map(a => `emotion ${a[0]}`)].join('\n') || '(none)' };
-        case 'module': {
-            const mods = sync().__activeModules ?? [];
-            const m = mods[n(p[1])];
-            if (!m) return null;
-            const list = { regex: m.regex, trigger: m.trigger, lore: m.lorebook }[p[2]];
-            const item = list?.[n(p[3])];
-            if (!item) return null;
-            return { kind: 'json', get: () => json(item) };
-        }
     }
     return null;
 }
@@ -141,8 +173,18 @@ export function outline() {
     if (rd.defaultVariables) L.push(`variables (${len(rd.defaultVariables)}): default variables, name=value lines`);
     if (rd.toggles) L.push(`toggles (${len(rd.toggles)}): toggle definitions`);
     if ((rd.assets?.length ?? 0) + (rd.emotions?.length ?? 0)) L.push(`assets: ${rd.assets?.length ?? 0} assets, ${rd.emotions?.length ?? 0} emotion images (names only)`);
-    const mods = sync().__activeModules ?? [];
-    mods.forEach((m, j) => L.push(`module.${j + 1} "${m.name}" (read only): ${m.regex?.length ?? 0} regex (module.${j + 1}.regex.N), ${m.trigger?.length ?? 0} triggers (module.${j + 1}.trigger.N), ${m.lorebook?.length ?? 0} lore (module.${j + 1}.lore.N)`));
+    activeModules().forEach((m, j) => {
+        const b = `module.${j + 1}`;
+        const u = moduleUsers(m.id);
+        L.push(`${b} "${m.name}" (a module: shared, ${u.all ? 'on for all chats' : `${u.count} bot(s) use it`}; editing it changes every bot that uses it):`);
+        (m.regex ?? []).forEach((r, i) => L.push(`  ${b}.regex.${i + 1} "${r.comment ?? ''}" type ${r.type}, in ${len(r.in)}, out ${len(r.out)}`));
+        (m.trigger ?? []).forEach((t, i) => {
+            const lua = (t.effect ?? []).filter(e => e.type === 'triggerlua');
+            L.push(`  ${b}.trigger.${i + 1} "${t.comment ?? ''}" type ${t.type}, effects: ${(t.effect ?? []).map(e => e.type).join(', ') || 'none'}${lua.length ? `; Lua: ${lua.map((e, k) => `${b}.trigger.${i + 1}.lua${lua.length > 1 ? '.' + (k + 1) : ''} (${len(e.code)})`).join(', ')}` : ''}`);
+        });
+        (m.lorebook ?? []).forEach((e, i) => L.push(`  ${b}.lore.${i + 1} "${e.comment ?? ''}" keys: ${String(e.key ?? '').slice(0, 60)}, ${len(e.content)}`));
+        if (m.backgroundEmbedding) L.push(`  ${b}.background (${len(m.backgroundEmbedding)})`);
+    });
     return L.join('\n');
 }
 
@@ -173,6 +215,16 @@ function allParts() {
     });
     (rd.lorebook ?? []).forEach((e, i) => LORE_FIELDS.forEach(f => parts.push([`lore.${i + 1}.${f}`, String(e[f] ?? '')])));
     parts.push(['background', String(rd.backgroundHTML ?? '')], ['variables', String(rd.defaultVariables ?? '')], ['toggles', String(rd.toggles ?? '')]);
+    activeModules().forEach((m, j) => {
+        const b = `module.${j + 1}`;
+        (m.regex ?? []).forEach((r, i) => REGEX_FIELDS.forEach(f => parts.push([`${b}.regex.${i + 1}.${f}`, String(r[f] ?? '')])));
+        (m.trigger ?? []).forEach((t, i) => {
+            parts.push([`${b}.trigger.${i + 1}`, resolvePath(`${b}.trigger.${i + 1}`).get()]);
+            (t.effect ?? []).filter(e => e.type === 'triggerlua').forEach((e, k, a) => parts.push([`${b}.trigger.${i + 1}.lua${a.length > 1 ? '.' + (k + 1) : ''}`, String(e.code ?? '')]));
+        });
+        (m.lorebook ?? []).forEach((e, i) => LORE_FIELDS.forEach(f => parts.push([`${b}.lore.${i + 1}.${f}`, String(e[f] ?? '')])));
+        parts.push([`${b}.background`, String(m.backgroundEmbedding ?? '')]);
+    });
     return parts;
 }
 
@@ -233,7 +285,7 @@ export function prepareEdit(edit) {
     if (!r) return { ok: false, error: `Unknown path ${edit.path}.` };
     if (edit.mode === 'invalid') return { ok: false, error: 'The edit block wasn\'t in the SET: or FIND:/REPLACE: form.' };
     if (r.kind === 'new') {
-        try { const o = JSON.parse(edit.text); return { ok: true, before: '', after: JSON.stringify(o, null, 2), apply: r.add(o) }; }
+        try { const o = JSON.parse(edit.text); return { ok: true, before: '', after: JSON.stringify(o, null, 2), apply: r.add(o), module: r.module ? { ...r.module, users: moduleUsers(r.module.id) } : null }; }
         catch (e) { return { ok: false, error: `New item isn't valid JSON: ${e.message}` }; }
     }
     if (!r.set) return { ok: false, error: `${edit.path} is read only.` };
@@ -253,7 +305,7 @@ export function prepareEdit(edit) {
     if (r.kind === 'json') { try { JSON.parse(after); } catch (e) { return { ok: false, error: `The result isn't valid JSON: ${e.message}` }; } }
     if (edit.path.startsWith('regex.') && edit.path.endsWith('.in')) { try { new RegExp(after); } catch (e) { return { ok: false, error: `The new pattern doesn't compile: ${e.message}` }; } }
     if (after === before) return { ok: false, error: 'The edit changes nothing.' };
-    return { ok: true, before, after, apply: r.set(after) };
+    return { ok: true, before, after, apply: r.set(after), module: r.module ? { ...r.module, users: moduleUsers(r.module.id) } : null };
 }
 
 async function writeChange(change) {
@@ -268,6 +320,16 @@ async function writeChange(change) {
         change.rd(copy);
         await saveRisuData(copy, id);
     }
+    if (change.module) {
+        const s = getSettings();
+        const idx = (s.modules ?? []).findIndex(m => m.id === change.module.id);
+        if (idx < 0) throw new Error('That module no longer exists.');
+        const copy = structuredClone(s.modules[idx]);
+        if (change.module.fn) change.module.fn(copy);
+        if (change.module.replace) Object.assign(copy, structuredClone(change.module.replace));
+        s.modules[idx] = copy;
+        saveSettings();
+    }
     markDirty();
     const { rerenderAllSoon, renderBackground, refreshAssetCache } = await import('./render.js');
     refreshAssetCache();
@@ -281,10 +343,12 @@ export async function applyEdit(edit) {
     if (!prep.ok) throw new Error(prep.error);
     const { rd } = current();
     const snapshot = structuredClone(rd);
+    const modBefore = prep.apply.module ? structuredClone((getSettings().modules ?? []).find(m => m.id === prep.apply.module.id)) : null;
     const cardBefore = edit.path.startsWith('card.') ? resolvePath(edit.path).get() : null;
     await writeChange(prep.apply);
     return async () => {
-        if (edit.path.startsWith('card.')) await writeChange(resolvePath(edit.path).set(cardBefore));
+        if (modBefore) await writeChange({ module: { id: modBefore.id, fn: (x) => { for (const k of Object.keys(x)) delete x[k]; Object.assign(x, structuredClone(modBefore)); } } });
+        else if (edit.path.startsWith('card.')) await writeChange(resolvePath(edit.path).set(cardBefore));
         else await writeChange({ rd: (x) => { for (const k of Object.keys(x)) delete x[k]; Object.assign(x, structuredClone(snapshot)); } });
     };
 }
@@ -335,7 +399,8 @@ FIND:
 REPLACE:
 <new text>
 =====[END]=====
-Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new with SET: and a JSON object.
+Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new (or module.N.regex.new…) with SET: and a JSON object.
+Modules (module.N…) are shared: one module can be on for many bots or for all chats, so an edit there changes all of them. Prefer fixing the bot itself; when the fix belongs in a module, say so clearly.
 
 Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so. Answer in the user's language, concisely.`;
 }
@@ -467,7 +532,9 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
             const prep = e.state === 'applied' || e.state === 'undone' ? { ok: true, before: e.before, after: e.after } : prepareEdit(e);
             if (prep.ok && !e.before) { e.before = prep.before; e.after = prep.after; }
             const diff = prep.ok ? diffLines(prep.before, prep.after).map(d => `<div class="risu-as-d-${d.t}">${d.t === 'del' ? '−' : d.t === 'add' ? '+' : ' '} ${esc(d.text)}</div>`).join('') : '';
-            card.innerHTML = `<div class="risu-as-edit-head"><i class="fa-solid fa-pen"></i> <b>${esc(e.path)}</b> ${e.state === 'applied' ? '<span class="risu-as-ok">applied</span>' : e.state === 'undone' ? '<span>undone</span>' : ''}</div>
+            if (prep.module) e.module = prep.module;
+            const mod = e.module ? `<div class="risu-as-modwarn"><i class="fa-solid fa-cubes"></i> Module <b>${esc(e.module.name)}</b>: ${esc(e.module.users.text)}</div>` : '';
+            card.innerHTML = `<div class="risu-as-edit-head"><i class="fa-solid fa-pen"></i> <b>${esc(e.path)}</b> ${e.state === 'applied' ? '<span class="risu-as-ok">applied</span>' : e.state === 'undone' ? '<span>undone</span>' : ''}</div>${mod}
 ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad">${esc(prep.error)}</div>`}
 <div class="flex-container flexGap5">${e.state === 'applied' ? '<div class="menu_button menu_button_icon risu-as-undo"><i class="fa-solid fa-rotate-left"></i><span>Undo</span></div>'
                 : prep.ok && e.state !== 'undone' && e.state !== 'rejected' ? '<div class="menu_button menu_button_icon risu-as-apply"><i class="fa-solid fa-check"></i><span>Apply</span></div><div class="menu_button menu_button_icon risu-as-reject"><i class="fa-solid fa-xmark"></i><span>Reject</span></div>' : ''}</div>`;

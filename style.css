@@ -386,3 +386,4 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-as-attach { font-size: .8em; padding: 2px 10px; opacity: .85; }
 .risu-as-input { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--SmartThemeBorderColor, #555); align-items: flex-end; }
 .risu-as-input textarea { flex: 1; resize: vertical; min-height: 2.5em; max-height: 30vh; margin: 0; }
+.risu-as-modwarn { font-size: .85em; color: #e0a040; margin: 4px 0; }

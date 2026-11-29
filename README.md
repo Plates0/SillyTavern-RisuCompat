@@ -218,12 +218,14 @@ report over.
 **RisuAI Bot assistant** in the wand menu opens a chat, separate from the
 roleplay, with a model that can look into the current bot. It can read its
 outline, any part (card, regex, triggers and Lua, lorebook, background,
-toggles, variables, read only for modules) and search it. It also sees the
+toggles, variables, and the active modules) and search it. It also sees the
 extension's recent errors and the last inspector report. Ask it why
 something doesn't work, or to change something.
 
 Changes come as proposals with a before/after diff. Nothing changes until
-you press **Apply**, and every applied change has **Undo**. It uses the **Bot
+you press **Apply**, and every applied change has **Undo**. Modules are
+shared between bots, so a module edit says who else uses it (for example
+"on for all chats" or "used by 3 bots") before you apply it. It uses the **Bot
 assistant** slot under Auxiliary models, or your main connection. The
 conversation stays open per bot until you reload the page. It reads code
 rather than running it, so pair it with the inspector's "Run it and watch".
