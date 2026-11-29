@@ -51,6 +51,7 @@ const CHECKS = [
     ['runTriggers', 'Run trigger scripts (V1/V2)'],
     ['runLua', 'Run Lua trigger scripts'],
     ['lorebookEngine', 'Use the RisuAI lorebook engine (decorators like @@depth)'],
+    ['loreViaWorldInfo', 'Chat Completion: send the RisuAI lorebook through the preset\'s World Info slots'],
     ['backgroundEmbedding', 'Show background embeddings'],
     ['fixedUI', 'Let floating bot UI stay on screen (turns off the chat blur for RisuAI bots)'],
     ['showEditorButton', 'Show the RisuAI editor button next to the chat input'],

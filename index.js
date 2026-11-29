@@ -10,7 +10,7 @@ import { installMacroShield } from './st/shield.js';
 import { markDirty } from './st/bridge.js';
 import {
     onMessageSent, generationInterceptor, onChatCompletionPromptReady, onTextPromptReady,
-    onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions, onWorldInfoEntriesLoaded, clearPendingWorldInfo,
+    onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions, onWorldInfoEntriesLoaded, clearPendingWorldInfo, RISU_WI_WORLD,
 } from './st/runtime.js';
 import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets } from './st/render.js';
 import { startPerfObserver, installChatOpenWatcher } from './st/perf.js';
@@ -25,6 +25,36 @@ globalThis.risuCompatInterceptor = async (chat, contextSize, abort, type) => {
     try { await generationInterceptor(chat, contextSize, abort, type); }
     catch (e) { console.error('[RisuCompat] interceptor failed', e); }
 };
+
+/*
+ * The RisuAI lorebook reaches the prompt as constant World Info entries of a
+ * virtual book ("RisuAI lorebook") that has no file. Other extensions that
+ * look entries up by their book (e.g. with /getentryfield) would fail on it,
+ * so the entries are added after every other WORLDINFO_ENTRIES_LOADED
+ * listener ran, and removed from WORLD_INFO_ACTIVATED before anyone sees it.
+ */
+function installWorldInfoHooks(c, E) {
+    const es = c.eventSource;
+    if (!E.WORLDINFO_ENTRIES_LOADED) return;
+    const add = (data) => { try { onWorldInfoEntriesLoaded(data); } catch (e) { console.error('[RisuCompat] WI', e); } };
+    const hide = (entries) => {
+        if (!Array.isArray(entries)) return;
+        for (let i = entries.length - 1; i >= 0; i--) if (entries[i]?.world === RISU_WI_WORLD) entries.splice(i, 1);
+    };
+    if (!es.makeLast || !es.makeFirst) { // old SillyTavern: plain listeners
+        es.on(E.WORLDINFO_ENTRIES_LOADED, add);
+        if (E.WORLD_INFO_ACTIVATED) es.on(E.WORLD_INFO_ACTIVATED, hide);
+        return;
+    }
+    const place = () => {
+        es.makeLast(E.WORLDINFO_ENTRIES_LOADED, add);
+        if (E.WORLD_INFO_ACTIVATED) es.makeFirst(E.WORLD_INFO_ACTIVATED, hide);
+    };
+    place();
+    // Extensions loaded after this one may register too: take the positions again.
+    if (E.APP_READY) es.on(E.APP_READY, () => setTimeout(place, 0));
+    if (E.GENERATION_STARTED) es.on(E.GENERATION_STARTED, place);
+}
 
 async function init() {
     const c = ctx();
@@ -41,7 +71,7 @@ async function init() {
     for (const ev of [E.MESSAGE_EDITED, E.MESSAGE_UPDATED, E.MESSAGE_SWIPED, E.MESSAGE_DELETED, E.MORE_MESSAGES_LOADED, E.CHARACTER_MESSAGE_RENDERED, E.USER_MESSAGE_RENDERED, E.GENERATION_ENDED]) {
         on(ev, onAnyMessageChange);
     }
-    on(E.WORLDINFO_ENTRIES_LOADED, onWorldInfoEntriesLoaded);
+    installWorldInfoHooks(c, E);
     on(E.CHARACTER_DELETED, onCharacterDeleted);
     for (const ev of [E.GENERATION_ENDED, E.GENERATION_STOPPED]) on(ev, clearPendingWorldInfo);
     on(E.CHARACTER_EDITED, () => { markDirty(); renderCharacterPanel(); });

@@ -202,6 +202,7 @@ const ROLE_ID = { system: 0, user: 1, assistant: 2, char: 2, bot: 2 };
  */
 let pendingWi = null;
 const WI_WORLD = 'RisuAI lorebook';
+export const RISU_WI_WORLD = WI_WORLD;
 const WI_POS = { before: 0, after: 1, atDepth: 4 };
 
 /** Which World Info slots the active Chat Completion preset sends. */
@@ -215,6 +216,7 @@ function wiSlots() {
 
 function wiRouteAvailable() {
     const c = ctx();
+    if (getSettings().loreViaWorldInfo === false) return false;
     if (c.mainApi !== 'openai' || !c.eventTypes?.WORLDINFO_ENTRIES_LOADED) return false;
     const slots = wiSlots();
     return slots.before || slots.after;

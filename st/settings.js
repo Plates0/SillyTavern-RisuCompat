@@ -15,6 +15,7 @@ export const DEFAULTS = Object.freeze({
     showEditorButton: true,     // pencil button next to the chat input
     showBusyIndicator: true,    // spinner while RisuAI work keeps the page busy
     showLoreButton: true,       // book button on messages: which lorebook entries were used
+    loreViaWorldInfo: true,     // Chat Completion: send the RisuAI lorebook through World Info slots
     cleanupOnDelete: true,      // offer to delete a deleted bot's assets/expressions
     uploadSprites: true,        // also register emotion images as ST expressions
     syncExpressions: true,      // @@emo → /expression-set
