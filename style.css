@@ -435,6 +435,7 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-hub-foot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--SmartThemeBorderColor, #444); font-size: .8em; }
 .risu-hub-foot select { width: auto; margin: 0 0 0 4px; padding: 2px 4px; height: auto; display: inline-block; }
 .risu-hub-foot .checkbox_label { flex-basis: 100%; }
+.risu-hub-locked { touch-action: manipulation; }
 .risu-as-settings { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--SmartThemeBorderColor, #555); font-size: .82em; }
 .risu-as-settings select, .risu-as-settings input { width: auto; display: inline-block; margin: 0 2px; padding: 2px 4px; height: auto; }
 .risu-as-settings input { width: 6.5em; }

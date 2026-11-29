@@ -63,7 +63,8 @@ general ones (RisuRealm, Import file, Performance, Clean up).
 
 At the bottom of the hub, **Show as** switches between the floating button,
 an edge tab (a small tab on the side of the screen that only slides up and
-down), both, or neither. The wand menu always has one **RisuAI tools** entry
+down), both, or neither. **Lock position** stops the button and tab from
+moving when you touch them by accident. The wand menu always has one **RisuAI tools** entry
 that opens the hub, and **Also list everything in the wand menu** brings back
 the separate wand menu items.
 
@@ -251,7 +252,10 @@ a custom number of tokens, estimated) and the **reply length** in tokens
 too, so raise it if replies come back empty. Long lorebooks are listed a page at a time,
 searches return a limited number of hits, and older lookups are dropped first.
 If a request fails, the error shows how big it was. **Retry with a smaller
-request** sends less. A bare "Internal Server Error" usually means the provider
+request** sends less. When the provider answers with an empty reply or an
+error, the error also says what it sent back (for example its
+`finish_reason`, a safety block, or how many tokens it used), and the raw
+reply can be opened under the error. A bare "Internal Server Error" usually means the provider
 or proxy refused the request: it was too big for it, or a content filter
 objected to the bot text. "No message generated" means the reply came back
 empty: often a thinking model used its whole reply length on thinking, so

@@ -94,8 +94,88 @@ export function wellFormed(text) {
     return t.replace(/\u0000/g, '');
 }
 
+/* ---- Raw reply capture (diagnostics) ----------------------------------
+ * generateRaw only returns the text, so when it fails ("No message
+ * generated") nobody can tell why. While a request asks for it, the
+ * SillyTavern server's reply to it is copied here: it has the provider's
+ * finish reason, safety blocks, and so on.
+ */
+let capture = null;
+let fetchWrapped = false;
+export let lastCapture = null;
+function wrapFetch() {
+    if (fetchWrapped || typeof globalThis.fetch !== 'function') return;
+    fetchWrapped = true;
+    const orig = globalThis.fetch;
+    globalThis.fetch = async function (input, init) {
+        const res = await orig.apply(this, arguments);
+        try {
+            const c = capture;
+            const url = typeof input === 'string' ? input : input?.url ?? '';
+            if (c && !c.pending && /\/api\/backends\/[^?]*generate/.test(url) && typeof init?.body === 'string' && (!c.needle || init.body.includes(c.needle))) {
+                c.status = res.status;
+                c.pending = res.clone().text().then(t => { c.raw = t.slice(0, 20000); }).catch(() => { });
+            }
+        } catch { /* never break SillyTavern's own requests */ }
+        return res;
+    };
+}
+
+/** A short explanation of a provider's reply (finish reason, blocks, what came back). */
+export function explainRawReply(raw) {
+    if (!raw) return '';
+    let j;
+    try { j = JSON.parse(raw); } catch { return `not JSON: ${raw.slice(0, 160)}`; }
+    const out = [];
+    const err = j?.error?.message ?? (typeof j?.error === 'string' ? j.error : null) ?? j?.message;
+    if (err) out.push(`error "${String(err).slice(0, 200)}"`);
+    const choice = j?.choices?.[0];
+    if (choice) {
+        if (choice.finish_reason) out.push(`finish_reason "${choice.finish_reason}"`);
+        if (choice.native_finish_reason && choice.native_finish_reason !== choice.finish_reason) out.push(`native_finish_reason "${choice.native_finish_reason}"`);
+        const msg = choice.message ?? {};
+        const content = typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map(p => p?.text ?? '').join('') : '';
+        out.push(`text ${content.length} chars`);
+        const reasoning = msg.reasoning_content ?? msg.reasoning ?? '';
+        if (reasoning) out.push(`thinking ${String(reasoning).length} chars`);
+        if (msg.tool_calls?.length) out.push(`${msg.tool_calls.length} tool call(s) instead of text`);
+        if (msg.refusal) out.push(`refusal "${String(msg.refusal).slice(0, 200)}"`);
+    } else if (Array.isArray(j?.choices)) out.push('no choices');
+    const cand = j?.candidates?.[0];
+    if (cand?.finishReason) out.push(`finishReason "${cand.finishReason}"`);
+    if (j?.promptFeedback?.blockReason) out.push(`blocked: ${j.promptFeedback.blockReason}`);
+    if (j?.stop_reason) out.push(`stop_reason "${j.stop_reason}"`);
+    if (Array.isArray(j?.content)) out.push(`text ${j.content.filter(p => p?.type === 'text').map(p => p.text).join('').length} chars`);
+    const u = j?.usage ?? j?.usageMetadata;
+    if (u) {
+        const inT = u.prompt_tokens ?? u.input_tokens ?? u.promptTokenCount;
+        const outT = u.completion_tokens ?? u.output_tokens ?? u.candidatesTokenCount;
+        const think = u.completion_tokens_details?.reasoning_tokens ?? u.thoughtsTokenCount;
+        out.push(`tokens in ${inT ?? '?'} / out ${outT ?? '?'}${think ? ` (thinking ${think})` : ''}`);
+    }
+    return out.join(', ') || 'no recognizable fields';
+}
+
 export async function sendRisuRequest(messages, mode = 'model', opts = {}) {
     messages = (messages ?? []).map(m => (typeof m?.content === 'string' ? { ...m, content: wellFormed(m.content) } : m));
+    if (opts.capture) {
+        wrapFetch();
+        const c = { needle: opts.capture === true ? '' : String(opts.capture), raw: '', status: 0, pending: null };
+        capture = c;
+        try { return await sendRisuRequestInner(messages, mode, opts); }
+        catch (e) {
+            await Promise.race([c.pending, new Promise(r => setTimeout(r, 1500))]);
+            lastCapture = c;
+            throw Object.assign(e instanceof Error ? e : new Error(describeError(e)), { raw: c.raw, status: c.status });
+        } finally {
+            if (capture === c) capture = null;
+            if (!lastCapture || lastCapture !== c) { await Promise.race([c.pending, new Promise(r => setTimeout(r, 300))]); lastCapture = c; }
+        }
+    }
+    return sendRisuRequestInner(messages, mode, opts);
+}
+
+async function sendRisuRequestInner(messages, mode, opts) {
     const profileId = profileForMode(mode);
     if (!profileId) return String(await mainRequest(messages, opts) ?? '');
     const s = getSettings();

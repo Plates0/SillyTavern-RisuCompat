@@ -36,6 +36,7 @@ function draggable(el, { vertical = false, onTap, onDrop }) {
         if (!start) return;
         const dx = e.clientX - start.x, dy = e.clientY - start.y;
         if (!moved && Math.hypot(dx, dy) < 6) return;
+        if (getSettings().hubLocked) { start.slid = true; return; } // locked: a slide is neither a move nor a tap
         moved = true;
         el.classList.add('risu-hub-dragging');
         const r = el.getBoundingClientRect();
@@ -45,9 +46,10 @@ function draggable(el, { vertical = false, onTap, onDrop }) {
     });
     const end = (e) => {
         if (!start) return;
+        const slid = start.slid;
         start = null;
         el.classList.remove('risu-hub-dragging');
-        if (moved) onDrop?.(); else if (e.type === 'pointerup') onTap?.();
+        if (moved) onDrop?.(); else if (e.type === 'pointerup' && !slid) onTap?.();
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
@@ -113,6 +115,15 @@ function makeTab() {
     placeTab();
 }
 
+function updateLockLook() {
+    const locked = !!getSettings().hubLocked;
+    for (const el of [btn, tab]) {
+        if (!el) continue;
+        el.classList.toggle('risu-hub-locked', locked);
+        el.title = locked ? 'RisuAI tools (position locked)' : el === btn ? 'RisuAI tools (drag to move)' : 'RisuAI tools (slide up or down to move)';
+    }
+}
+
 /** Shows the button and/or tab the settings ask for. */
 export function updateHub() {
     const s = getSettings();
@@ -124,6 +135,7 @@ export function updateHub() {
     if (wantTab && !tab) makeTab();
     if (!wantTab && tab) { tab.remove(); tab = null; }
     placeTab();
+    updateLockLook();
 }
 
 export function closeHub() {
@@ -169,6 +181,7 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
     <option value="button">Floating button</option><option value="tab">Edge tab</option><option value="both">Both</option><option value="menu">Wand menu only</option>
   </select></label>
   <label class="risu-hub-sidewrap">Tab side <select class="text_pole risu-hub-side"><option value="right">Right</option><option value="left">Left</option></select></label>
+  <label class="checkbox_label risu-hub-lockwrap"><input type="checkbox" class="risu-hub-lock"><span><i class="fa-solid fa-lock"></i> Lock position</span></label>
   <label class="checkbox_label"><input type="checkbox" class="risu-hub-all"><span>Also list everything in the wand menu</span></label>
 </div>`;
     document.body.append(panel);
@@ -178,7 +191,14 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
     mode.value = s.hubMode;
     side.value = s.hubTabSide === 'left' ? 'left' : 'right';
     all.checked = !!s.wandMenuAll;
-    const showSide = () => { panel.querySelector('.risu-hub-sidewrap').style.display = mode.value === 'tab' || mode.value === 'both' ? '' : 'none'; };
+    const lock = panel.querySelector('.risu-hub-lock');
+    lock.checked = !!s.hubLocked;
+    lock.addEventListener('change', () => { s.hubLocked = lock.checked; saveSettings(); updateLockLook(); });
+    const showSide = () => {
+        const tabShown = mode.value === 'tab' || mode.value === 'both';
+        panel.querySelector('.risu-hub-sidewrap').style.display = tabShown ? '' : 'none';
+        panel.querySelector('.risu-hub-lockwrap').style.display = mode.value === 'menu' ? 'none' : '';
+    };
     showSide();
     mode.addEventListener('change', () => { s.hubMode = mode.value; saveSettings(); updateHub(); showSide(); position(); });
     side.addEventListener('change', () => { s.hubTabSide = side.value; saveSettings(); placeTab(); position(); });

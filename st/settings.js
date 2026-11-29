@@ -26,6 +26,7 @@ export const DEFAULTS = Object.freeze({
     translateConcurrency: 3,    // bot translator: requests at once
     hubMode: 'button',          // feature hub: button | tab | both | menu (wand menu only)
     hubTabSide: 'right',        // edge tab: left | right
+    hubLocked: false,           // the hub button/tab can't be dragged
     wandMenuAll: false,         // also list every feature in the wand menu
     uploadSprites: true,        // also register emotion images as ST expressions
     syncExpressions: true,      // @@emo → /expression-set

@@ -5,7 +5,7 @@
 // approve them (and can be undone).
 
 import { getCurrentSTCharacter, getRisuData, saveRisuData, markDirty, sync } from './bridge.js';
-import { sendRisuRequest, profileForMode, listProfiles } from './auxmodels.js';
+import { sendRisuRequest, profileForMode, listProfiles, explainRawReply } from './auxmodels.js';
 import { getSettings, saveSettings } from './settings.js';
 import { busyStart } from './perf.js';
 import { copyText } from '../lib/crypto.js';
@@ -553,9 +553,10 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
         s.lastRequest.maxTokens = opts.maxTokens;
         let reply;
         try {
-            reply = String(await sendRisuRequest(req, 'assistant', opts) ?? '');
+            reply = String(await sendRisuRequest(req, 'assistant', { ...opts, capture: 'bot assistant inside SillyTavern' }) ?? '');
         } catch (e) {
-            throw Object.assign(new Error(e.message), { round, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
+            s.lastRaw = e.raw ?? '';
+            throw Object.assign(new Error(e.message), { round, raw: e.raw ?? '', status: e.status, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
         }
         reply = reply
             .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
@@ -653,6 +654,18 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
         else if (v.kind === 'step') div.innerHTML = `<i class="fa-solid fa-magnifying-glass"></i> ${esc(v.text)}`;
         else if (v.kind === 'error') {
             div.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(v.text)}`;
+            if (v.raw) {
+                const d = document.createElement('details');
+                d.className = 'risu-as-note';
+                d.innerHTML = '<summary>the provider\'s raw reply (tap to show)</summary>';
+                const ta = document.createElement('textarea');
+                ta.className = 'text_pole';
+                ta.readOnly = true;
+                ta.rows = 8;
+                ta.value = v.raw;
+                d.append(ta);
+                div.append(d);
+            }
             if (v.retry && s.view.at(-1) === v) {
                 const row = document.createElement('div');
                 row.className = 'flex-container flexGap5 risu-as-retry';
@@ -761,7 +774,8 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
                 ? ' The provider (or your proxy) answered with an error and gave no reason. The usual causes are a request that is too big for it, or a content filter refusing the bot text the assistant looked up. Try "Retry with a smaller request", or another model or provider for the assistant (Aux models → Bot assistant).'
                 : '';
             const step = e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : '';
-            const ev = { kind: 'error', text: `The request failed${step}: ${e.message}.${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
+            const why = e.raw ? ` What the provider sent back: ${explainRawReply(e.raw)}.` : '';
+            const ev = { kind: 'error', raw: e.raw || '', text: `The request failed${step}: ${e.message}.${why}${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
             s.view.push(ev);
             busy = false;
             renderEntry(ev);
@@ -840,7 +854,7 @@ export function conversationLog(s, name = '') {
     for (const v of s.view) {
         if (v.kind === 'user') { L.push(`\n[you] ${v.text}`); if (typeof v.attached === 'string') L.push(`[inspector report]\n${v.attached}`); }
         else if (v.kind === 'step') L.push(`[looked up] ${v.text}`);
-        else if (v.kind === 'error') L.push(`[error] ${v.text}`);
+        else if (v.kind === 'error') { L.push(`[error] ${v.text}`); if (v.raw) L.push(`[provider's raw reply]\n${v.raw.slice(0, 4000)}`); }
         else if (v.kind === 'assistant') { L.push(`\n[assistant] ${v.text}`); for (const e of v.edits ?? []) L.push(`[edit ${e.path}${e.state ? `, ${e.state}` : ''}]`); }
     }
     if (s.lastRequest) {
