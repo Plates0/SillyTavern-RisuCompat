@@ -732,6 +732,33 @@ test('bot assistant: outline, read, search, edits, tool loop', async () => {
     }
 });
 
+test('the extension\'s own requests are not touched by its prompt hooks', async () => {
+    const rt = await import(new URL('st/runtime.js', EXT));
+    const aux = await import(new URL('st/auxmodels.js', EXT));
+    setupCharacter({ defaultVariables: 'hp=7' }, [{ t: 'hi' }]);
+    const savedGen = ctx.generateRaw;
+    let seen = null;
+    ctx.generateRaw = async ({ prompt }) => {
+        const chat = prompt.map(m => ({ ...m }));
+        await rt.onChatCompletionPromptReady({ chat, dryRun: false }); // what SillyTavern does inside generateRaw
+        seen = chat;
+        return 'ok';
+    };
+    try {
+        await aux.sendRisuRequest([{ role: 'system', content: 'You are the bot assistant.' }, { role: 'user', content: 'Code: {{getvar::hp}} {{#if 1}}x{{/if}}' }], 'assistant');
+        assert.equal(seen[1].content, 'Code: {{getvar::hp}} {{#if 1}}x{{/if}}', 'RisuAI syntax is left as written');
+        // a normal roleplay prompt is still processed
+        const chat = [{ role: 'user', content: 'HP {{getvar::hp}}' }];
+        await rt.onChatCompletionPromptReady({ chat, dryRun: true });
+        assert.equal(chat[0].content, 'HP 7');
+        // errors thrown as JSON objects become readable
+        ctx.generateRaw = async () => { throw { error: { message: 'quota exceeded' } }; };
+        await assert.rejects(aux.sendRisuRequest([{ role: 'user', content: 'x' }], 'assistant'), /quota exceeded/);
+    } finally {
+        ctx.generateRaw = savedGen;
+    }
+});
+
 test('Lua plumbing with a stand-in engine (APIs, access keys, edit listeners)', async () => {
     const store = {};
     let wrapped = '';

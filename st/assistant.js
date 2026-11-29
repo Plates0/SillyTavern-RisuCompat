@@ -426,6 +426,17 @@ async function runTools(reply) {
     return out;
 }
 
+/** Joins consecutive messages of the same role (some providers reject two user messages in a row). */
+function mergeRoles(messages) {
+    const out = [];
+    for (const m of messages) {
+        const last = out.at(-1);
+        if (last && last.role === m.role) last.content += '\n\n' + m.content;
+        else out.push({ role: m.role, content: m.content });
+    }
+    return out;
+}
+
 /** Keeps the history within budget: old tool results go first. */
 function trimHistory(messages, budget = 90000) {
     let total = messages.reduce((n, m) => n + m.content.length, 0);
@@ -450,7 +461,13 @@ export async function ask(avatar, text, { onStep, signal, retry = false } = {}) 
     for (let round = 0; round < 8; round++) {
         if (signal?.aborted) throw new Error('Stopped.');
         trimHistory(s.messages);
-        const reply = String(await sendRisuRequest([{ role: 'system', content: systemPrompt() }, ...s.messages.map(m => ({ role: m.role, content: m.content }))], 'assistant', opts) ?? '')
+        let reply;
+        try {
+            reply = String(await sendRisuRequest([{ role: 'system', content: systemPrompt() }, ...mergeRoles(s.messages)], 'assistant', opts) ?? '');
+        } catch (e) {
+            throw Object.assign(new Error(e.message), { round });
+        }
+        reply = reply
             .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
         s.messages.push({ role: 'assistant', content: reply });
         const tools = [...reply.matchAll(TOOL_RE)];
@@ -606,7 +623,11 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             renderEntry(av);
         } catch (e) {
             thinking.remove();
-            const ev = { kind: 'error', text: `The request failed: ${e.message}`, retry: full };
+            const hint = /internal server error|\b500\b|\{"error":true\}/i.test(e.message)
+                ? ' SillyTavern\'s server reported a failure without details: the provider may have answered with an error, or SillyTavern couldn\'t read the reply (its terminal window usually says which). If your provider shows the tokens as used, the model did generate a reply.'
+                : '';
+            const step = e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : '';
+            const ev = { kind: 'error', text: `The request failed${step}: ${e.message}.${hint}`, retry: full };
             s.view.push(ev);
             busy = false;
             renderEntry(ev);

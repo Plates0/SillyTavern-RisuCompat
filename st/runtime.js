@@ -5,6 +5,7 @@
 //   CBS in prompts + Lua editRequest  → CHAT_COMPLETION_PROMPT_READY / GENERATE_AFTER_COMBINE_PROMPTS
 //   editoutput regex + output trigger → MESSAGE_RECEIVED
 
+import { isOwnRequest } from './auxmodels.js';
 import { risuChatParser } from '../risu/parser.js';
 import { processScript, processScriptFull } from '../risu/scripts.js';
 import { runTrigger } from '../risu/triggers.js';
@@ -332,6 +333,7 @@ function finalParse(text, role) {
 
 export async function onChatCompletionPromptReady(eventData) {
     if (!isActive() || !Array.isArray(eventData?.chat)) return;
+    if (isOwnRequest(eventData.chat)) return; // assistant / translator / axLLM: leave as written
     const msgs = eventData.chat;
     for (const m of msgs) {
         if (typeof m.content === 'string') m.content = finalParse(m.content, m.role);
@@ -387,6 +389,7 @@ export async function onTextPromptReady(eventData) {
     // prompts, Lua editRequest and the delivery check were all skipped.
     if (ctx().mainApi === 'openai') return;
     if (!isActive() || typeof eventData?.prompt !== 'string') return;
+    if (isOwnRequest(eventData.prompt)) return;
     eventData.prompt = risuChatParser(resolvePositions(eventData.prompt), { chara: sync().characters[0] });
     if (!pendingMain) return;
     if (lastSysPrompt?.promptend) eventData.prompt += '\n' + lastSysPrompt.promptend;

@@ -39,10 +39,43 @@ export function profileForMode(mode) {
     return listProfiles().some(p => p.id === id) ? id : '';
 }
 
-function mainRequest(messages, opts = {}) {
+/*
+ * Requests the extension makes on its own (bot assistant, translator, Lua
+ * axLLM…) go through SillyTavern's generateRaw, which fires the same
+ * prompt-ready events as a roleplay message. The extension's prompt hooks
+ * must leave these alone: otherwise RisuAI syntax inside them (e.g. bot code
+ * the assistant is reading) would be evaluated before the model sees it.
+ */
+const ownPrompts = new Set();
+/** Is this prompt (array of messages or text) one of the extension's own requests? */
+export function isOwnRequest(promptOrChat) {
+    if (!ownPrompts.size) return false;
+    if (typeof promptOrChat === 'string') { for (const k of ownPrompts) if (promptOrChat.includes(k)) return true; return false; }
+    const first = Array.isArray(promptOrChat) ? promptOrChat.find(m => typeof m?.content === 'string' && m.content) : null;
+    return !!first && [...ownPrompts].some(k => first.content.includes(k));
+}
+
+async function mainRequest(messages, opts = {}) {
     const req = { prompt: messages };
     if (opts.maxTokens) req.responseLength = Number(opts.maxTokens);
-    return ctx().generateRaw(req);
+    const first = messages.find(m => typeof m?.content === 'string' && m.content)?.content ?? '';
+    const key = first.slice(0, 200);
+    if (key) ownPrompts.add(key);
+    try {
+        return await ctx().generateRaw(req);
+    } catch (e) {
+        throw new Error(describeError(e));
+    } finally {
+        if (key) ownPrompts.delete(key);
+    }
+}
+
+/** Readable text for whatever generateRaw threw (it sometimes throws the response JSON). */
+export function describeError(e) {
+    if (e instanceof Error) return e.message || String(e);
+    const msg = e?.error?.message ?? e?.message ?? (typeof e?.error === 'string' ? e.error : null);
+    if (msg) return String(msg);
+    try { return JSON.stringify(e).slice(0, 400); } catch { return String(e); }
 }
 
 /**
