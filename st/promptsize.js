@@ -106,25 +106,66 @@ export async function finishSizes(mesId) {
     if (!size) return null;
     size.at = Date.now();
     try {
-        const m = await itemized();
-        let entry = null;
-        for (let tries = 0; tries < 10 && m && !entry; tries++) {
-            entry = [...m.itemizedPrompts].reverse().find(e => e?.mesId === mesId) ?? null;
-            if (!entry) await new Promise(res => setTimeout(res, 200));
-        }
-        if (entry && !entry.__risuSize) {
-            const added = size.sent - size.built;
-            if (typeof entry.oaiConversationTokens === 'number') {
-                entry.oaiConversationTokens += size.historyDelta;
-                if (typeof entry.oaiPromptTokens === 'number') entry.oaiPromptTokens += added - size.historyDelta;
-            } else if (typeof entry.oaiPromptTokens === 'number') entry.oaiPromptTokens += added;
-            if (Array.isArray(entry.rawPrompt) && r.final) entry.rawPrompt = r.final;
-            entry.__risuSize = { built: size.built, sent: size.sent };
-            size.itemization = true;
-            try { await m.saveItemizedPrompts?.(ctx().getCurrentChatId?.()); } catch { }
-        }
-    } catch (e) { console.warn('[RisuCompat] prompt itemization', e); }
+        size.itemization = await fixItemization(mesId, size, r.final);
+    } catch (e) {
+        console.warn('[RisuCompat] prompt itemization', e);
+        size.itemization = { ok: false, why: `error: ${e?.message ?? e}` };
+    }
     return size;
+}
+
+const ITEM_NUMS = ['oaiStartTokens', 'oaiPromptTokens', 'oaiMainTokens', 'oaiNsfwTokens', 'oaiBiasTokens', 'oaiImpersonateTokens', 'oaiJailbreakTokens', 'oaiNudgeTokens', 'oaiConversationTokens'];
+const ITEM_TEXTS = ['worldInfoString', 'beforeScenarioAnchor', 'afterScenarioAnchor'];
+
+/** The total SillyTavern's itemization shows for an entry (same sum as its popup). */
+async function itemizationTotal(entry, count) {
+    let n = 0;
+    for (const k of ITEM_NUMS) n += Number(entry[k]) || 0;
+    for (const k of ITEM_TEXTS) n += await count(typeof entry[k] === 'string' ? entry[k] : '');
+    return n;
+}
+
+/**
+ * Makes the reply's itemization add up to what was sent. Two things are
+ * missing from SillyTavern's own numbers: what this extension changed after
+ * SillyTavern counted, and prompts SillyTavern inserted into the chat that
+ * its total leaves out (lorebook entries at a depth, extension prompts).
+ */
+async function fixItemization(mesId, size, finalPrompt) {
+    const m = await itemized();
+    if (!m) return { ok: false, why: 'SillyTavern\'s itemization module wasn\'t found' };
+    if (ctx().mainApi && ctx().mainApi !== 'openai') return { ok: false, why: 'only Chat Completion itemization is corrected' };
+    let entry = null;
+    for (let tries = 0; tries < 15 && !entry; tries++) {
+        const all = m.itemizedPrompts.filter(e => Number(e?.mesId) === Number(mesId));
+        entry = all[0] ?? null; // the one SillyTavern shows
+        if (!entry) await new Promise(res => setTimeout(res, 200));
+    }
+    if (!entry) return { ok: false, why: `no itemization entry for message ${mesId}` };
+    if (typeof entry.oaiConversationTokens !== 'number' && typeof entry.oaiPromptTokens !== 'number') return { ok: false, why: 'the entry has no Chat Completion token counts' };
+    if (entry.__risuSize) return { ok: true, before: entry.__risuSize.before, after: entry.__risuSize.after };
+    const count = await counter();
+    const before = await itemizationTotal(entry, count);
+    const ours = size.sent - size.built;           // what the extension changed
+    const unlisted = size.built - before;           // in the prompt, but not in SillyTavern's total
+    const toHistory = size.historyDelta + Math.max(0, unlisted);
+    const toPrompt = ours - size.historyDelta + Math.min(0, unlisted);
+    if (typeof entry.oaiConversationTokens === 'number') entry.oaiConversationTokens += toHistory;
+    else entry.oaiPromptTokens += toHistory;
+    if (typeof entry.oaiPromptTokens === 'number') entry.oaiPromptTokens += toPrompt;
+    else entry.oaiConversationTokens += toPrompt;
+    if (Array.isArray(entry.rawPrompt) && finalPrompt) entry.rawPrompt = finalPrompt;
+    const after = await itemizationTotal(entry, count);
+    entry.__risuSize = { built: size.built, sent: size.sent, before, after };
+    try { await m.saveItemizedPrompts?.(ctx().getCurrentChatId?.()); } catch { }
+    return { ok: true, before, after };
+}
+
+function itemNote(it) {
+    if (!it) return '';
+    if (it === true) return '<div class="risu-lore-note">Prompt Itemization for this reply includes these now.</div>';
+    if (it.ok) return `<div class="risu-lore-note">Prompt Itemization for this reply: ${fmt(it.before)} → ${fmt(it.after)} tokens, to match what was sent. Its raw prompt is the one that was sent.</div>`;
+    return `<div class="risu-lore-note">Prompt Itemization couldn't be corrected: ${it.why}.</div>`;
 }
 
 const fmt = (n) => Math.abs(n) >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
@@ -136,5 +177,5 @@ export function sizeHtml(size, esc) {
     const steps = size.steps.map(s => `<li>${s.tokens > 0 ? '+' : '−'}${fmt(Math.abs(s.tokens))} tokens: ${esc(s.label)}</li>`).join('');
     const grew = size.grew.length ? `<div class="risu-lore-note">Changed most: ${size.grew.map(g => `message ${g.at} (${esc(g.role)}) ${fmt(g.from)} → ${fmt(g.to)}`).join(' · ')}</div>` : '';
     return `<div class="risu-lore-size"><b>Prompt size:</b> about ${fmt(size.sent)} tokens sent${added ? ` (SillyTavern counted ${fmt(size.built)} before RisuAI finished the prompt)` : ''}.
-${steps ? `<ul>${steps}</ul>` : ''}${grew}${size.itemization ? '<div class="risu-lore-note">Prompt Itemization for this reply includes these now, and its raw prompt is the one that was sent.</div>' : ''}</div>`;
+${steps ? `<ul>${steps}</ul>` : ''}${grew}${itemNote(size.itemization)}</div>`;
 }

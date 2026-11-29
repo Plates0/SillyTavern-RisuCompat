@@ -150,9 +150,12 @@ assets** button, so you can give any card regex, triggers, Lua or assets.
 SillyTavern counts the prompt for **Prompt Itemization** before this
 extension finishes it: RisuAI macros, lorebook entries placed through
 `{{position}}` slots, post-history instructions and Lua `editRequest` scripts
-change it afterwards, sometimes by a lot. The extension measures the prompt
-at each step and adds what it added to that reply's itemization (and puts
-the prompt as really sent in its raw prompt). The book button on the reply
+change it afterwards, sometimes by a lot. SillyTavern's total also leaves out
+some prompts it puts into the chat itself, such as lorebook entries at a
+depth. The extension measures the prompt as it was sent and corrects that
+reply's itemization (Chat Completion) so its total matches, and puts the
+prompt as really sent in its raw prompt. The book popup says what the
+itemization total was before and after, or why it couldn't be corrected. The book button on the reply
 shows the breakdown: how many tokens were sent, how many SillyTavern counted,
 what each step added, and which messages changed most. If the sent size
 matches what SillyTavern built and your provider still reports more, the
