@@ -914,7 +914,36 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
         window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
     });
-    input.focus();
+    // keep the panel inside the part of the screen you can see (phones: browser
+    // toolbars and the keyboard take part of it)
+    const fit = () => {
+        if (!panel?.isConnected) { window.visualViewport?.removeEventListener('resize', fit); window.visualViewport?.removeEventListener('scroll', fit); window.removeEventListener('resize', fit); return; }
+        const vv = window.visualViewport;
+        const W = Math.min(window.innerWidth, vv?.width ?? Infinity), H = Math.min(window.innerHeight, vv?.height ?? Infinity);
+        const ox = vv?.offsetLeft ?? 0, oy = vv?.offsetTop ?? 0;
+        if (window.innerWidth < 700) {
+            const top = oy + Math.max(8, Math.round(H * 0.12));
+            Object.assign(panel.style, { left: `${ox}px`, right: 'auto', bottom: 'auto', width: `${W}px`, top: `${top}px`, height: `${oy + H - top}px` });
+            return;
+        }
+        const r = panel.getBoundingClientRect();
+        if (r.height > H - 16) panel.style.height = `${H - 16}px`;
+        if (r.width > W - 16) panel.style.width = `${W - 16}px`;
+        const r2 = panel.getBoundingClientRect();
+        if (r2.top < oy + 8 || r2.bottom > oy + H - 8 || r2.left < ox + 8 || r2.right > ox + W - 8) {
+            Object.assign(panel.style, {
+                left: `${Math.min(Math.max(ox + 8, r2.left), ox + W - 8 - r2.width)}px`,
+                top: `${Math.min(Math.max(oy + 8, r2.top), oy + H - 8 - r2.height)}px`,
+                right: 'auto', bottom: 'auto',
+            });
+        }
+    };
+    fit();
+    window.visualViewport?.addEventListener('resize', fit);
+    window.visualViewport?.addEventListener('scroll', fit);
+    window.addEventListener('resize', fit);
+    // on touch screens the keyboard would pop up at once and push the panel away
+    if (!window.matchMedia?.('(pointer: coarse)').matches) input.focus();
 }
 
 /** Plain-text transcript, with the size of the last request, for sharing. */

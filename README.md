@@ -252,6 +252,17 @@ the popup changes batch size, parallel requests and max reply tokens. The
 model matters most: a fast non-thinking model in the Translate slot is many
 times quicker than a reasoning model.
 
+### Proofreading a bot
+
+A bot that's already in your language, or one you translated, can be
+proofread instead: **Translate / proofread** in the RisuAI hub offers it when
+there's nothing to translate, and the translator has a "Proofread it instead"
+link. The model reads the bot's text (description, greetings, lorebook,
+status panels, messages in Lua scripts…) and suggests fixes for typos, grammar
+and broken formatting; code, names and patterns are left alone. Apply the
+fixes you want (or edit the text yourself), then **Save to this bot** or
+**Save as a copy**. Closing with unsaved fixes asks first.
+
 ## Inspecting buttons
 
 **Inspect** in the RisuAI hub: tap any element of a bot's
