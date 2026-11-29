@@ -1,0 +1,273 @@
+// "Inspect a button": tap an element of a RisuAI bot (message or background)
+// to see what it is wired to, whether that exists, and what happens when it
+// runs. No model needed. The report can be handed to the bot assistant.
+
+import { getCurrentSTCharacter, getRisuData, isActive, sync } from './bridge.js';
+
+const ctx = () => SillyTavern.getContext();
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+let inspecting = false;
+let lastReport = null;
+export const getLastInspectReport = () => lastReport;
+
+/* ------------------------------------------------------------------ */
+/* What is this element wired to?                                       */
+/* ------------------------------------------------------------------ */
+function where(el) {
+    const mes = el.closest('#chat .mes[mesid]');
+    if (mes) return `message #${mes.getAttribute('mesid')}`;
+    if (el.closest('#risu-compat-bg')) return 'background embedding';
+    return 'page';
+}
+
+function shortHtml(el, max = 1200) {
+    const h = el.outerHTML;
+    if (h.length <= max) return h;
+    const open = h.slice(0, h.indexOf('>') + 1);
+    return `${open} … (${h.length} characters) … </${el.tagName.toLowerCase()}>`;
+}
+
+/** All triggers that can run: the character's and active modules'. */
+function allTriggers() {
+    const db = sync();
+    const out = [];
+    (db.characters[0]?.triggerscript ?? []).forEach((t, i) => out.push({ t, where: `character trigger #${i + 1}` }));
+    for (const m of db.__activeModules ?? []) (m.trigger ?? []).forEach((t, i) => out.push({ t, where: `module "${m.name}" trigger #${i + 1}` }));
+    return out;
+}
+
+function luaCodes() {
+    return allTriggers().flatMap(({ t, where: w }) => (t.effect ?? []).filter(e => e.type === 'triggerlua').map(e => ({ code: String(e.code ?? ''), where: w })));
+}
+
+function editDistance(a, b) {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+}
+
+/** Names that look like a typo or a variant of `name`. */
+function closest(name, names) {
+    const norm = (s) => String(s).toLowerCase().replace(/\s+/g, '');
+    const n = norm(name);
+    return [...new Set(names)].map(x => [x, norm(x)]).filter(([, x]) => x && (x.includes(n) || n.includes(x) || editDistance(x, n) <= Math.max(1, Math.floor(Math.max(x.length, n.length) * 0.3))))
+        .sort((a, b) => editDistance(a[1], n) - editDistance(b[1], n)).slice(0, 3).map(x => x[0]);
+}
+
+/** Static analysis of an element. @returns {{ lines: {level, text}[], action: object|null }} */
+export function analyze(el) {
+    const lines = [];
+    const add = (level, text) => lines.push({ level, text });
+    const origin = el.closest('[risu-trigger], [risu-btn]');
+    let action = null;
+    if (origin) {
+        const name = origin.getAttribute('risu-trigger');
+        const btn = origin.getAttribute('risu-btn');
+        const id = origin.getAttribute('risu-id');
+        if (origin !== el) add('info', `The tap goes to a parent element that has the action: ${shortHtml(origin, 300)}`);
+        if (name !== null) {
+            action = { kind: 'trigger', name, id };
+            add('info', `Runs the trigger named "${name}"${id ? ` (with risu-id "${id}", readable as {{trigger_id}})` : ''}.`);
+            const trig = allTriggers();
+            const same = trig.filter(x => (x.t.comment ?? '') === name);
+            const manual = same.filter(x => x.t.type === 'manual');
+            if (manual.length) add('ok', `Found: ${manual.map(x => x.where).join(', ')}.`);
+            else if (same.length) add('error', `A trigger named "${name}" exists (${same.map(x => `${x.where}, type "${x.t.type}"`).join('; ')}), but buttons only run triggers of type "manual". In RisuAI it wouldn't run either.`);
+            else {
+                const near = closest(name, trig.map(x => x.t.comment ?? '').filter(Boolean));
+                add('error', `No trigger is named "${name}". ${near.length ? `Similar names: ${near.map(x => `"${x}"`).join(', ')}.` : `This bot has ${trig.length} trigger(s).`} A translated or edited bot may have renamed it.`);
+            }
+            const lua = manual.flatMap(x => (x.t.effect ?? []).filter(e => e.type === 'triggerlua'));
+            if (lua.length) add('info', 'That trigger runs Lua: errors show up when you press "Run it and watch".');
+        } else if (btn !== null) {
+            action = { kind: 'button', name: btn };
+            add('info', `Calls the Lua function onButtonClick with "${btn}".`);
+            const codes = luaCodes();
+            const has = codes.filter(c => /\bonButtonClick\b/.test(c.code));
+            if (!codes.length) add('error', 'This bot has no Lua script, so nothing handles risu-btn buttons.');
+            else if (!has.length) add('error', 'No Lua script defines onButtonClick, so nothing handles this button.');
+            else {
+                add('ok', `onButtonClick is defined in ${has.map(c => c.where).join(', ')}.`);
+                if (!has.some(c => c.code.includes(btn))) add('warn', `The Lua code never mentions "${btn}". It may build the name in code, or not handle this button.`);
+            }
+        }
+    } else {
+        const label = el.closest('label[for]');
+        const control = el.closest('input, select, textarea, button, a[href], summary, label');
+        if (label) {
+            const id = label.getAttribute('for');
+            const targets = [...document.querySelectorAll(`[id="${CSS.escape(id)}"]`)];
+            const mine = label.closest('.mes, #risu-compat-bg');
+            if (!targets.length) add('error', `This is a label for "${id}", but nothing on the page has that id.`);
+            else if (targets.length > 1) {
+                const first = targets[0];
+                const sameBox = first.closest('.mes, #risu-compat-bg') === mine;
+                add(sameBox ? 'warn' : 'error', `This label switches the element with id "${id}", but ${targets.length} elements on the page have that id (${[...new Set(targets.map(where))].join(', ')}). The browser always switches the first one${sameBox ? '' : `, which is in ${where(first)}, not here`}. This is common when every message shows the same panel: only the first copy reacts. RisuAI shows fewer messages, so it happens less there.`);
+            } else add('ok', `Switches the ${targets[0].tagName.toLowerCase()} with id "${id}" (CSS-only interaction, no script).`);
+        } else if (control?.matches('summary')) add('ok', 'This opens and closes its <details> section; no script needed.');
+        else if (control?.matches('a[href]')) add('info', `A link to ${control.getAttribute('href')}.`);
+        else if (control?.matches('input, select, textarea')) {
+            const form = control.closest('form');
+            add('info', `A form field${control.name ? ` named "${control.name}"` : ''}.${form ? (form.getAttribute('risu-form') ? ` Its form sends "${form.getAttribute('risu-form')}" to the Lua function onFormSubmit.` : ' Its form has no risu-form attribute, so submitting does nothing.') : ''}`);
+        } else if (control?.matches('button')) add('warn', 'A button without risu-trigger or risu-btn. In RisuAI and here, buttons only do something through those attributes (scripts and onclick are removed for safety), or through CSS.');
+        else add('info', 'This element has no RisuAI action. If it is supposed to react, it may rely on CSS (:hover, :checked, :target) or on a script, which RisuAI also removes.');
+    }
+    // Hidden or covered?
+    const cs = getComputedStyle(el);
+    if (cs.pointerEvents === 'none') add('warn', 'This element has pointer-events: none, so taps go through it.');
+    const r = el.getBoundingClientRect();
+    if (r.width && r.height) {
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (top && top !== el && !el.contains(top) && !top.contains(el)) add('warn', `Something else is on top of it at its centre: ${shortHtml(top, 200)}`);
+    }
+    if (!isActive()) add('error', 'RisuAI compatibility isn\'t active for this chat, so no RisuAI actions run.');
+    return { lines, action };
+}
+
+/* ------------------------------------------------------------------ */
+/* Run it and watch                                                     */
+/* ------------------------------------------------------------------ */
+function snapshotVars() {
+    const c = ctx();
+    const clone = (x) => { try { return JSON.parse(JSON.stringify(x ?? {})); } catch { return {}; } };
+    return { chat: clone(c.chatMetadata?.risu_scriptstate), global: clone(c.extensionSettings?.variables?.global) };
+}
+
+function diffVars(a, b) {
+    const out = [];
+    for (const scope of ['chat', 'global']) {
+        const keys = new Set([...Object.keys(a[scope]), ...Object.keys(b[scope])]);
+        for (const k of keys) {
+            const x = JSON.stringify(a[scope][k]), y = JSON.stringify(b[scope][k]);
+            if (x !== y) out.push(`${scope === 'global' ? 'global ' : ''}${k.replace(/^\$/, '')}: ${x ?? '(unset)'} → ${y ?? '(unset)'}`);
+        }
+    }
+    return out;
+}
+
+/** Clicks the element and records errors, warnings and variable changes. */
+export async function runAndWatch(el) {
+    const caught = [];
+    const keep = (kind) => (...args) => caught.push(`${kind}: ${args.map(a => (a instanceof Error ? a.message : typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch { return String(a); } })())).join(' ').slice(0, 400)}`);
+    const origErr = console.error, origWarn = console.warn;
+    const t = globalThis.toastr;
+    const origTE = t?.error, origTW = t?.warning;
+    const onErr = (e) => caught.push(`error: ${e.message ?? e.reason?.message ?? e.reason ?? e}`);
+    console.error = (...a) => { keep('error')(...a); origErr(...a); };
+    console.warn = (...a) => { keep('warning')(...a); origWarn(...a); };
+    if (t) { t.error = (...a) => { keep('error popup')(...a); return origTE.apply(t, a); }; t.warning = (...a) => { keep('warning popup')(...a); return origTW.apply(t, a); }; }
+    window.addEventListener('error', onErr);
+    window.addEventListener('unhandledrejection', onErr);
+    const before = snapshotVars();
+    const msgsBefore = ctx().chat?.length ?? 0;
+    const t0 = performance.now();
+    try {
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        // wait for the action and the re-render it causes
+        await new Promise(r => setTimeout(r, 400));
+        for (let i = 0; i < 50 && document.getElementById('risu-compat-busy'); i++) await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 300));
+    } finally {
+        console.error = origErr; console.warn = origWarn;
+        if (t) { t.error = origTE; t.warning = origTW; }
+        window.removeEventListener('error', onErr);
+        window.removeEventListener('unhandledrejection', onErr);
+    }
+    const after = snapshotVars();
+    return {
+        ms: Math.round(performance.now() - t0),
+        problems: caught.filter(x => !/^warning: \[RisuCompat\] (performance|WI)/.test(x)),
+        changes: diffVars(before, after),
+        newMessages: (ctx().chat?.length ?? 0) - msgsBefore,
+    };
+}
+
+/* ------------------------------------------------------------------ */
+/* Report popup and inspect mode                                        */
+/* ------------------------------------------------------------------ */
+function reportText(el, an, run) {
+    const lines = [`Inspected in ${where(el)}:`, shortHtml(el, 800), ''];
+    for (const l of an.lines) lines.push(`${{ ok: '✓', warn: '!', error: '✗', info: '·' }[l.level]} ${l.text}`);
+    if (run) {
+        lines.push('', `Ran it (${run.ms} ms):`);
+        lines.push(run.problems.length ? run.problems.map(p => `  ${p}`).join('\n') : '  no errors or warnings');
+        lines.push(run.changes.length ? `  variables changed: ${run.changes.join('; ')}` : '  no variables changed');
+        if (run.newMessages) lines.push(`  ${run.newMessages} new message(s)`);
+    }
+    return lines.join('\n');
+}
+
+async function showReport(el) {
+    const c = ctx();
+    const an = analyze(el);
+    let run = null;
+    const wrap = document.createElement('div');
+    wrap.className = 'risu-inspect';
+    const render = () => {
+        const icon = { ok: 'fa-circle-check', warn: 'fa-triangle-exclamation', error: 'fa-circle-xmark', info: 'fa-circle-info' };
+        wrap.innerHTML = `<h3>Inspect · ${esc(where(el))}</h3>
+<pre class="risu-inspect-html">${esc(shortHtml(el, 1500))}</pre>
+<ul class="risu-inspect-lines">${an.lines.map(l => `<li class="risu-inspect-${l.level}"><i class="fa-solid ${icon[l.level]}"></i> ${esc(l.text)}</li>`).join('')}</ul>
+${run ? `<div class="risu-inspect-run"><b>Ran it</b> (${run.ms} ms)<ul>
+${run.problems.length ? run.problems.map(p => `<li class="risu-inspect-error"><i class="fa-solid fa-circle-xmark"></i> ${esc(p)}</li>`).join('') : '<li class="risu-inspect-ok"><i class="fa-solid fa-circle-check"></i> No errors or warnings.</li>'}
+<li>${run.changes.length ? `Variables changed: ${esc(run.changes.join('; '))}` : 'No variables changed. If the button should change something, the trigger may not have run or its conditions weren\'t met.'}</li>
+${run.newMessages ? `<li>${run.newMessages} new message(s).</li>` : ''}</ul></div>` : ''}
+<div class="flex-container flexGap5">
+  ${an.action || el.closest('label[for], summary, button, input, a') ? '<div class="menu_button menu_button_icon risu-inspect-run-btn"><i class="fa-solid fa-play"></i><span>Run it and watch</span></div>' : ''}
+  <div class="menu_button menu_button_icon risu-inspect-copy"><i class="fa-solid fa-copy"></i><span>Copy report</span></div>
+  <div class="menu_button menu_button_icon risu-inspect-ask"><i class="fa-solid fa-comments"></i><span>Ask the bot assistant</span></div>
+</div>`;
+    };
+    render();
+    lastReport = reportText(el, an, run);
+    wrap.addEventListener('click', async (e) => {
+        if (e.target.closest('.risu-inspect-run-btn')) {
+            const b = e.target.closest('.risu-inspect-run-btn');
+            b.classList.add('disabled');
+            b.querySelector('span').textContent = 'Running…';
+            run = await runAndWatch(el);
+            lastReport = reportText(el, an, run);
+            render();
+        } else if (e.target.closest('.risu-inspect-copy')) {
+            try { await navigator.clipboard.writeText(lastReport); globalThis.toastr?.success('Report copied.'); } catch { globalThis.toastr?.info('Copy failed; select the text instead.'); }
+        } else if (e.target.closest('.risu-inspect-ask')) {
+            const report = lastReport;
+            wrap.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click();
+            const { openAssistant } = await import('./assistant.js');
+            openAssistant({ attach: report, prompt: 'This element of the bot doesn\'t work as expected. Here is what the inspector found. What is wrong, and how can it be fixed?' });
+        }
+    });
+    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close', allowVerticalScrolling: true });
+}
+
+function stop() {
+    inspecting = false;
+    document.body.classList.remove('risu-inspecting');
+}
+
+/** Next tap on a bot element is inspected instead of run. */
+export function startInspect() {
+    if (!getRisuData(getCurrentSTCharacter())) { globalThis.toastr?.info('Open a chat with a RisuAI bot first.'); return; }
+    inspecting = true;
+    document.body.classList.add('risu-inspecting');
+    globalThis.toastr?.info('Tap the button or element you want to inspect. Tap anywhere else (or press Esc) to cancel.', 'RisuAI inspect', { timeOut: 6000 });
+}
+
+export function installInspectHandlers() {
+    const onTap = (event) => {
+        if (!inspecting) return;
+        const el = event.target instanceof Element ? event.target : null;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        stop();
+        if (!el || !el.closest('#chat .mes_text, #risu-compat-bg')) { globalThis.toastr?.info('Inspect cancelled.'); return; }
+        showReport(el).catch(e => console.error('[RisuCompat] inspect', e));
+    };
+    // window capture runs before every other click handler, including RisuCompat's own
+    window.addEventListener('click', onTap, true);
+    window.addEventListener('keydown', (e) => { if (inspecting && e.key === 'Escape') { stop(); globalThis.toastr?.info('Inspect cancelled.'); } }, true);
+}
+
+export const _test = { analyze, runAndWatch, diffVars };

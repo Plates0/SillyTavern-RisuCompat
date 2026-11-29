@@ -195,6 +195,39 @@ the popup changes batch size, parallel requests and max reply tokens. The
 model matters most: a fast non-thinking model in the Translate slot is many
 times quicker than a reasoning model.
 
+## Inspecting buttons
+
+**RisuAI Inspect a button** in the wand menu: tap any element of a bot's
+message or background, and instead of running, it shows what it's wired to:
+- **risu-trigger buttons:** the trigger it calls and whether one with that
+  name exists, with similar names when it doesn't. It also says when that
+  trigger isn't of type "manual", which buttons need.
+- **risu-btn buttons:** whether a Lua `onButtonClick` handles it.
+- **Labels, links and form fields:** for CSS tab or checkbox tricks, a
+  warning when the same id exists in several messages. Only the first copy
+  then reacts.
+- **Plain buttons** with no RisuAI action, elements covered by something
+  else, and `pointer-events: none`.
+
+**Run it and watch** then clicks it for real and lists the errors and warnings
+it caused and which variables changed. **Ask the bot assistant** hands the
+report over.
+
+## Bot assistant
+
+**RisuAI Bot assistant** in the wand menu opens a chat, separate from the
+roleplay, with a model that can look into the current bot. It can read its
+outline, any part (card, regex, triggers and Lua, lorebook, background,
+toggles, variables, read only for modules) and search it. It also sees the
+extension's recent errors and the last inspector report. Ask it why
+something doesn't work, or to change something.
+
+Changes come as proposals with a before/after diff. Nothing changes until
+you press **Apply**, and every applied change has **Undo**. It uses the **Bot
+assistant** slot under Auxiliary models, or your main connection. The
+conversation stays open per bot until you reload the page. It reads code
+rather than running it, so pair it with the inspector's "Run it and watch".
+
 ## Deleting bots
 
 Deleting a character in SillyTavern removes its card, which holds the

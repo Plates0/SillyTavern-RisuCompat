@@ -232,7 +232,19 @@ export function addWandMenu() {
     trItem.tabIndex = 0;
     trItem.innerHTML = '<div class="fa-solid fa-language extensionsMenuExtensionButton"></div><span>RisuAI Translate bot</span>';
     trItem.addEventListener('click', () => import('./translate.js').then(m => m.openTranslator()).catch(e => globalThis.toastr?.error(e.message, 'RisuAI translate')));
-    menu.append(item, editor, realmItem, loreItem, perfItem, trItem);
+    const asItem = document.createElement('div');
+    asItem.id = 'risu_assistant_menu';
+    asItem.className = 'list-group-item flex-container flexGap5 interactable';
+    asItem.tabIndex = 0;
+    asItem.innerHTML = '<div class="fa-solid fa-comments extensionsMenuExtensionButton"></div><span>RisuAI Bot assistant</span>';
+    asItem.addEventListener('click', () => import('./assistant.js').then(m => m.openAssistant()).catch(e => globalThis.toastr?.error(e.message, 'Bot assistant')));
+    const inItem = document.createElement('div');
+    inItem.id = 'risu_inspect_menu';
+    inItem.className = 'list-group-item flex-container flexGap5 interactable';
+    inItem.tabIndex = 0;
+    inItem.innerHTML = '<div class="fa-solid fa-crosshairs extensionsMenuExtensionButton"></div><span>RisuAI Inspect a button</span>';
+    inItem.addEventListener('click', () => import('./inspect.js').then(m => m.startInspect()));
+    menu.append(item, editor, realmItem, loreItem, perfItem, trItem, asItem, inItem);
 }
 
 /* ------------------------------------------------------------------ */
@@ -475,6 +487,14 @@ console.error = (...args) => {
     } catch { }
     origError(...args);
 };
+
+/** Recent extension errors and warnings (for the inspector and the bot assistant). */
+export function getRecentLog() {
+    return {
+        errors: [...recentErrors],
+        warnings: (typeof recentWarnings !== 'undefined' ? recentWarnings : []).map(w => `[${w.at}] ${w.kind}${w.count > 1 ? ` ×${w.count}` : ''}: ${w.text}`),
+    };
+}
 
 /** Size of the current bot, for the performance report. */
 function botStats() {

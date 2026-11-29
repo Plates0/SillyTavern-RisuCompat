@@ -93,6 +93,7 @@ async function init() {
     installStyleResets();
     installInteractionHandlers();
     installLoreButtonHandler();
+    import('./st/inspect.js').then(m => m.installInspectHandlers()).catch(e => console.error('[RisuCompat] inspect', e));
     startObserver();
     watchEmotions();
     window.addEventListener('risu-compat-modules-changed', () => { renderModuleList(); markDirty(); rerenderAllSoon(30, { hard: true }); });

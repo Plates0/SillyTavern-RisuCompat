@@ -624,4 +624,14 @@ export async function openModuleEditor(id) {
 }
 
 /* Exposed for tests */
+/** Saves some card fields (description, first_mes, alternate_greetings…) of a character. */
+export async function saveCardFields(characterId, changes) {
+    const char = ctx().characters[characterId];
+    if (!char) return;
+    await saveCard({ card: { ...readCard(char), ...changes } }, characterId);
+}
+
+/** Card fields as the editor sees them. */
+export function readCardFields(char) { return readCard(char); }
+
 export const _internals = { charToModel, modelToChar, moduleToModel, modelToModule };

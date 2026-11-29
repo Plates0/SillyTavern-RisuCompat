@@ -679,6 +679,59 @@ test('bot translator: optional names, code check, proofreading', async () => {
     }
 });
 
+test('bot assistant: outline, read, search, edits, tool loop', async () => {
+    const as = await import(new URL('st/assistant.js', EXT));
+    setupCharacter({
+        regex: [{ comment: 'status', in: 'HP: (\\d+)', out: '<b>$1</b>', type: 'editdisplay', flag: 'g' }],
+        triggers: [{ comment: 'attack', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code: 'function onButtonClick(id, data)\n  setChatVar(id, "hp", 1)\nend' }] }],
+        lorebook: [{ key: 'castle', comment: 'Castle', content: 'A big castle.', mode: 'normal' }],
+        backgroundHTML: '<div class="hud">HUD</div>',
+    }, []);
+    const o = as.outline();
+    assert.match(o, /regex\.1 "status"/); assert.match(o, /trigger\.1 "attack" type manual, effects: triggerlua; Lua: trigger\.1\.lua/); assert.match(o, /lore\.1 "Castle"/); assert.match(o, /background/);
+    assert.match(as._test.readTool('trigger.1.lua'), /2\|   setChatVar\(id, "hp", 1\)/);
+    assert.match(as._test.readTool('trigger.1'), /<Lua, \d+ characters: read trigger\.1\.lua>/);
+    assert.match(as._test.readTool('nope.1'), /No such part/);
+    assert.match(as._test.searchTool('setChatVar'), /trigger\.1\.lua line 2/);
+    // edits
+    const edits = as.parseEdits('Fix:\n=====[EDIT trigger.1.lua]=====\nFIND:\n2|   setChatVar(id, "hp", 1)\nREPLACE:\n  setChatVar(id, "hp", 2)\n=====[END]=====\n=====[EDIT regex.1.in]=====\nSET:\nHP: ((\n=====[END]=====\n=====[EDIT lore.new]=====\nSET:\n{"key":"moat","content":"Water."}\n=====[END]=====');
+    assert.equal(edits.length, 3);
+    const p1 = as.prepareEdit(edits[0]);
+    assert.ok(p1.ok, p1.error); assert.match(p1.after, /setChatVar\(id, "hp", 2\)/, 'line-number prefixes are tolerated');
+    const p2 = as.prepareEdit(edits[1]);
+    assert.ok(!p2.ok && /doesn't compile/.test(p2.error));
+    assert.ok(as.prepareEdit(edits[2]).ok);
+    assert.ok(!as.prepareEdit({ path: 'trigger.1.lua', mode: 'replace', find: 'nothing like this', text: 'x' }).ok);
+    // trigger JSON edit keeps the hidden Lua code
+    const tj = JSON.parse(as.resolvePath('trigger.1').get()); tj.comment = 'attack2';
+    const p3 = as.prepareEdit({ path: 'trigger.1', mode: 'set', text: JSON.stringify(tj) });
+    const copy = structuredClone(characters[0].data.extensions.risu_st); p3.apply.rd(copy);
+    assert.equal(copy.triggers[0].comment, 'attack2'); assert.match(copy.triggers[0].effect[0].code, /onButtonClick/);
+    // tool loop with a fake model
+    const savedGen = ctx.generateRaw;
+    const seen = [];
+    ctx.generateRaw = async ({ prompt }) => {
+        const last = prompt.at(-1).content;
+        seen.push(last);
+        seen.first ??= prompt[1].content;
+        if (!last.startsWith('Tool results')) return 'Let me look.\n>>> search onButtonClick\n>>> read trigger.1.lua';
+        return 'The handler sets hp to 1.\n=====[EDIT trigger.1.lua]=====\nFIND:\nsetChatVar(id, "hp", 1)\nREPLACE:\nsetChatVar(id, "hp", 5)\n=====[END]=====';
+    };
+    try {
+        const steps = [];
+        const res = await as.ask('Aria.png', 'Why does the attack button set hp to 1?', { onStep: (s) => steps.push(...s) });
+        assert.deepEqual(steps, ['search onButtonClick', 'read trigger.1.lua']);
+        assert.match(seen[1], /Tool results:[\s\S]*trigger\.1\.lua line 1[\s\S]*1\| function onButtonClick/);
+        assert.match(res.text, /sets hp to 1/);
+        assert.equal(res.edits.length, 1);
+        assert.ok(as.prepareEdit(res.edits[0]).ok);
+        assert.match(seen.first, /Outline of the bot/, 'the outline is sent first');
+    } finally {
+        ctx.generateRaw = savedGen;
+        as._test.sessions.clear();
+    }
+});
+
 test('Lua plumbing with a stand-in engine (APIs, access keys, edit listeners)', async () => {
     const store = {};
     let wrapped = '';

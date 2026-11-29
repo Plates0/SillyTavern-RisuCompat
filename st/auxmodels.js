@@ -12,7 +12,8 @@ export const AUX_JOBS = [
     ['otherAx', 'Other (Lua axLLM)', 'Default mode of Lua axLLM(...)'],
     ['emotion', 'Emotion', 'Lua axLLM with mode "emotion"'],
     ['memory', 'Memory', 'Lua axLLM with mode "memory"'],
-    ['translate', 'Translate', 'Lua axLLM with mode "translate"'],
+    ['translate', 'Translate', 'Lua axLLM with mode "translate", and the bot translator'],
+    ['assistant', 'Bot assistant', 'The bot assistant chat (wand menu)'],
 ];
 const AUX_MODES = new Set(AUX_JOBS.map(j => j[0]));
 
