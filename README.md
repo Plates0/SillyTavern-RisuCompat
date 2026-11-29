@@ -58,8 +58,8 @@ regex scripts and lorebook.
 All of the extension's tools are in one place: tap the round **R** button
 that floats over the page. Drag it anywhere on the screen; it stays where you
 leave it (separately on each device). The hub has the tools for the current
-bot (Toggles, Editor, Portraits, Lorebook, Translate bot, Bot assistant,
-Inspect) and the
+bot (Toggles, Editor, Portraits, Variables, Lorebook, Translate bot, Bot
+assistant, Inspect) and the
 general ones (RisuRealm, Import file, Performance, Clean up). The **?** button
 next to the close button explains what each one does, and the screen button
 next to it switches between the desktop and phone/tablet layout for bot UI.
@@ -70,6 +70,16 @@ down), both, or neither. **Lock position** stops the button and tab from
 moving when you touch them by accident. The wand menu always has one **RisuAI tools** entry
 that opens the hub, and **Also list everything in the wand menu** brings back
 the separate wand menu items.
+
+## Variables
+
+**Variables** in the RisuAI hub lists the bot's variables in the open chat
+(gold, affection, whether a menu is open…) next to the bot's defaults. Change
+values, put one back to its default or add one, then press **Save**: it says
+how many changes it saved (closing the window saves unsaved changes too).
+**Reset all** puts everything back to the defaults. Scripts, the display and SillyTavern's `{{getvar}}` see the
+change right away. Handy when a button seems to do nothing: you can see
+whether anything changed.
 
 ## Portraits
 
