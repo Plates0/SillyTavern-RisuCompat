@@ -92,8 +92,8 @@ export function buildLoreReport(res, greetingOff = 0, resolved = null) {
 const TEXT_CAP = 20000;
 function capText(t) { return t.length > TEXT_CAP ? t.slice(0, TEXT_CAP) + `\n… (${t.length - TEXT_CAP} more characters)` : t; }
 
-/** Full texts are kept on the last few replies only, so chat files stay small. */
-const KEEP_FULL = 5;
+/** Full texts are kept on the latest reply only (they change every turn), so chat files stay small. */
+const KEEP_FULL = 1;
 function trimReport(r) {
     if (!r?.entries || r.trimmed) return;
     for (const e of r.entries) {
@@ -199,7 +199,7 @@ ${kids.length ? `<ul class="risu-lore-tree">${kids.map(k => entryHtml(k, childre
 function textsHtml(e) {
     if (e.fullText === undefined) {
         // older replies keep only the start of the text
-        return `<pre class="risu-lore-content">${esc(e.preview ?? '')}</pre><small class="risu-lore-note">The full text is kept for the last ${KEEP_FULL} replies only.</small>`;
+        return `<pre class="risu-lore-content">${esc(e.preview ?? '')}</pre><small class="risu-lore-note">The full text and what was sent are kept for the latest reply only.</small>`;
     }
     const sent = e.sentText == null
         ? `<div class="risu-lore-note">${e.state === 'merged' ? 'Sent as part of the entry it was merged into.' : 'Not sent to the AI: ' + (e.state === 'budget' ? 'over the token budget.' : e.state === 'dropped' ? 'the entry it should go into wasn\'t active.' : 'it goes in through a {{position}} slot.')}</div>`

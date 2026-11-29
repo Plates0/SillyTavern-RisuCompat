@@ -339,10 +339,9 @@ test('lorebook inspector: why each entry activated, recursion parents, budget', 
         const chat = Array.from({ length: 8 }, () => ({ mes: 'x', extra: { risu_lore: structuredClone(r2) } }));
         lv.trimOldLoreReports(chat);
         assert.ok(chat[7].extra.risu_lore.entries[0].fullText !== undefined);
-        assert.ok(chat[3].extra.risu_lore.entries[0].fullText !== undefined);
-        assert.equal(chat[2].extra.risu_lore.entries[0].fullText, undefined);
-        assert.ok(chat[2].extra.risu_lore.trimmed && typeof chat[2].extra.risu_lore.entries[0].preview === 'string');
-        assert.match(lv.renderLoreReport(chat[0].extra.risu_lore), /kept for the last 5 replies/);
+        assert.equal(chat[6].extra.risu_lore.entries[0].fullText, undefined);
+        assert.ok(chat[6].extra.risu_lore.trimmed && typeof chat[6].extra.risu_lore.entries[0].preview === 'string');
+        assert.match(lv.renderLoreReport(chat[0].extra.risu_lore), /kept for the latest reply only/);
     }
 });
 

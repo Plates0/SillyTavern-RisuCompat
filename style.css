@@ -460,3 +460,12 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-lore-sub { margin-top: 6px; }
 .risu-lore-sub > summary { cursor: pointer; font-size: .85em; opacity: .85; }
 .risu-lore-note { display: block; font-size: .8em; opacity: .7; margin-top: 3px; }
+
+/* ---------- Portraits ---------- */
+.risu-portraits { text-align: left; }
+.risu-portrait-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; margin-top: 8px; }
+.risu-portrait { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 10px; border: 2px solid transparent; cursor: pointer; text-align: center; font-size: .8em; }
+.risu-portrait img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 8px; background: rgba(0, 0, 0, .3); }
+.risu-portrait:hover { border-color: var(--SmartThemeBorderColor, #666); }
+.risu-portrait-cur { border-color: var(--SmartThemeQuoteColor, #64b5f6); cursor: default; }
+.risu-portrait-busy { opacity: .5; pointer-events: none; }

@@ -139,6 +139,8 @@ export async function importCharacter(parsed, fileName = '') {
     const progress = new Progress(`Importing ${data.name || fileName}`);
     try {
         const collected = collectAssets(parsed);
+        // several avatar images: keep the main one too, so Portraits can switch back to it
+        if (collected.icon && collected.cc.some(a => a.type === 'icon')) collected.cc.unshift({ type: 'icon', name: 'main', ext: 'png', bytes: collected.icon, main: true });
         const items = [
             ...collected.emotions.map(e => ({ name: e.name, bytes: e.bytes, ext: e.ext })),
             ...collected.additional.map(a => ({ name: a.name, bytes: a.bytes, ext: a.ext })),
@@ -149,7 +151,7 @@ export async function importCharacter(parsed, fileName = '') {
         let k = 0;
         const emotions = collected.emotions.map(e => [e.name, urls[k++]]).filter(x => x[1]);
         const assets = collected.additional.map(a => [a.name, urls[k++], normalizeExt(a.ext, a.bytes)]).filter(x => x[1]);
-        const ccAssets = collected.cc.map(a => ({ type: a.type, name: a.name, ext: a.ext, uri: urls[k++] })).filter(x => x.uri);
+        const ccAssets = collected.cc.map(a => ({ type: a.type, name: a.name, ext: a.ext, uri: urls[k++], ...(a.main ? { main: true } : {}) })).filter(x => x.uri);
         const moduleAssetUrls = (parsed.moduleAssets ?? []).map(() => urls[k++]);
 
         // Scripts and lorebook (CharX keeps them in module.risum)

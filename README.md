@@ -58,7 +58,8 @@ regex scripts and lorebook.
 All of the extension's tools are in one place: tap the round **R** button
 that floats over the page. Drag it anywhere on the screen; it stays where you
 leave it (separately on each device). The hub has the tools for the current
-bot (Toggles, Editor, Lorebook, Translate bot, Bot assistant, Inspect) and the
+bot (Toggles, Editor, Portraits, Lorebook, Translate bot, Bot assistant,
+Inspect) and the
 general ones (RisuRealm, Import file, Performance, Clean up). The **?** button
 next to the close button explains what each one does, and the screen button
 next to it switches between the desktop and phone/tablet layout for bot UI.
@@ -69,6 +70,14 @@ down), both, or neither. **Lock position** stops the button and tab from
 moving when you touch them by accident. The wand menu always has one **RisuAI tools** entry
 that opens the hub, and **Also list everything in the wand menu** brings back
 the separate wand menu items.
+
+## Portraits
+
+Some bots come with several avatar images (extra "icon" images in a .charx).
+**Portraits** in the RisuAI hub shows them; tap one to make it the
+character's avatar in SillyTavern. The card itself isn't changed, and the
+original avatar is kept, so you can switch back. This also works for bots
+imported with earlier versions.
 
 ## Browsing RisuRealm
 
@@ -144,8 +153,8 @@ activated by recursion are nested under that entry. Entries that matched but
 didn't fit the token budget are listed greyed out. Tap an entry to see its
 full text as written, and below it **Sent to the AI**: the same text after
 its macros ran, with `{{roll}}` and `{{random}}` showing what they picked and
-variables their values at that moment. Full texts are kept for the last 5
-replies (older replies show the start of each entry), so chat files stay
+variables their values at that moment. Full texts are kept for the latest
+reply only (older replies show the start of each entry), so chat files stay
 small. **Lorebook** in the RisuAI hub opens the latest one.
 
 The popup also checks the prompt as it was sent to the model. Each entry
