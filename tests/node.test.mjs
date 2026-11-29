@@ -127,6 +127,20 @@ const triggers = await import(new URL('risu/triggers.js', EXT));
 const lorebook = await import(new URL('risu/lorebook.js', EXT));
 const shim = await import(new URL('risu/shim.js', EXT));
 
+/** Fake model reply in the translator's marker format. */
+async function markedReply(user, fn) {
+    const core = await import(new URL('lib/translate-core.js', EXT));
+    const texts = [...core.parseMarked(user.slice(user.indexOf('=====['))).items.values()];
+    return core.formatMarked(texts.map(fn));
+}
+async function proofReply(user, pick) {
+    const core = await import(new URL('lib/translate-core.js', EXT));
+    const obj = JSON.parse(user.slice(user.indexOf('{')));
+    let out = '';
+    for (const [k, v] of Object.entries(obj)) { const r = pick(v); if (r) out += `=====[${k}]=====\nISSUES: ${r.issues}\nFIX:\n${r.fix}\n`; }
+    return out + '=====[END]=====';
+}
+
 function setupCharacter(rd, chat) {
     characters.length = 0;
     characters.push({
@@ -432,10 +446,7 @@ test('bot translator: code stays intact, words used in code get one translation'
             const list = JSON.parse(user.slice(user.indexOf('Terms:\n') + 7));
             return JSON.stringify(Object.fromEntries(list.map(t => [t, fake(t)])));
         }
-        const obj = JSON.parse(user.slice(user.indexOf('{')));
-        const out = {};
-        for (const [k, v] of Object.entries(obj)) out[k] = v.includes('DROP') ? v.replace(/⟦\d+⟧/, '') : fake(v);
-        return '```json\n' + JSON.stringify(out) + '\n```';
+        return 'Here you go:\n' + await markedReply(user, (v) => (v.includes('DROP') ? v.replace(/⟦\d+⟧/, '') : fake(v)));
     };
     try {
         setupCharacter({
@@ -507,8 +518,7 @@ test('bot translator: a variable name used as a label is translated where shown,
     ctx.generateRaw = async ({ prompt }) => {
         const user = prompt.at(-1).content;
         if (user.includes('Terms:\n')) { const list = JSON.parse(user.slice(user.indexOf('Terms:\n') + 7)); return JSON.stringify(Object.fromEntries(list.map(t => [t, fake(t)]))); }
-        const obj = JSON.parse(user.slice(user.indexOf('{')));
-        return JSON.stringify(Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, fake(v)])));
+        return markedReply(user, fake);
     };
     try {
         setupCharacter({
@@ -540,8 +550,7 @@ test('bot translator: short terms are sent with where they are used; counters ca
         const user = prompt.at(-1).content;
         sent.push(prompt[0].content + '\n' + user);
         if (user.includes('Terms:\n')) return JSON.stringify({ '개': '', '사과': 'Apple' });
-        const obj = JSON.parse(user.slice(user.indexOf('{')));
-        return JSON.stringify(Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, v.replace('사과', 'Apples').replace(/개/g, '')])));
+        return markedReply(user, (v) => v.replace('사과', 'Apples').replace(/개/g, ''));
     };
     try {
         setupCharacter({ regex: [{ comment: 'c', in: '사과 (\\d+)개', out: '<b>사과</b> $1개', type: 'editdisplay', flag: 'g' }] }, []);
@@ -557,6 +566,47 @@ test('bot translator: short terms are sent with where they are used; counters ca
     }
 });
 
+test('bot translator: long or refused texts are split until they go through', async () => {
+    const tr = await import(new URL('st/translate.js', EXT));
+    const settings = await import(new URL('st/settings.js', EXT));
+    const savedGen = ctx.generateRaw;
+    let calls = 0;
+    ctx.generateRaw = async ({ prompt }) => {
+        calls++;
+        const user = prompt.at(-1).content;
+        if (user.includes('Terms:\n')) return '{}';
+        const body = user.slice(user.indexOf('=====['));
+        if (body.includes('금지')) {
+            // the "filter" refuses any request containing the bad paragraph
+            if (body.length < 400) return "I can't help with that.";
+            return "I can't help with that.";
+        }
+        if (body.length > 1500) return body.slice(0, 700).replace(/[가-힣]+/g, 'x'); // cut off, no END
+        return markedReply(user, (v) => v.replace(/[가-힣]+/g, 'x'));
+    };
+    const s = settings.getSettings();
+    const saved = [s.translateBatchChars, s.translateConcurrency];
+    s.translateBatchChars = 20000; s.translateConcurrency = 1;
+    try {
+        const para = (i) => `${i}번째 문단입니다. "따옴표"와 {중괄호}가 있어도 괜찮아요. `.repeat(6);
+        const greeting = Array.from({ length: 12 }, (_, i) => para(i)).join('\n\n') + '\n\n금지된 문단\n\n' + para(99);
+        setupCharacter({}, []);
+        characters[0].data.first_mes = greeting;
+        const project = tr.collectProject(characters[0]);
+        await tr.runTranslation(project, { aborted: false });
+        const item = project.items.find(i => i.path.join('.') === 'card.first_mes');
+        assert.equal(item.status, 'warn', item.note);
+        assert.match(item.note, /1 small part couldn't be translated/);
+        assert.ok(item.translation.includes('금지된 문단'), 'the refused paragraph stays in the original');
+        assert.ok(!/[가-힣]/.test(item.translation.replace('금지된 문단', '')), 'everything else is translated');
+        assert.equal(item.translation.split('\n\n').length, greeting.split('\n\n').length, 'paragraph breaks are kept');
+        assert.ok(calls < 60, `requests: ${calls}`);
+    } finally {
+        ctx.generateRaw = savedGen;
+        [s.translateBatchChars, s.translateConcurrency] = saved;
+    }
+});
+
 test('bot translator: optional names, code check, proofreading', async () => {
     const tr = await import(new URL('st/translate.js', EXT));
     const DICT = { '호감도': 'Affection', '장소': 'Place', '교실': 'Classroom', '웃음': 'Smile', '그녀는': 'She', '웃는다': 'smiles', '체력': 'HP' };
@@ -568,14 +618,10 @@ test('bot translator: optional names, code check, proofreading', async () => {
         const user = prompt.at(-1).content, system = prompt[0].content;
         if (system.includes('check a glossary')) return JSON.stringify({ '교실': { issue: 'too generic', fix: 'Class 3-B' } });
         if (system.includes('proofread')) {
-            const obj = JSON.parse(user.slice(user.indexOf('{')));
-            const out = {};
-            for (const [k, v] of Object.entries(obj)) if (v.translation.includes('smiles')) out[k] = { issues: 'grammar', fix: v.translation.replace('smiles', 'smiles warmly') };
-            return JSON.stringify(out);
+            return proofReply(user, (v) => (v.translation.includes('smiles') ? { issues: 'grammar', fix: v.translation.replace('smiles', 'smiles warmly') } : null));
         }
         if (user.includes('Terms:\n')) { const list = JSON.parse(user.slice(user.indexOf('Terms:\n') + 7)); return JSON.stringify(Object.fromEntries(list.map(t => [t, fake(t)]))); }
-        const obj = JSON.parse(user.slice(user.indexOf('{')));
-        return JSON.stringify(Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, fake(v)])));
+        return markedReply(user, fake);
     };
     try {
         setupCharacter({

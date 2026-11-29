@@ -182,6 +182,12 @@ model. A big bot can take dozens of requests, and the popup shows an
 estimate first and time left while it runs. Progress is kept until you
 reload the page.
 
+Text goes to the model in a plain numbered format, not JSON, so quotes and
+line breaks in long greetings can't break the reply. When a reply is cut off,
+loses code markers or is refused, that piece is retried alone, and then in
+smaller and smaller halves. In a very long text only the pieces that still
+fail stay in the original language, and the item says so.
+
 Each request carries a batch of items (3500 characters by default) plus the
 glossary words they use, and 3 requests run at once. Earlier translations
 aren't resent, which is why the glossary keeps them consistent. **Speed** in

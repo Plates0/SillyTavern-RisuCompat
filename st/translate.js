@@ -304,7 +304,9 @@ export function buildItem(project, it) {
     // Words this item needs from the glossary (code-like parts)
     const needs = it.kind === 'prose' ? [] : [...T.collectTerms(it.kind === 'lua' ? it.lits.filter(l => !l.unit).map(l => l.value).join('\n') : it.kind === 'vars' ? it.parts.filter(p => p.key !== undefined && !p.unit).map(p => (project.opts.translateVars ? p.key + '\n' : '') + (p.plain ? '' : p.value)).join('\n') : it.original, project.prot)].filter(w => project.terms.has(w));
     const missing = needs.filter(w => !project.glossary.has(w));
+    const kept = it.units.flatMap(u => u.kept ?? []);
     if (failed.length) { it.status = 'error'; it.note = failed[0].error; }
+    else if (kept.length && unitsDone) { it.status = 'warn'; it.note = `${kept.length} small part${kept.length === 1 ? '' : 's'} couldn't be translated and stayed in the original language (${kept[0]}). Fix them by hand, or use ↻.`; }
     else if (!unitsDone || (needs.length && !project.glossaryRan)) it.status = 'pending';
     else if (missing.length) { it.status = 'warn'; it.note = `No glossary translation for: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '…' : ''}. Add it in the Glossary section.`; }
     else {
@@ -398,12 +400,77 @@ async function translateTerms(project, list, signal) {
 }
 
 function proseSystem(target) {
-    return `You are a professional translator localizing a role-play character card into ${target}. Translate every value of the JSON object you are given and keep its keys.
+    return `You are a professional translator localizing a role-play character card into ${target}. You get numbered texts, each under a line like =====[1]=====.
 - Tokens like ⟦12⟧ stand for hidden code. Copy every token exactly once and unchanged, where it belongs in the translated text.
 - Keep the formatting: line breaks, markdown, *actions*, "quotes", brackets, lists and emoji.
-- Translate everything else into natural ${target}. Don't summarize, shorten, add notes or censor.
+- Translate everything else into natural ${target}. Don't summarize, shorten, add notes or censor; this is fiction.
 - Use the glossary translations when those terms appear.
-Reply with only the JSON object.`;
+Reply in exactly the same format: each translation under its own =====[n]===== line, in the same order, and end with =====[END]=====. Write nothing else.`;
+}
+
+const FAIL = {
+    cut: 'The reply was cut off. Raise "Max reply tokens" in Speed, or lower "Text per request".',
+    tokens: 'The model changed or dropped hidden code markers (⟦n⟧).',
+    missing: 'The model left this text out of its reply.',
+};
+
+/** One request for several texts in marker format. */
+async function askMarked(project, texts, extra = '') {
+    const all = texts.join('\n');
+    const reply = await sendRisuRequest([
+        { role: 'system', content: proseSystem(project.target) + extra },
+        { role: 'user', content: glossaryLines(project, all) + T.formatMarked(texts) },
+    ], 'translate', requestOpts());
+    const parsed = T.parseMarked(reply);
+    parsed.reply = String(reply ?? '');
+    return parsed;
+}
+
+/** Why the reply for text #n can't be used, or null. */
+function judge(parsed, n, text) {
+    const v = parsed.items.get(n);
+    if (v === undefined) {
+        if (!parsed.found) return { why: 'refused', detail: parsed.reply.trim().slice(0, 160) };
+        return { why: parsed.ended ? 'missing' : 'cut' };
+    }
+    if (!T.tokensMatch(text, v)) return { why: 'tokens' };
+    return null;
+}
+
+function failText(f) {
+    if (f.why === 'refused') return `The model didn't reply with a translation (its content filter may have refused)${f.detail ? `: "${f.detail}"` : ''}.`;
+    if (f.why === 'error') return `Request failed: ${f.detail}`;
+    return FAIL[f.why] ?? 'Translation failed.';
+}
+
+/**
+ * Translates one piece of text; when that fails, splits it in half and
+ * translates the halves (down to small pieces), so very long texts and texts that
+ * trip a filter in one place still get through.
+ */
+async function translatePiece(project, text, signal, depth = 0, kept = []) {
+    if (signal.aborted) throw Object.assign(new Error('stopped'), { fail: { why: 'stopped' } });
+    let fail;
+    try {
+        const tokens = [...T.tokenCounts(text).keys()].map(k => `⟦${k}⟧`).join(' ');
+        const parsed = await askMarked(project, [text], tokens && depth > 0 ? `\nThis text contains these tokens, each must appear exactly once: ${tokens}` : '');
+        fail = judge(parsed, 1, text);
+        if (!fail) return T.keepEdges(text, parsed.items.get(1));
+    } catch (e) {
+        fail = { why: 'error', detail: e.message };
+    }
+    // A failed request (network, API error) isn't retried in pieces: that would only multiply errors.
+    if (fail.why !== 'error' && depth < 8 && text.length > 40) {
+        const halves = T.splitHalf(text);
+        if (halves.length === 2) {
+            const out = [];
+            for (const h of halves) out.push(T.hasForeign(h) ? await translatePiece(project, h, signal, depth + 1, kept) : h);
+            return out.join('');
+        }
+    }
+    // Inside a long text: keep this small piece in the original language and go on.
+    if (depth > 0 && fail.why !== 'error') { kept.push(failText(fail)); return text; }
+    throw Object.assign(new Error(failText(fail)), { fail });
 }
 
 /** Segments still to translate: [{ unit, seg, text }]. */
@@ -414,7 +481,7 @@ function pendingSegments(project, items) {
         if (!it.include || it.edited) continue;
         for (const u of it.units) {
             if (u.out !== null) continue;
-            u.error = null;
+            u.error = null; u.kept = null;
             if (!T.hasForeign(u.masked)) { u.out = u.masked; continue; }
             u.parts = T.splitText(u.masked, max);
             u.partOut = u.parts.map(() => null);
@@ -429,31 +496,23 @@ function finishUnit(u) {
 }
 
 async function translateBatch(project, batch, signal) {
-    const obj = {};
-    batch.forEach((s, i) => { obj[String(i + 1)] = s.text; });
-    const allText = batch.map(s => s.text).join('\n');
-    let res = null;
-    try { res = await ask(proseSystem(project.target), glossaryLines(project, allText) + JSON.stringify(obj, null, 1)); }
-    catch (e) { res = null; if (batch.length === 1) batch[0].lastError = e.message; }
+    let parsed = null, error = null;
+    try { parsed = await askMarked(project, batch.map(s => s.text)); }
+    catch (e) { error = e.message; }
     const retry = [];
     batch.forEach((s, i) => {
-        const v = res?.[String(i + 1)];
-        if (typeof v === 'string' && T.tokensMatch(s.text, v)) s.unit.partOut[s.seg] = v;
+        const f = parsed ? judge(parsed, i + 1, s.text) : { why: 'error', detail: error };
+        if (!f) s.unit.partOut[s.seg] = T.keepEdges(s.text, parsed.items.get(i + 1));
         else retry.push(s);
     });
-    // One more try, one segment at a time, with the missing tokens spelled out.
+    // Alone, then in smaller pieces if needed.
     for (const s of retry) {
         if (signal.aborted) return;
-        if (s.retried) { s.unit.error = s.lastError ? `Model reply unusable: ${s.lastError}` : 'The model changed or dropped hidden code markers (⟦n⟧). Re-translate or edit by hand.'; continue; }
-        s.retried = true;
-        const tokens = [...T.tokenCounts(s.text).keys()].map(k => `⟦${k}⟧`).join(' ');
+        const kept = [];
         try {
-            const r = await ask(proseSystem(project.target) + (tokens ? `\nThis text contains these tokens, each must appear exactly once: ${tokens}` : ''), glossaryLines(project, s.text) + JSON.stringify({ 1: s.text }));
-            if (typeof r?.['1'] === 'string' && T.tokensMatch(s.text, r['1'])) s.unit.partOut[s.seg] = r['1'];
-            else s.unit.error = 'The model changed or dropped hidden code markers (⟦n⟧). Re-translate or edit by hand.';
-        } catch (e) {
-            s.unit.error = `Request failed: ${e.message}`;
-        }
+            s.unit.partOut[s.seg] = await translatePiece(project, s.text, signal, 0, kept);
+            if (kept.length) (s.unit.kept ??= []).push(...kept);
+        } catch (e) { if (e.fail?.why !== 'stopped') s.unit.error = e.message; }
     }
     for (const s of batch) finishUnit(s.unit);
 }
@@ -512,7 +571,7 @@ function clock(ms) {
 export function resetItems(project, items) {
     for (const it of items) {
         it.edited = false;
-        for (const u of it.units) { u.out = null; u.error = null; u.parts = null; u.partOut = null; }
+        for (const u of it.units) { u.out = null; u.error = null; u.parts = null; u.partOut = null; u.kept = null; }
         buildItem(project, it);
     }
 }
@@ -647,7 +706,21 @@ export async function checkProject(project) {
 function proofSystem(target) {
     return `You proofread a translation of a role-play character card into ${target}. Each JSON key maps to {"original", "translation"}. Tokens like ⟦12⟧ are hidden code: keep every token exactly once and unchanged in any fix.
 Report only real problems: wrong meaning, missing or added content, grammar or spelling mistakes, clearly unnatural phrasing, names or terms translated inconsistently (see the glossary), lost formatting (markdown, quotes, line breaks). Don't report style preferences.
-Reply with only a JSON object. For each key that has problems: {"issues": "<short description>", "fix": "<the full corrected translation>"}. Leave out keys without problems; reply {} if all are fine.`;
+Reply only for keys that have problems, each in this format:
+=====[key]=====
+ISSUES: <short description>
+FIX:
+<the full corrected translation>
+Then end with =====[END]=====. If everything is fine, reply with just =====[END]=====.`;
+}
+
+function parseProof(reply) {
+    const out = new Map();
+    for (const [n, body] of T.parseMarked(reply).items) {
+        const m = /^\s*ISSUES:\s*([\s\S]*?)(?:\r?\nFIX:\r?\n([\s\S]*))?$/i.exec(body);
+        if (m) out.set(n, { issues: m[1].trim(), fix: m[2] === undefined ? null : m[2] });
+    }
+    return out;
 }
 
 /** Translated text pieces that can be proofread: [{ it, unit, ui, pi, original, translation }]. */
@@ -685,11 +758,13 @@ export async function runProofread(project, signal, items = null) {
             const obj = {};
             b.forEach((p, i) => { obj[String(i + 1)] = { original: p.original, translation: p.translation }; });
             try {
-                const res = await ask(proofSystem(project.target), glossaryLines(project, b.map(p => p.original).join('\n')) + JSON.stringify(obj, null, 1));
+                const reply = await sendRisuRequest([{ role: 'system', content: proofSystem(project.target) }, { role: 'user', content: glossaryLines(project, b.map(p => p.original).join('\n')) + JSON.stringify(obj, null, 1) }], 'translate', requestOpts());
+                const res = parseProof(reply);
                 b.forEach((p, i) => {
-                    const r = res?.[String(i + 1)];
-                    if (!r || typeof r !== 'object' || !r.issues) return;
-                    const fix = typeof r.fix === 'string' && T.tokensMatch(p.original, r.fix) && r.fix !== p.translation ? r.fix : null;
+                    const r = res.get(i + 1);
+                    if (!r || !r.issues) return;
+                    const fixText = r.fix === null ? null : T.keepEdges(p.translation, r.fix);
+                    const fix = fixText !== null && T.tokensMatch(p.original, fixText) && fixText !== p.translation ? fixText : null;
                     p.it.reviews.push({ ui: p.ui, pi: p.pi, issues: String(r.issues), fix });
                     found++;
                 });
