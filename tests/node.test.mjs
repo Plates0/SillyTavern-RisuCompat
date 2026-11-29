@@ -616,6 +616,14 @@ test('post-history instructions: preset slot + safety net', async () => {
     out = await run([{ role: 'user', content: 'hello' }, { role: 'system', content: 'Always reply to Tester in short\nsentences,  max three' }]);
     assert.equal(out.length, 2);
     assert.match(rt.lastPhi.status, /sent by the preset/);
+    // Chat Completion: SillyTavern first emits the text-completion event with a
+    // combined string; that must not end the generation for the CC handler.
+    await rt.generationInterceptor(stChat.map(m => ({ ...m })), 8000, () => { }, 'normal');
+    await rt.onTextPromptReady({ prompt: 'combined text that is never sent', dryRun: false });
+    const ev2 = { chat: [{ role: 'system', content: 'main' }, { role: 'user', content: 'hello' }], dryRun: false };
+    await rt.onChatCompletionPromptReady(ev2);
+    assert.equal(ev2.chat.at(-1).content, 'Always reply to Tester in short sentences, max three.');
+    assert.match(rt.lastPhi.status, /added at the end/);
     // "Prefer Char. Instructions" off: respected
     ctx.powerUserSettings.prefer_character_jailbreak = false;
     out = await run([{ role: 'user', content: 'hello' }]);

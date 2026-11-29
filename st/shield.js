@@ -47,7 +47,8 @@ export function shieldText(text) {
             i++;
         } else if (text[i] === '}' && text[i + 1] === '}' && stack.length) {
             const start = stack.pop();
-            const inner = text.slice(start + 2, i);
+            // Only the macro's name matters: don't copy whole (possibly huge) blocks.
+            const inner = text.slice(start + 2, Math.min(i, start + 2 + 96));
             if (shouldShield(inner)) {
                 chars[start] = OPEN; chars[start + 1] = '';
                 chars[i] = CLOSE; chars[i + 1] = '';

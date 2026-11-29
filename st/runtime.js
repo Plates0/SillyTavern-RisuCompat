@@ -379,6 +379,11 @@ function checkDelivery(parts) {
 }
 
 export async function onTextPromptReady(eventData) {
+    // SillyTavern also emits this event for Chat Completion, with a combined
+    // text that is never sent. Handling it there used to end the generation
+    // early for this extension: post-history safety net, trigger "promptend"
+    // prompts, Lua editRequest and the delivery check were all skipped.
+    if (ctx().mainApi === 'openai') return;
     if (!isActive() || typeof eventData?.prompt !== 'string') return;
     eventData.prompt = risuChatParser(resolvePositions(eventData.prompt), { chara: sync().characters[0] });
     if (!pendingMain) return;
