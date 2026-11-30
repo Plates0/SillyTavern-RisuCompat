@@ -62,12 +62,30 @@ async function mainRequest(messages, opts = {}) {
     const key = first.slice(0, 200);
     if (key) ownPrompts.add(key);
     try {
-        return await ctx().generateRaw(req);
+        const p = ctx().generateRaw(req);
+        if (!opts.signal) return await p;
+        // stopping: stop waiting at once, and ask SillyTavern to cancel the request
+        return await abortable(p, opts.signal, () => {
+            try { const c = ctx(); c.eventSource?.emit?.(c.eventTypes?.GENERATION_STOPPED ?? c.event_types?.GENERATION_STOPPED ?? 'generation_stopped'); } catch { }
+        });
     } catch (e) {
+        if (e?.name === 'AbortError' || opts.signal?.aborted) throw stoppedError();
         throw new Error(describeError(e));
     } finally {
         if (key) ownPrompts.delete(key);
     }
+}
+
+const stoppedError = () => Object.assign(new Error('Stopped.'), { name: 'AbortError', stopped: true });
+
+/** Resolves like `p`, or rejects as soon as `signal` aborts (calling onAbort once). */
+function abortable(p, signal, onAbort) {
+    if (signal.aborted) { onAbort?.(); p.catch(() => { }); return Promise.reject(stoppedError()); }
+    return new Promise((resolve, reject) => {
+        const stop = () => { onAbort?.(); reject(stoppedError()); };
+        signal.addEventListener('abort', stop, { once: true });
+        p.then(v => { signal.removeEventListener('abort', stop); resolve(v); }, e => { signal.removeEventListener('abort', stop); reject(e); });
+    });
 }
 
 /** Readable text for whatever generateRaw threw (it sometimes throws the response JSON). */
@@ -190,14 +208,18 @@ async function sendRisuRequestInner(messages, mode, opts) {
         }
         try {
             const prompt = svc.constructPrompt(messages, profileId);
-            const res = await svc.sendRequest(profileId, prompt, Number(opts.maxTokens) || Number(s.auxMaxTokens) || 1024, { stream: false, extractData: true, includePreset: true, includeInstruct: true });
+            if (opts.signal?.aborted) throw stoppedError();
+            const sent = svc.sendRequest(profileId, prompt, Number(opts.maxTokens) || Number(s.auxMaxTokens) || 1024, { stream: false, extractData: true, includePreset: true, includeInstruct: true, ...(opts.signal ? { signal: opts.signal } : {}) });
+            const res = opts.signal ? await abortable(sent, opts.signal) : await sent;
             const text = String(typeof res === 'string' ? res : (res?.content ?? ''));
             // an empty reply is a failed request too (often a filter, or thinking only)
             if (text.trim()) return text;
             detail = 'empty reply';
         } catch (e) {
+            if (opts.signal?.aborted || e?.stopped) throw stoppedError();
             detail = e?.cause?.message ?? e?.message ?? String(e);
         }
+        if (opts.signal?.aborted) throw stoppedError();
         console.warn(`[RisuCompat] aux model ${mode} failed (try ${attempt + 1} of ${retries + 1}): ${detail}`);
     }
     if (s.auxFallbackToMain) {

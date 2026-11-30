@@ -574,7 +574,7 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
     s.messages.push({ role: 'user', content: text });
     const opts = { maxTokens: usedTokensFor(maxTokens) };
     for (let round = 0; round < 8; round++) {
-        if (signal?.aborted) throw new Error('Stopped.');
+        if (signal?.aborted) { s.failed = true; throw Object.assign(new Error('Stopped.'), { stopped: true, round }); }
         trimHistory(s.messages, curBudget);
         const req = [{ role: 'system', content: systemPrompt() }, ...mergeRoles(s.messages)];
         s.lastRequest = req.map(m => ({ role: m.role, chars: m.content.length, tokens: estTokens(m.content) }));
@@ -585,10 +585,11 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
         for (let attempt = 0; ; attempt++) {
             let raw = '';
             try {
-                const out = String(await sendRisuRequest(attempt < 2 ? req : nudged(req), 'assistant', { ...opts, capture: 'bot assistant inside SillyTavern' }) ?? '');
+                const out = String(await sendRisuRequest(attempt < 2 ? req : nudged(req), 'assistant', { ...opts, signal, capture: 'bot assistant inside SillyTavern' }) ?? '');
                 reply = out.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
                 if (reply) break;
             } catch (e) {
+                if (e?.stopped || signal?.aborted) { s.failed = true; throw Object.assign(new Error('Stopped.'), { stopped: true, round }); }
                 raw = e.raw ?? '';
                 s.lastRaw = raw;
                 const empty = /no message generated|empty (reply|response)/i.test(e.message);
@@ -816,8 +817,17 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         attached = null; showAttach();
         await run(full, false);
     };
+    let controller = null;
+    const sendBtn = panel.querySelector('.risu-as-send');
+    const showStop = (on) => {
+        sendBtn.title = on ? 'Stop' : 'Send';
+        sendBtn.classList.toggle('risu-as-stopbtn', on);
+        sendBtn.innerHTML = `<i class="fa-solid ${on ? 'fa-stop' : 'fa-paper-plane'}"></i>`;
+    };
     async function run(full, retry, budget = 0, maxTokens = 0) {
         busy = true;
+        controller = new AbortController();
+        showStop(true);
         // an older Retry button can't be used once a new request starts
         log.querySelectorAll('.risu-as-retry, .risu-as-quick').forEach(b => b.remove());
         const thinking = document.createElement('div');
@@ -830,6 +840,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
                 retry,
                 budget,
                 maxTokens,
+                signal: controller.signal,
                 onStep: (steps, note = false) => { for (const st of steps) { const sv = { kind: 'step', text: st, note }; s.view.push(sv); log.insertBefore(renderEntry(sv), thinking); } scroll(); },
             });
             const av = { kind: 'assistant', text: res.text, edits: res.edits };
@@ -838,6 +849,14 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             renderEntry(av);
         } catch (e) {
             thinking.remove();
+            if (e?.stopped || controller?.signal.aborted) {
+                // stopped by you: say so, and offer to send it again
+                const ev = { kind: 'error', text: 'Stopped. Nothing from this request was kept.', retry: full, stoppedByUser: true, small: true };
+                s.view.push(ev);
+                busy = false;
+                renderEntry(ev);
+                return;
+            }
             const is500 = /internal server error|\b500\b|\{"error":true\}/i.test(e.message);
             const size = e.chars ? ` The request was about ${e.tokens >= 1000 ? `${Math.round(e.tokens / 1000)}k` : e.tokens} tokens (estimated; ${Math.round(e.chars / 1000)}k characters), with room for a ${usedTokensFor(maxTokens)}-token reply.` : '';
             const empty = /no message generated|empty (reply|response)/i.test(e.message);
@@ -857,10 +876,10 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             busy = false;
             renderEntry(ev);
         } finally {
-            end(); busy = false; scroll();
+            end(); busy = false; controller = null; showStop(false); scroll();
         }
     }
-    panel.querySelector('.risu-as-send').addEventListener('click', send);
+    sendBtn.addEventListener('click', () => { if (busy && controller) { controller.abort(); return; } send(); });
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     panel.querySelector('.risu-as-close').addEventListener('click', () => { panel.remove(); panel = null; });
     panel.querySelector('.risu-as-clear').addEventListener('click', () => { sessions.delete(avatar); openAssistant(); });
