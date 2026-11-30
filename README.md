@@ -390,6 +390,16 @@ page update with and without the bot's CSS and content, and counts CSS
 features that are slow to draw (blur, backdrop filters, `:has()`, endless
 animations…), which tells whether the browser's drawing is the bottleneck.
 
+Some bots put every scenario and language into one huge greeting (hundreds
+of thousands of characters) and show only one part through macros and
+variables. SillyTavern would format the whole text (markdown, macros,
+sanitizing) before the extension draws the part that's shown, which can take
+very long on a phone. For RisuAI bots, messages over 20,000 characters are
+now given a tiny placeholder for SillyTavern to format instead, while the
+extension renders the real text. The placeholder is only in memory and never
+saved, so the chat file is unchanged. This works when an existing chat is
+opened; the very first opening of a new chat is still formatted in full once.
+
 ## Auxiliary models
 
 RisuAI can send background jobs to a cheaper or faster model than the chat.

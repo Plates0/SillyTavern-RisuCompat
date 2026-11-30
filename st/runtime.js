@@ -20,6 +20,7 @@ import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
 import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton, lastLoreReport, probeOf, normalizeForMatch } from './loreview.js';
 import { sizeStage, sizeSent, finishSizes } from './promptsize.js';
+import { hideBig } from './bigmessages.js';
 import { startTurn, currentTurn, noteRequest, attachTurn } from './requestlog.js';
 import { busyStart, chatOpenHandled, paintFrame, resetPerf, timed } from './perf.js';
 
@@ -520,6 +521,8 @@ export async function onChatChanged() {
     lastLoreActives = [];
     const active = isActive();
     document.body.classList.toggle('risu-compat-active', active);
+    // huge greetings: later redraws by SillyTavern format a placeholder instead (see bigmessages.js)
+    if (active && getSettings().renderMessages !== false) hideBig(ctx().chat);
     document.body.classList.toggle('risu-compat-fixed-ui', active && getSettings().fixedUI);
     document.body.classList.toggle('risu-compat-fit-screen', active && getSettings().fitScreen);
     updateToggleButton();

@@ -2,6 +2,7 @@
 // embedding layer and the interactive bits (risu-btn / risu-trigger / forms /
 // bgm controls).
 
+import { rawText } from './bigmessages.js';
 import { ParseMarkdown, risuChatParser, resetAssetsCache } from '../risu/parser.js';
 import { resetScriptCache } from '../risu/scripts.js';
 import { getModuleAssets, ReloadGUIPointer, ReloadChatPointer, RenderEpoch, getCurrentCharacter } from '../risu/shim.js';
@@ -48,7 +49,7 @@ function refreshStateFp() {
 function signatureFor(mesId) {
     const m = ctx().chat[mesId];
     if (!m) return '';
-    const text = m.extra?.display_text ?? m.mes ?? '';
+    const text = rawText(m);
     return `${mesId}:${text.length}:${hash(text)}:${stateFp}:${epoch}`;
 }
 
@@ -159,7 +160,7 @@ export async function renderMessage(mesId, { force = false } = {}) {
     const idx = mesId - off;
     const role = msg.is_user ? 'user' : 'char';
     const cbsConditions = { firstmsg: idx === -1, chatRole: role };
-    const raw = msg.extra?.display_text ?? msg.mes ?? '';
+    const raw = rawText(msg);
     let html;
     const t0 = performance.now();
     try {

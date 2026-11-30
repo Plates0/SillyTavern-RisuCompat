@@ -15,6 +15,7 @@ import {
 import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets } from './st/render.js';
 import { startPerfObserver, installChatOpenWatcher } from './st/perf.js';
 import { installRequestCounter } from './st/requestlog.js';
+import { installBigMessageHandling } from './st/bigmessages.js';
 import { installLoreButtonHandler } from './st/loreview.js';
 import { onCharacterDeleted } from './st/cleanup.js';
 import { renderSettingsPanel, renderCharacterPanel, renderModuleList, addImportButton, addWandMenu, updateToggleButton, renderAuxPanel } from './st/ui.js';
@@ -82,6 +83,7 @@ async function init() {
 
     startPerfObserver();
     installRequestCounter();
+    installBigMessageHandling();
     installChatOpenWatcher((chid) => {
         const cc = ctx();
         const ch = chid != null ? cc.characters?.[Number(chid)] : cc.characters?.[cc.characterId];

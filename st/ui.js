@@ -120,6 +120,10 @@ export function renderSettingsPanel() {
         document.body.classList.toggle('risu-compat-fit-screen', isActive() && s.fitScreen);
         updateToggleButton();
         if (el.dataset.risuSetting === 'enabled') import('./hub.js').then(m => m.updateHub());
+        // turned off: SillyTavern draws the messages again, so give it the real text back
+        if ((el.dataset.risuSetting === 'enabled' || el.dataset.risuSetting === 'renderMessages') && !el.checked) {
+            import('./bigmessages.js').then(m => { if (m.unhideAll(ctx().chat)) ctx().reloadCurrentChat?.(); });
+        }
         markDirty();
         rerenderAllSoon(30, { hard: true });
         renderBackground();
