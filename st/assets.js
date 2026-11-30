@@ -42,7 +42,7 @@ function cleanExt(ext) {
     return SAFE_EXT.test(ext) ? ext : 'bin';
 }
 
-async function hashBytes(bytes) {
+export async function hashBytes(bytes) {
     const d = await sha256(bytes);
     return Array.from(d.subarray(0, 12), b => b.toString(16).padStart(2, '0')).join('');
 }

@@ -315,7 +315,7 @@ toggles, variables, and the active modules) and search it. It also sees the
 extension's recent errors and the last inspector report. Ask it why
 something doesn't work, or to change something.
 
-While it's working, the send button becomes **Stop**: it ends the request at once (on the main connection SillyTavern's own stop is used, which also stops anything else being generated at that moment). Under its latest answer are quick follow-ups: **Continue**, **Propose a
+The conversation with each bot is kept in a small file among SillyTavern's user files, so it's still there after a reload or an update, and on your other devices; the trash button starts over (and deletes it), and Clean up removes the file of a deleted bot. Changes applied before a reload can still be undone, as long as that part hasn't changed since. While it's working, the send button becomes **Stop**: it ends the request at once (on the main connection SillyTavern's own stop is used, which also stops anything else being generated at that moment). Under its latest answer are quick follow-ups: **Continue**, **Propose a
 fix**, **Sum it up**, **Check again** and **Is it the bot?**. When the bot
 itself looks fine, the assistant says so after a few lookups and lists where
 else the cause could be (this extension, other extensions or themes,

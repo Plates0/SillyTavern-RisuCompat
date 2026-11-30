@@ -90,6 +90,15 @@ export async function findLeftovers({ deletedNames = [], onProgress } = {}) {
     }
     // A card we couldn't read might use any of them: don't offer deletion then.
     const files = unknown ? [] : candidates.filter(f => !refs.has(f.name.toLowerCase()));
+    // bot assistant histories of characters that no longer exist
+    try {
+        const { HISTORY_NAME, liveHistoryNames } = await import('./assisthistory.js');
+        const histories = loose.files.filter(f => HISTORY_NAME.test(f.name));
+        if (histories.length) {
+            const live = await liveHistoryNames();
+            for (const f of histories) if (!live.has(f.name.toLowerCase())) files.push(f);
+        }
+    } catch { /* keep them */ }
 
     onProgress?.('Looking for expression folders…');
     const s = getSettings();

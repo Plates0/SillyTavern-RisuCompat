@@ -9,6 +9,7 @@ import { sendRisuRequest, profileForMode, listProfiles, explainRawReply } from '
 import { getSettings, saveSettings } from './settings.js';
 import { busyStart } from './perf.js';
 import { copyText } from '../lib/crypto.js';
+import { loadHistory, saveHistorySoon, deleteHistory } from './assisthistory.js';
 
 const ctx = () => SillyTavern.getContext();
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -396,6 +397,21 @@ async function writeChange(change) {
     renderBackground();
 }
 
+/**
+ * Edits applied before a reload lost their undo function: undo writes the
+ * old text back, as long as nothing changed that part since.
+ */
+function reviveUndo(h) {
+    for (const v of h.view ?? []) for (const e of v.edits ?? []) {
+        if (e.state !== 'applied' || typeof e.before !== 'string' || e.before === '' || e.undo) continue;
+        e.undo = async () => {
+            const r = resolvePath(e.path);
+            if (!r?.get || r.get() !== e.after) throw new Error(`${e.path} has changed since, so it can't be undone safely.`);
+            await applyEdit({ path: e.path, mode: 'set', text: e.before });
+        };
+    }
+}
+
 /** Applies a prepared edit; returns an undo function. */
 export async function applyEdit(edit) {
     const prep = prepareEdit(edit);
@@ -632,11 +648,17 @@ function modelName() {
 
 let panel = null;
 
-export function openAssistant({ attach = null, prompt = '' } = {}) {
+export async function openAssistant({ attach = null, prompt = '' } = {}) {
     const { char, rd } = current();
     if (!char || !rd) { globalThis.toastr?.info('Open a chat with a RisuAI bot first.'); return; }
     const avatar = char.avatar;
+    // the conversation from before a reload (kept in a file, see assisthistory.js)
+    if (!sessions.has(avatar)) {
+        const h = await loadHistory(avatar);
+        if (h) { reviveUndo(h); sessions.set(avatar, h); }
+    }
     const s = session(avatar);
+    const persist = () => saveHistorySoon(avatar, s);
     panel?.remove();
     panel = document.createElement('div');
     panel.id = 'risu-assistant';
@@ -790,12 +812,12 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         draw();
         card.addEventListener('click', async (ev) => {
             if (ev.target.closest('.risu-as-apply')) {
-                try { e.undo = await applyEdit(e); e.state = 'applied'; globalThis.toastr?.success(`${e.path} changed.`, 'Bot assistant'); }
+                try { e.undo = await applyEdit(e); e.state = 'applied'; persist(); globalThis.toastr?.success(`${e.path} changed.`, 'Bot assistant'); }
                 catch (err) { globalThis.toastr?.error(err.message, 'Bot assistant'); }
                 draw();
-            } else if (ev.target.closest('.risu-as-reject')) { e.state = 'rejected'; card.classList.add('risu-as-rejected'); draw(); }
+            } else if (ev.target.closest('.risu-as-reject')) { e.state = 'rejected'; card.classList.add('risu-as-rejected'); persist(); draw(); }
             else if (ev.target.closest('.risu-as-undo')) {
-                try { await e.undo?.(); e.state = 'undone'; globalThis.toastr?.info(`${e.path} restored.`, 'Bot assistant'); }
+                try { await e.undo?.(); e.state = 'undone'; persist(); globalThis.toastr?.info(`${e.path} restored.`, 'Bot assistant'); }
                 catch (err) { globalThis.toastr?.error(err.message, 'Bot assistant'); }
                 draw();
             }
@@ -877,12 +899,13 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             renderEntry(ev);
         } finally {
             end(); busy = false; controller = null; showStop(false); scroll();
+            persist();
         }
     }
     sendBtn.addEventListener('click', () => { if (busy && controller) { controller.abort(); return; } send(); });
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     panel.querySelector('.risu-as-close').addEventListener('click', () => { panel.remove(); panel = null; });
-    panel.querySelector('.risu-as-clear').addEventListener('click', () => { sessions.delete(avatar); openAssistant(); });
+    panel.querySelector('.risu-as-clear').addEventListener('click', () => { sessions.delete(avatar); deleteHistory(avatar); openAssistant(); });
     panel.querySelector('.risu-as-unattach').addEventListener('click', () => { attached = null; showAttach(); });
     const st = getSettings();
     const sizeSel = panel.querySelector('.risu-as-size');
