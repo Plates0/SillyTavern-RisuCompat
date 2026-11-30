@@ -31,6 +31,7 @@ export const ReloadGUIPointer = writable(0);
 /** Timing totals for the performance report: label → { n, total, max }. */
 export const perfStats = new Map();
 export function perfAdd(label, ms) {
+    globalThis.__risuWorkDone?.(label, ms);
     let e = perfStats.get(label);
     if (!e) perfStats.set(label, e = { n: 0, total: 0, max: 0 });
     e.n++; e.total += ms; if (ms > e.max) e.max = ms;

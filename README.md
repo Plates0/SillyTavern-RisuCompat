@@ -406,9 +406,10 @@ Some bots put every scenario and language into one huge greeting (hundreds
 of thousands of characters) and show only one part through macros and
 variables. SillyTavern would format the whole text (markdown, macros,
 sanitizing) before the extension draws the part that's shown, which can take
-very long on a phone. For RisuAI bots, messages over 20,000 characters are
-now given a tiny placeholder for SillyTavern to format instead, while the
-extension renders the real text. The placeholder is only in memory and never
+very long on a phone. Some bots also contain text that SillyTavern's
+formatting takes minutes on in Safari (iPad, iPhone, Mac), even when it
+isn't long. For RisuAI bots, every bot message is given a tiny placeholder
+for SillyTavern to format instead, while the extension renders the real text. The placeholder is only in memory and never
 saved, so the chat file is unchanged. This works when an existing chat is
 opened; the very first opening of a new chat is still formatted in full once.
 
@@ -428,7 +429,8 @@ the note on the clipboard for a bug report. Leaving the page normally, or
 switching to another app, isn't counted as a freeze.
 
 Safari can't tell who froze a frame, so the Performance report now labels
-each long freeze itself: *while RisuCompat was* doing a step, *right after
+each long freeze itself: *while RisuCompat was* doing a step (and whether its
+own work took that time, or it was only waiting for SillyTavern), *right after
 RisuCompat put* a message or the background on the page (the browser
 applying its CSS and layout), or *outside RisuCompat steps* (SillyTavern,
 another extension or the browser). Time with the tab in the background is no

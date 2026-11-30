@@ -19,7 +19,7 @@ const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extens
 /** Version of the code that is actually running (catches a stale browser cache after an update). */
 export let extVersion = '?';
 fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
-export const CODE_VERSION = '0.9.11';
+export const CODE_VERSION = '0.9.12';
 
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
@@ -160,7 +160,7 @@ export function perfReport(extra = []) {
     lines.push(`Measured since ${sinceLabel}, ${fmt(elapsed)} ago`);
     lines.push(`Browser: ${navigator.userAgent}`);
     for (const l of extra) lines.push(l);
-    lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} at +${fmt(w.at)}${w.why ? ` (${w.why})` : ''}`).join(', ')}` : ''}${lag.hidden > 1000 ? ` · not counted: ${fmt(lag.hidden)} with the tab in the background` : ''}`);
+    lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} ${w.at < 0 ? 'starting before the chat opened' : `at +${fmt(w.at)}`}${w.why ? ` (${w.why})` : ''}`).join(', ')}` : ''}${lag.hidden > 1000 ? ` · not counted: ${fmt(lag.hidden)} with the tab in the background` : ''}`);
     if (frames.api === 'none') {
         lines.push('Frozen-frame attribution: not supported by this browser');
     } else {

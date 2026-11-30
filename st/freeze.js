@@ -13,6 +13,12 @@ const stack = [];
 const timeline = [];   // { label, start, end }
 const draws = [];      // { label, at } RisuCompat put new HTML on the page
 const hiddenSpans = []; // { start, end } the tab was in the background
+const work = [];       // { label, start, end } timed RisuCompat work (perf steps)
+globalThis.__risuWorkDone = (label, ms) => {
+    const end = performance.now();
+    work.push({ label, start: end - ms, end });
+    if (work.length > 300) work.splice(0, work.length - 300);
+};
 
 /** Notes that new HTML went on the page: the browser styles and lays it out right after. */
 export function noteDraw(label) {
@@ -37,6 +43,10 @@ export function explainFreeze(start, end) {
     }
     if (steps.length) {
         const top = steps.sort((x, y) => ((x.end ?? end) - x.start) - ((y.end ?? end) - y.start))[0];
+        // Steps wait for SillyTavern at times: only timed RisuCompat work that
+        // covers most of the freeze makes it RisuCompat's.
+        const covered = Math.max(0, ...work.map(w => Math.min(end, w.end) - Math.max(start, w.start)));
+        if (covered < (end - start) / 2) return { kind: 'other', text: `while RisuCompat was ${top.label}, but its own work took little of that time: most likely SillyTavern, another extension or the browser` };
         return { kind: 'step', text: `while RisuCompat was ${top.label}` };
     }
     return { kind: 'other', text: 'outside RisuCompat steps (SillyTavern, another extension or the browser)' };

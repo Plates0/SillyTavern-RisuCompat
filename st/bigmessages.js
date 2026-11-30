@@ -4,8 +4,9 @@
 // (markdown, macros, sanitizing) before this extension replaces it with the
 // RisuAI rendering, which can take seconds, or much longer on a phone.
 //
-// For RisuAI bots, messages that big get a tiny placeholder as their display
-// text while the chat is loaded, so SillyTavern formats that instead. The
+// For RisuAI bots, every bot message (it used to be only messages that big)
+// gets a tiny placeholder as its display text while the chat is loaded, so
+// SillyTavern formats that instead. The
 // extension renders them from the real text as usual. The placeholder is
 // only in memory: it's taken out again before the chat is saved, so chat
 // files never contain it and stay readable without the extension.
@@ -33,11 +34,16 @@ function isRisuAvatar(avatar) {
     try { return !!getRisuData(ctx().characters.find(ch => ch?.avatar === avatar)); } catch { return false; }
 }
 
-/** Puts the placeholder on big messages; returns how many. */
+/**
+ * Puts the placeholder on the bot's messages; returns how many. SillyTavern's
+ * own formatting (markdown, macros, sanitizing) of RisuAI messages is wasted
+ * work, since the extension draws them itself, and on some bots it can take
+ * minutes in Safari / on iPads. Only messages over BIG characters got it before.
+ */
 export function hideBig(messages) {
     let n = 0;
     for (const m of messages ?? []) {
-        if (!m || typeof m.mes !== 'string' || m.mes.length < BIG || m.is_user) continue;
+        if (!m || typeof m.mes !== 'string' || !m.mes.trim() || m.is_user || m.is_system) continue;
         m.extra ??= {};
         if (m.extra.display_text) continue; // a translation or another extension's text: leave it
         m.extra.display_text = HIDDEN;
@@ -75,12 +81,9 @@ export function installBigMessageHandling() {
             try {
                 const req = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
                 if (req?.avatar_url && isRisuAvatar(req.avatar_url)) {
-                    const text = await res.clone().text();
-                    if (text.length >= BIG) {
-                        const data = JSON.parse(text);
-                        if (Array.isArray(data) && hideBig(data.slice(1))) {
-                            return new Response(JSON.stringify(data), { status: res.status, statusText: res.statusText, headers: res.headers });
-                        }
+                    const data = JSON.parse(await res.clone().text());
+                    if (Array.isArray(data) && hideBig(data.slice(1))) {
+                        return new Response(JSON.stringify(data), { status: res.status, statusText: res.statusText, headers: res.headers });
                     }
                 }
             } catch { /* give SillyTavern the original */ }
