@@ -268,6 +268,18 @@ the popup changes batch size, parallel requests and max reply tokens. The
 model matters most: a fast non-thinking model in the Translate slot is many
 times quicker than a reasoning model.
 
+### Your own instructions
+
+**Your instructions** in the translator (and the proofreader) is a box for
+anything the model should do besides translating or fixing mistakes, for
+example "In the first message, refer to {{user}} in the second person (you)"
+or "Keep honorifics like -senpai". The model gets them with every request,
+together with where each text comes from (so "only in the first message"
+works) and which hidden codes are `{{user}}` and `{{char}}`, which it may then
+reword; all other code stays untouched. They're kept per bot. Text that's
+already translated or proofread isn't redone by itself: use ↻ or Proofread
+again for it.
+
 ### Proofreading a bot
 
 A bot that's already in your language, or one you translated, can be

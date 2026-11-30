@@ -534,3 +534,6 @@ body:has(#risu-compat-busy) .risu-request-pill { top: calc(var(--topBarBlockSize
     .risu-as-sub { order: 10; flex-basis: 100%; }
 }
 .risu-as-send.risu-as-stopbtn { color: #ff9a9a; border-color: #c0504d; }
+.risu-tr-instr textarea { width: 100%; margin: 4px 0; }
+.risu-tr-instr small { display: block; opacity: .75; }
+.risu-tr-check-info { opacity: .8; }

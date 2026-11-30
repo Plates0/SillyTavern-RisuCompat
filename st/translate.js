@@ -230,7 +230,7 @@ export function collectProject(char, opts = {}) {
         }
         if (snippets.length) termContexts.set(t, snippets);
     }
-    const project = { avatar: char.avatar, name: char.name, card, rd, items, prot, terms, termContexts, varNames, assetNames, opts: { ...opts }, glossary: new Map(), glossaryEdited: new Set(), glossaryReviews: new Map(), target: getSettings().translateTarget || 'English', saved: null, mode: opts.proofread ? 'proofread' : 'translate' };
+    const project = { avatar: char.avatar, name: char.name, instructions: getSettings().translateInstructions?.[char.avatar] ?? '', card, rd, items, prot, terms, termContexts, varNames, assetNames, opts: { ...opts }, glossary: new Map(), glossaryEdited: new Set(), glossaryReviews: new Map(), target: getSettings().translateTarget || 'English', saved: null, mode: opts.proofread ? 'proofread' : 'translate' };
     if (opts.proofread) {
         // nothing is translated: every text starts as itself, and only fixes change it
         project.items = items.filter(it => it.kind === 'prose' || it.kind === 'lua' && it.lits.some(l => l.unit));
@@ -253,6 +253,7 @@ export function rebuildProject(old, char, opts) {
     const p = collectProject(char, opts);
     p.glossary = old.glossary; p.glossaryEdited = old.glossaryEdited; p.glossaryRan = old.glossaryRan && [...p.terms].every(t => old.terms.has(t));
     p.target = old.target;
+    p.instructions = old.instructions;
     const prev = new Map(old.items.map(i => [i.path.join('\u0001'), i]));
     for (const it of p.items) {
         const o = prev.get(it.path.join('\u0001'));
@@ -432,12 +433,38 @@ const FAIL = {
     missing: 'The model left this text out of its reply.',
 };
 
+/** The user's own instructions for this bot, for the model. */
+function userInstructions(project, proofread = false) {
+    const t = String(project.instructions ?? '').trim();
+    if (!t) return '';
+    return `\n\nInstructions from the user, follow them${proofread ? ' (they may ask for changes beyond fixing mistakes: make those too, and describe each in ISSUES)' : ''}:\n${t}\nKeep {{user}}, {{char}} and every other {{…}} macro exactly as they are; the hidden code tokens (⟦n⟧) still stay unchanged.`;
+}
+
+/** Where each text is from, so instructions like "only the first message" can be followed. */
+function whereLines(labels) {
+    if (!labels?.some(Boolean)) return '';
+    return `Where the texts come from: ${labels.map((l, i) => `[${i + 1}] ${l || '?'}`).join('; ')}\n\n`;
+}
+
+/** Which hidden tokens are the player's / character's name, per text (for instructions about them). */
+function nameLegend(pieces) {
+    const parts = [];
+    pieces.forEach((p, i) => {
+        const ids = T.nameTokens(p.masks);
+        const used = [...T.tokenCounts(p.text).keys()].filter(k => ids.has(k));
+        if (used.length) parts.push(`[${i + 1}] ${used.map(k => `⟦${k}⟧ = ${p.masks[Number(k)]}`).join(', ')}`);
+    });
+    return parts.length ? `Tokens that are names: ${parts.join('; ')}. These may be dropped or reworded when the instructions need it (e.g. {{user}} → "you"); every other token must stay.\n\n` : '';
+}
+const nameOptional = (project, masks) => project.instructions ? T.nameTokens(masks) : null;
+
 /** One request for several texts in marker format. */
-async function askMarked(project, texts, extra = '') {
+async function askMarked(project, texts, extra = '', labels = null, masks = null) {
     const all = texts.join('\n');
+    const legend = project.instructions && masks ? nameLegend(texts.map((text, i) => ({ text, masks: masks[i] }))) : '';
     const reply = await sendRisuRequest([
-        { role: 'system', content: proseSystem(project.target) + extra },
-        { role: 'user', content: glossaryLines(project, all) + T.formatMarked(texts) },
+        { role: 'system', content: proseSystem(project.target) + userInstructions(project) + extra },
+        { role: 'user', content: (project.instructions ? whereLines(labels) : '') + legend + glossaryLines(project, all) + T.formatMarked(texts) },
     ], 'translate', requestOpts());
     const parsed = T.parseMarked(reply);
     parsed.reply = String(reply ?? '');
@@ -445,13 +472,13 @@ async function askMarked(project, texts, extra = '') {
 }
 
 /** Why the reply for text #n can't be used, or null. */
-function judge(parsed, n, text) {
+function judge(parsed, n, text, optional = null) {
     const v = parsed.items.get(n);
     if (v === undefined) {
         if (!parsed.found) return { why: 'refused', detail: parsed.reply.trim().slice(0, 160) };
         return { why: parsed.ended ? 'missing' : 'cut' };
     }
-    if (!T.tokensMatch(text, v)) return { why: 'tokens' };
+    if (!T.tokensMatch(text, v, optional)) return { why: 'tokens' };
     return null;
 }
 
@@ -466,13 +493,13 @@ function failText(f) {
  * translates the halves (down to small pieces), so very long texts and texts that
  * trip a filter in one place still get through.
  */
-async function translatePiece(project, text, signal, depth = 0, kept = []) {
+async function translatePiece(project, text, signal, depth = 0, kept = [], label = '', masks = null) {
     if (signal.aborted) throw Object.assign(new Error('stopped'), { fail: { why: 'stopped' } });
     let fail;
     try {
         const tokens = [...T.tokenCounts(text).keys()].map(k => `⟦${k}⟧`).join(' ');
-        const parsed = await askMarked(project, [text], tokens && depth > 0 ? `\nThis text contains these tokens, each must appear exactly once: ${tokens}` : '');
-        fail = judge(parsed, 1, text);
+        const parsed = await askMarked(project, [text], tokens && depth > 0 ? `\nThis text contains these tokens, each must appear exactly once: ${tokens}` : '', [label], [masks]);
+        fail = judge(parsed, 1, text, nameOptional(project, masks));
         if (!fail) return T.keepEdges(text, parsed.items.get(1));
     } catch (e) {
         fail = { why: 'error', detail: e.message };
@@ -482,7 +509,7 @@ async function translatePiece(project, text, signal, depth = 0, kept = []) {
         const halves = T.splitHalf(text);
         if (halves.length === 2) {
             const out = [];
-            for (const h of halves) out.push(T.hasForeign(h) ? await translatePiece(project, h, signal, depth + 1, kept) : h);
+            for (const h of halves) out.push(T.hasForeign(h) ? await translatePiece(project, h, signal, depth + 1, kept, label, masks) : h);
             return out.join('');
         }
     }
@@ -503,7 +530,7 @@ function pendingSegments(project, items) {
             if (!T.hasForeign(u.masked)) { u.out = u.masked; continue; }
             u.parts = T.splitText(u.masked, max);
             u.partOut = u.parts.map(() => null);
-            u.parts.forEach((text, seg) => { if (T.hasForeign(text)) segs.push({ unit: u, seg, text }); else u.partOut[seg] = text; });
+            u.parts.forEach((text, seg) => { if (T.hasForeign(text)) segs.push({ unit: u, seg, text, label: `${it.section} · ${it.label}` }); else u.partOut[seg] = text; });
         }
     }
     return segs;
@@ -515,11 +542,11 @@ function finishUnit(u) {
 
 async function translateBatch(project, batch, signal) {
     let parsed = null, error = null;
-    try { parsed = await askMarked(project, batch.map(s => s.text)); }
+    try { parsed = await askMarked(project, batch.map(s => s.text), '', batch.map(s => s.label), batch.map(s => s.unit.masks)); }
     catch (e) { error = e.message; }
     const retry = [];
     batch.forEach((s, i) => {
-        const f = parsed ? judge(parsed, i + 1, s.text) : { why: 'error', detail: error };
+        const f = parsed ? judge(parsed, i + 1, s.text, nameOptional(project, s.unit.masks)) : { why: 'error', detail: error };
         if (!f) s.unit.partOut[s.seg] = T.keepEdges(s.text, parsed.items.get(i + 1));
         else retry.push(s);
     });
@@ -528,7 +555,7 @@ async function translateBatch(project, batch, signal) {
         if (signal.aborted) return;
         const kept = [];
         try {
-            s.unit.partOut[s.seg] = await translatePiece(project, s.text, signal, 0, kept);
+            s.unit.partOut[s.seg] = await translatePiece(project, s.text, signal, 0, kept, s.label, s.unit.masks);
             if (kept.length) (s.unit.kept ??= []).push(...kept);
         } catch (e) { if (e.fail?.why !== 'stopped') s.unit.error = e.message; }
     }
@@ -658,7 +685,14 @@ export async function checkProject(project) {
             const t = it.translation;
             if (it.include && t !== null && t !== it.original) {
                 if (/⟦\s*\d+\s*⟧/.test(t) && !/⟦\s*\d+\s*⟧/.test(it.original)) out.push({ level: 'error', msg: 'Hidden code markers (⟦n⟧) were left in the text.' });
-                if (countOf(t, /\{\{/g) !== countOf(it.original, /\{\{/g) || countOf(t, /\}\}/g) !== countOf(it.original, /\}\}/g)) out.push({ level: 'error', msg: 'The number of {{ }} macros changed.' });
+                {
+                    // {{user}} / {{char}} may be reworded on purpose when there are instructions
+                    const names = /\{\{\s*(user|char|bot)\s*\}\}/gi;
+                    const strip = (x) => project.instructions ? x.replace(names, '') : x;
+                    const a = strip(t), o = strip(it.original);
+                    if (countOf(a, /\{\{/g) !== countOf(o, /\{\{/g) || countOf(a, /\}\}/g) !== countOf(o, /\}\}/g)) out.push({ level: 'error', msg: 'The number of {{ }} macros changed.' });
+                    else if (project.instructions && countOf(t, names) < countOf(it.original, names)) out.push({ level: 'info', msg: '{{user}} / {{char}} was reworded here (following your instructions).' });
+                }
                 if (it.kind !== 'regex' && !sameCounts(tagNames(it.original), tagNames(t))) out.push({ level: 'warn', msg: 'HTML tags differ from the original.' });
                 const dollars = (x) => [...String(x).matchAll(/\$(\d{1,2}|&|<[^>\s]+>)/g)].map(m => m[0]).sort().join(' ');
                 if (it.path[1] === 'regex' && dollars(it.original) !== dollars(t)) out.push({ level: 'error', msg: 'Regex references like $1 changed.' });
@@ -789,15 +823,16 @@ export async function runProofread(project, signal, items = null) {
             const plain = project.mode === 'proofread';
             b.forEach((p, i) => { obj[String(i + 1)] = plain ? { text: p.translation } : { original: p.original, translation: p.translation }; });
             try {
+                const where = project.instructions ? whereLines(b.map(p => `${p.it.section} · ${p.it.label}`)) + nameLegend(b.map(p => ({ text: p.translation, masks: p.unit.masks }))) : '';
                 const reply = await sendRisuRequest(plain
-                    ? [{ role: 'system', content: proofSystemPlain() }, { role: 'user', content: JSON.stringify(obj, null, 1) }]
-                    : [{ role: 'system', content: proofSystem(project.target) }, { role: 'user', content: glossaryLines(project, b.map(p => p.original).join('\n')) + JSON.stringify(obj, null, 1) }], 'translate', requestOpts());
+                    ? [{ role: 'system', content: proofSystemPlain() + userInstructions(project, true) }, { role: 'user', content: where + JSON.stringify(obj, null, 1) }]
+                    : [{ role: 'system', content: proofSystem(project.target) + userInstructions(project, true) }, { role: 'user', content: where + glossaryLines(project, b.map(p => p.original).join('\n')) + JSON.stringify(obj, null, 1) }], 'translate', requestOpts());
                 const res = parseProof(reply);
                 b.forEach((p, i) => {
                     const r = res.get(i + 1);
                     if (!r || !r.issues) return;
                     const fixText = r.fix === null ? null : T.keepEdges(p.translation, r.fix);
-                    const fix = fixText !== null && T.tokensMatch(p.original, fixText) && fixText !== p.translation ? fixText : null;
+                    const fix = fixText !== null && T.tokensMatch(p.original, fixText, nameOptional(project, p.unit.masks)) && fixText !== p.translation ? fixText : null;
                     p.it.reviews.push({ ui: p.ui, pi: p.pi, issues: String(r.issues), fix });
                     found++;
                 });
@@ -895,7 +930,7 @@ function rowHtml(it, pr = false) {
   ${canRedo ? '<div class="menu_button menu_button_icon risu-tr-redo" title="Translate this again"><i class="fa-solid fa-rotate"></i></div>' : ''}
 </div>
 ${it.note && !(it.checks ?? []).some(c => c.msg === it.note) ? `<div class="risu-tr-note">${esc(it.note)}</div>` : ''}
-${(it.checks ?? []).map(c => `<div class="risu-tr-check risu-tr-check-${c.level}"><i class="fa-solid ${c.level === 'error' ? 'fa-circle-xmark' : 'fa-triangle-exclamation'}"></i> ${esc(c.msg)}</div>`).join('')}
+${(it.checks ?? []).map(c => `<div class="risu-tr-check risu-tr-check-${c.level}"><i class="fa-solid ${c.level === 'error' ? 'fa-circle-xmark' : c.level === 'info' ? 'fa-circle-info' : 'fa-triangle-exclamation'}"></i> ${esc(c.msg)}</div>`).join('')}
 ${(it.reviews ?? []).map((r, k) => `<div class="risu-tr-review" data-k="${k}"><div><i class="fa-solid fa-spell-check"></i> <b>Proofreading:</b> ${esc(r.issues)}</div>${r.fix !== null ? `<textarea class="text_pole risu-tr-fix" readonly rows="3">${esc(r.preview ?? '')}</textarea>` : ''}<div class="flex-container">${r.fix !== null ? '<div class="menu_button menu_button_icon risu-tr-apply"><i class="fa-solid fa-check"></i><span>Apply fix</span></div>' : ''}<div class="menu_button menu_button_icon risu-tr-dismiss"><i class="fa-solid fa-xmark"></i><span>Dismiss</span></div></div></div>`).join('')}
 <div class="risu-tr-pair">
   <textarea class="text_pole risu-tr-orig" readonly rows="${Math.min(10, Math.max(2, Math.ceil(it.original.length / 70)))}">${esc(it.original)}</textarea>
@@ -903,7 +938,7 @@ ${(it.reviews ?? []).map((r, k) => `<div class="risu-tr-review" data-k="${k}"><d
 </div></div>`;
 }
 
-const hasProblems = (it) => it.status === 'error' || it.status === 'warn' || (it.checks ?? []).length || (it.reviews ?? []).length;
+const hasProblems = (it) => it.status === 'error' || it.status === 'warn' || (it.checks ?? []).some(c => c.level !== 'info') || (it.reviews ?? []).length;
 
 function sectionStats(items) {
     const c = { done: 0, warn: 0, error: 0, pending: 0 };
@@ -935,6 +970,10 @@ function buildReview(project, root, onOptionsChange, onProofread = null) {
     <label class="checkbox_label"><input type="checkbox" class="risu-tr-opt" data-opt="translateVars" ${project.opts.translateVars ? 'checked' : ''}><span>Also translate <b>variable names</b>. Breaks scripts that build names in code; the check warns about those.</span></label>
     <label class="checkbox_label"><input type="checkbox" class="risu-tr-opt" data-opt="translateAssets" ${project.opts.translateAssets ? 'checked' : ''}><span>Also translate <b>asset and emotion names</b>. The prompt, image tags and expressions are renamed with them.</span></label>
   </div>
+  <details class="risu-tr-instr"${project.instructions ? ' open' : ''}><summary><b>Your instructions</b> <small>(optional: for ${pr ? 'proofreading' : 'translating and proofreading'})</small></summary>
+    <textarea class="text_pole risu-tr-instructions" rows="3" placeholder="${pr ? 'e.g. Refer to {{user}} in the second person (you) everywhere.' : 'e.g. In the first message, refer to {{user}} in the second person (you). Keep honorifics like -senpai.'}">${esc(project.instructions ?? '')}</textarea>
+    <small>The model gets these with every request, along with where each text comes from (so "only in the first message" works) and which hidden codes are {{user}} and {{char}} (so they can be reworded). They apply to what's ${pr ? 'proofread' : 'translated or proofread'} from now on: use ${pr ? 'Proofread' : '↻ or Proofread'} again for text that's already done. Kept for this bot.</small>
+  </details>
   <details class="risu-tr-speed"><summary><b>Speed</b> <small>(fewer, bigger requests and more at once are faster)</small></summary>
     <div class="flex-container flexGap5 alignItemsCenter">
       <label>Text per request <input type="number" class="text_pole risu-tr-sp" data-sp="translateBatchChars" min="500" max="20000" step="500" value="${speed().batch}"> characters</label>
@@ -1087,6 +1126,13 @@ function buildReview(project, root, onOptionsChange, onProofread = null) {
         }
     });
     root.querySelector('.risu-tr-toproof')?.addEventListener('click', () => onProofread?.());
+    root.querySelector('.risu-tr-instructions').addEventListener('input', (e) => {
+        project.instructions = e.target.value;
+        const st = getSettings();
+        st.translateInstructions = { ...(st.translateInstructions ?? {}) };
+        if (e.target.value.trim()) st.translateInstructions[project.avatar] = e.target.value; else delete st.translateInstructions[project.avatar];
+        saveSettings();
+    });
     root.querySelector('.risu-tr-only').addEventListener('change', () => {
         root.querySelectorAll('.risu-tr-section[open]').forEach(renderSection);
     });

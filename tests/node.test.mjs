@@ -918,6 +918,18 @@ test('aux models: retries before falling back to the main connection', async () 
     }
 });
 
+test('translator: name tokens may be reworded under instructions', async () => {
+    const T = await import(new URL('lib/translate-core.js', EXT));
+    const { masked, masks } = T.mask('{{user}} opens the door. {{getvar::x}} {{char}} smiles.');
+    const opt = T.nameTokens(masks);
+    assert.deepEqual([...opt].sort(), ['0', '2']);
+    const youText = masked.replace('⟦0⟧ opens', 'You open');
+    assert.equal(T.tokensMatch(masked, youText), false, 'strict: a token is missing');
+    assert.equal(T.tokensMatch(masked, youText, opt), true, 'allowed: {{user}} reworded');
+    assert.equal(T.tokensMatch(masked, masked.replace('⟦1⟧', ''), opt), false, 'other code must stay');
+    assert.equal(T.tokensMatch(masked, masked + ' ⟦0⟧', opt), false, 'never added');
+});
+
 test('the extension\'s own requests are not touched by its prompt hooks', async () => {
     const rt = await import(new URL('st/runtime.js', EXT));
     const aux = await import(new URL('st/auxmodels.js', EXT));
