@@ -10,6 +10,7 @@
 // extensions or style/layout work, and lists the timings of RisuCompat's own
 // steps, so a slow bot can be diagnosed from a copy-pasted report.
 
+import { explainFreeze } from './freeze.js';
 import { perfStats, perfAdd } from '../risu/shim.js';
 import { getSettings } from './settings.js';
 
@@ -18,7 +19,7 @@ const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extens
 /** Version of the code that is actually running (catches a stale browser cache after an update). */
 export let extVersion = '?';
 fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
-export const CODE_VERSION = '0.9.9';
+export const CODE_VERSION = '0.9.10';
 
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
@@ -41,7 +42,7 @@ let lastLongFrameEnd = 0;
  * Animation Frames API). A 100 ms timer that fires late means the page
  * was frozen for that long — by scripts or by style/layout work.
  */
-const lag = { count: 0, total: 0, worst: [] };
+const lag = { count: 0, total: 0, worst: [], hidden: 0 };
 let lagTimer = null;
 function startLagMonitor() {
     if (lagTimer) return;
@@ -50,9 +51,11 @@ function startLagMonitor() {
         const now = performance.now();
         const late = now - expected;
         if (late > 50) {
+            const why = explainFreeze(expected, now);
+            if (why.kind === 'hidden') { lag.hidden += late; expected = performance.now() + 100; lagTimer = setTimeout(tick, 100); return; }
             lag.count++;
             lag.total += late;
-            lag.worst.push({ at: now - late - since, duration: late });
+            lag.worst.push({ at: now - late - since, duration: late, why: late >= 1000 ? why.text : '' });
             lag.worst.sort((a, b) => b.duration - a.duration);
             if (lag.worst.length > 5) lag.worst.length = 5;
             if (late > 100) lastLongFrameEnd = Math.max(lastLongFrameEnd, now);
@@ -68,7 +71,7 @@ export function resetPerf(label) {
     since = performance.now();
     sinceLabel = label;
     perfStats.clear();
-    lag.count = lag.total = 0;
+    lag.count = lag.total = lag.hidden = 0;
     lag.worst = [];
     frames.count = frames.total = frames.blocking = frames.styleLayout = 0;
     frames.worst = [];
@@ -157,7 +160,7 @@ export function perfReport(extra = []) {
     lines.push(`Measured since ${sinceLabel}, ${fmt(elapsed)} ago`);
     lines.push(`Browser: ${navigator.userAgent}`);
     for (const l of extra) lines.push(l);
-    lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} at +${fmt(w.at)}`).join(', ')}` : ''}`);
+    lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} at +${fmt(w.at)}${w.why ? ` (${w.why})` : ''}`).join(', ')}` : ''}${lag.hidden > 1000 ? ` · not counted: ${fmt(lag.hidden)} with the tab in the background` : ''}`);
     if (frames.api === 'none') {
         lines.push('Frozen-frame attribution: not supported by this browser');
     } else {

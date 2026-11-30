@@ -4,6 +4,7 @@
 
 import { DBState, selectedCharID, selIdState, bridgeHooks, safeStructuredClone, v4 } from '../risu/shim.js';
 import { getSettings, getModuleById } from './settings.js';
+import { isPaused } from './freeze.js';
 
 const ctx = () => SillyTavern.getContext();
 export const EXT_KEY = 'risu_st';
@@ -28,6 +29,7 @@ export function isActive() {
     if (c.groupId) return false;
     const char = getCurrentSTCharacter();
     if (!char) return false;
+    if (isPaused(char.avatar)) return false;
     if (getRisuData(char)) return true;
     if (activeModuleList(char).length) return true;
     return !!s.applyToAll;
@@ -44,6 +46,13 @@ function activeModuleList(char) {
         if (m) out.push(m);
     }
     return out;
+}
+
+/** Who a freeze note is about: the bot and the modules it runs with. */
+export function stageWho() {
+    const char = getCurrentSTCharacter();
+    if (!char) return {};
+    return { avatar: char.avatar, bot: char.name, modules: activeModuleList(char).map(m => m.name) };
 }
 
 /** Index of the first ST message that maps to Risu's message[0]. */

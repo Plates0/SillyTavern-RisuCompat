@@ -1496,6 +1496,7 @@ export async function runScripted(code, arg) {
     const stack = (globalThis.__risuRunStack ??= []);
     const label = `Lua "${arg?.mode ?? 'manual'}"`;
     stack.push(label);
+    globalThis.__risuStageStep?.(label);
     try {
         return await __runScriptedImpl(code, arg);
     } finally {

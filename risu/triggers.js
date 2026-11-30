@@ -2591,6 +2591,7 @@ export async function runTrigger(char, mode, arg) {
     const t = performance.now();
     const stack = (globalThis.__risuRunStack ??= []);
     stack.push(`trigger "${mode}"`);
+    globalThis.__risuStageStep?.(`trigger "${mode}"`);
     try {
         return await __runTriggerImpl(char, mode, arg);
     } finally {

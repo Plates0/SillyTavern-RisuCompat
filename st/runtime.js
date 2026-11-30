@@ -12,7 +12,8 @@ import { runTrigger } from '../risu/triggers.js';
 import { runLuaEditTrigger } from '../risu/scriptings.js';
 import { loadLoreBookV3Prompt } from '../risu/lorebook.js';
 import { setCurrentChat, CharEmotion } from '../risu/shim.js';
-import { isActive, sync, commit, markDirty, greetingOffset, runOp } from './bridge.js';
+import { isActive, sync, commit, markDirty, greetingOffset, runOp, stageWho } from './bridge.js';
+import { stageStart, stageStep } from './freeze.js';
 import { getSettings, saveSettings, debug } from './settings.js';
 import { rerenderAllSoon, renderBackground, refreshAssetCache, stopBgm } from './render.js';
 import { shieldText } from './shield.js';
@@ -156,11 +157,14 @@ export async function generationInterceptor(coreChat, contextSize, abort, type) 
     }
     const s = getSettings();
     const c = ctx();
+    const endStage = stageStart('getting the reply ready', stageWho());
+    try {
     await runOp(async () => {
         let db = sync();
         let char = db.characters[0];
 
         // 'start' triggers run on every request and may rewrite the chat.
+        stageStep('start triggers');
         if (s.runTriggers) {
             try {
                 const r = await runTrigger(char, 'start', { chat: char.chats[char.chatPage] });
@@ -180,6 +184,7 @@ export async function generationInterceptor(coreChat, contextSize, abort, type) 
             char = db.characters[0];
         }
 
+        stageStep('regex scripts on the chat history');
         // editprocess regex + CBS on each history message (Risu order).
         const off = greetingOffset(c.chat);
         const idByRisuId = new Map();
@@ -195,13 +200,16 @@ export async function generationInterceptor(coreChat, contextSize, abort, type) 
             } catch (e) { console.error('[RisuCompat] editprocess', e); }
         }
 
+        stageStep('reading the lorebook');
         if (s.lorebookEngine) await injectLorebook(char, coreChat.length);
+        stageStep('after the lorebook');
         if (lastSysPrompt) {
             const { start, historyend } = lastSysPrompt;
             if (start) c.setExtensionPrompt(PROMPT_KEY + 'sys_start', start, 1, 1, false, 0);
             if (historyend) c.setExtensionPrompt(PROMPT_KEY + 'sys_historyend', historyend, 1, 0, false, 0);
         }
     }, { render: false });
+    } finally { endStage(); }
     debug('interceptor done', { lore: lastLoreActives.length });
 }
 
@@ -466,6 +474,8 @@ export async function onMessageReceived(mesId, type) {
     }).catch((e) => console.warn('[RisuCompat] prompt size', e));
     const s = getSettings();
     let resend = false;
+    const endStage = stageStart('handling the reply', stageWho());
+    try {
     await runOp(async (db) => {
         const char = db.characters[0];
         const idx = mesId - greetingOffset(c.chat);
@@ -483,6 +493,7 @@ export async function onMessageReceived(mesId, type) {
             } catch (e) { console.error('[RisuCompat] output trigger', e); }
         }
     }, { render: true });
+    } finally { endStage(); }
     rerenderAllSoon();
     // the bot's scripts are done: keep the list after a reload too
     if (currentTurn()?.msg === stMsg) { try { c.saveChatDebounced?.() ?? c.saveChat?.(); } catch { } }
@@ -532,6 +543,7 @@ export async function onChatChanged() {
         return;
     }
     const end = busyStart('RisuAI: preparing chat…');
+    const endStage = stageStart('opening the chat', stageWho());
     rememberRisuAvatar();
     chatOpenHandled();
     resetPerf('chat opened (' + (getCurrentSTCharacter()?.name ?? '?') + ')');
@@ -549,6 +561,7 @@ export async function onChatChanged() {
         await renderBackground();
         updateToggleButton();
     } finally {
+        endStage();
         end();
     }
 }

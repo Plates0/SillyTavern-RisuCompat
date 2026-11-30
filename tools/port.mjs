@@ -130,6 +130,27 @@ const PATCHES = [
         '                    inject: inject ?? null,\n                    __why: {\n                        index: i,\n                        round: __round,\n                        always: !!fullLore[i].alwaysActive,\n                        forced: forceState,\n                        matches: matchLog.slice(__mStart),\n                        scanDepth,\n                        chatLen: currentChat.length,\n                        key: fullLore[i].key ?? \'\',\n                        secondkey: fullLore[i].selective ? fullLore[i].secondkey ?? \'\' : \'\'\n                    }\n                });'],
     ['lorebook.js', '        actives: activesResorted.reverse(),\n        matchLog: matchLog', '        actives: activesResorted.reverse(),\n        matchLog: matchLog,\n        __all: actives,\n        __budget: loreToken'],
     ['lorebook.js', "    console.log('loreinjectionLores', loreinjectionLores);\n", ''],
+    // Speed (same results): big lorebooks (modules with thousands of entries)
+    // made every entry lowercase every message and every recursively added
+    // entry again, look up activated entries in an array, and wait for one
+    // tokenizer request per activated entry, one after another. Here the
+    // cleaned-up texts are cached, the lookup is a Set, the token counts are
+    // requested together after the scan, and the scan lets the page breathe.
+    ['lorebook.js', '    let recursivePrompt = [];',
+        '    let recursivePrompt = [];\n    const __lowerCache = new Map();\n    const __lower = (s)=>{\n        let v = __lowerCache.get(s);\n        if (v === undefined) {\n            v = s.toLocaleLowerCase().replace(/\\{\\{\\/\\/(.+?)\\}\\}/g, \'\').replace(/\\{\\{comment:(.+?)\\}\\}/g, \'\');\n            __lowerCache.set(s, v);\n        }\n        return v;\n    };\n    const __noSpaceCache = new Map();\n    const __noSpace = (s)=>{\n        let v = __noSpaceCache.get(s);\n        if (v === undefined) {\n            v = s.replace(/ /g, \'\');\n            __noSpaceCache.set(s, v);\n        }\n        return v;\n    };\n    const __wordsCache = new Map();\n    const __words = (s)=>{\n        let v = __wordsCache.get(s);\n        if (v === undefined) {\n            v = new Set(s.split(\' \'));\n            __wordsCache.set(s, v);\n        }\n        return v;\n    };\n    const __activated = new Set();\n    let __breath = performance.now();'],
+    ['lorebook.js', /                prompt: m\.prompt\.toLocaleLowerCase\(\)\.replace\([^\n]*\n                data: m\.data\.toLocaleLowerCase\(\)\.replace\([^\n]*/,
+        '                prompt: __lower(m.prompt),\n                data: __lower(m.data)'],
+    ['lorebook.js', "                const splited = mText.split(' ');", '                const splited = __words(mText);'],
+    ['lorebook.js', '                    if (splited.includes(key.toLocaleLowerCase())) {', '                    if (splited.has(key.toLocaleLowerCase())) {'],
+    ['lorebook.js', "                mText = mText.replace(/ /g, '');", '                mText = __noSpace(mText);'],
+    ['lorebook.js', '            if (activatedIndexes.includes(i)) {\n                continue;\n            }',
+        '            if (__activated.has(i)) {\n                continue;\n            }\n            if (performance.now() - __breath > 40) {\n                await new Promise((r)=>setTimeout(r, 0));\n                __breath = performance.now();\n            }'],
+    ['lorebook.js', '                        if (!activatedIndexes.includes(j)) {', '                        if (!__activated.has(j)) {'],
+    ['lorebook.js', '                activatedIndexes.push(i);', '                activatedIndexes.push(i);\n                __activated.add(i);'],
+    ['lorebook.js', /                    tokens: await tokenize\(risuChatParser\(content, \{\n                        chara: char\n                    \}\)\),/,
+        '                    tokens: 0,\n                    __tokenText: risuChatParser(content, {\n                        chara: char\n                    }),'],
+    ['lorebook.js', '    const activesSorted = actives.sort((a, b)=>{',
+        '    await countLoreTokens(actives);\n    const activesSorted = actives.sort((a, b)=>{'],
     // Logged once per message per render.
     ['scripts.js', "console.log('Trigger time', performance.now() - perf);", ''],
 ];
@@ -159,12 +180,15 @@ for (const [src, dst] of Object.entries(FILES)) {
     if (dst === 'scriptings.js') {
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { luaFileUrl } from './shim.js';");
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { perfAdd } from './shim.js';");
-        code += `\nexport async function runScripted(code, arg) {\n    const t = performance.now();\n    const stack = (globalThis.__risuRunStack ??= []);\n    const label = \`Lua "\${arg?.mode ?? 'manual'}"\`;\n    stack.push(label);\n    try {\n        return await __runScriptedImpl(code, arg);\n    } finally {\n        stack.splice(stack.lastIndexOf(label), 1);\n        perfAdd('Lua ' + (arg?.mode ?? 'manual'), performance.now() - t);\n    }\n}\n`;
+        code += `\nexport async function runScripted(code, arg) {\n    const t = performance.now();\n    const stack = (globalThis.__risuRunStack ??= []);\n    const label = \`Lua "\${arg?.mode ?? 'manual'}"\`;\n    stack.push(label);\n    globalThis.__risuStageStep?.(label);\n    try {\n        return await __runScriptedImpl(code, arg);\n    } finally {\n        stack.splice(stack.lastIndexOf(label), 1);\n        perfAdd('Lua ' + (arg?.mode ?? 'manual'), performance.now() - t);\n    }\n}\n`;
         code += `\nfunction engineCodeKey(code) {\n    let h = 2166136261;\n    for (let i = 0; i < code.length; i++) { h ^= code.charCodeAt(i); h = Math.imul(h, 16777619); }\n    return code.length + ':' + (h >>> 0).toString(36);\n}\n`;
+    }
+    if (dst === 'lorebook.js') {
+        code += `\n/** Token counts for the activated entries, a few requests at a time (they used to go one by one). */\nasync function countLoreTokens(actives) {\n    let next = 0;\n    const worker = async ()=>{\n        while (next < actives.length) {\n            const a = actives[next++];\n            a.tokens = a.__tokenText ? await tokenize(a.__tokenText) : 0;\n            delete a.__tokenText;\n        }\n    };\n    await Promise.all(Array.from({ length: Math.min(6, actives.length) }, worker));\n}\n`;
     }
     if (dst === 'triggers.js') {
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { perfAdd } from './shim.js';");
-        code += `\nexport async function runTrigger(char, mode, arg) {\n    const t = performance.now();\n    const stack = (globalThis.__risuRunStack ??= []);\n    stack.push(\`trigger "\${mode}"\`);\n    try {\n        return await __runTriggerImpl(char, mode, arg);\n    } finally {\n        stack.splice(stack.lastIndexOf(\`trigger "\${mode}"\`), 1);\n        perfAdd('trigger ' + mode, performance.now() - t);\n    }\n}\n`;
+        code += `\nexport async function runTrigger(char, mode, arg) {\n    const t = performance.now();\n    const stack = (globalThis.__risuRunStack ??= []);\n    stack.push(\`trigger "\${mode}"\`);\n    globalThis.__risuStageStep?.(\`trigger "\${mode}"\`);\n    try {\n        return await __runTriggerImpl(char, mode, arg);\n    } finally {\n        stack.splice(stack.lastIndexOf(\`trigger "\${mode}"\`), 1);\n        perfAdd('trigger ' + mode, performance.now() - t);\n    }\n}\n`;
     }
     fs.writeFileSync(path.join(EXT, 'risu', dst), header(src) + code);
     console.log('ported', src, '->', dst);

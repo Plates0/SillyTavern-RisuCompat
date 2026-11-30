@@ -412,6 +412,35 @@ extension renders the real text. The placeholder is only in memory and never
 saved, so the chat file is unchanged. This works when an existing chat is
 opened; the very first opening of a new chat is still formatted in full once.
 
+### When the page stops responding
+
+A page that froze can't show a report, so the extension notes each step
+while it runs: opening the chat, rendering a message, drawing the
+background, getting a reply ready (start triggers, regex scripts, the
+lorebook), handling the reply, or a button's script. If the page is reloaded
+or closed while a step is still running (because it froze), the note is still
+there next time. The extension then **pauses RisuAI for that bot** before
+SillyTavern reopens its chat, so the chat opens normally, and says what it was
+doing, for which bot and with which modules on. Its messages show as plain
+text and its scripts don't run until you choose **Turn back on** in the
+popup, in the RisuAI hub or in the extension settings. **Copy details** puts
+the note on the clipboard for a bug report. Leaving the page normally, or
+switching to another app, isn't counted as a freeze.
+
+Safari can't tell who froze a frame, so the Performance report now labels
+each long freeze itself: *while RisuCompat was* doing a step, *right after
+RisuCompat put* a message or the background on the page (the browser
+applying its CSS and layout), or *outside RisuCompat steps* (SillyTavern,
+another extension or the browser). Time with the tab in the background is no
+longer counted as frozen. The module line also lists each module's lorebook
+entries, background, assets and total size.
+
+Lorebooks with thousands of entries (often modules) are read much faster
+than before, with the same results: what each entry is matched against is
+prepared once instead of again for every entry, and the token counts of the
+activated entries are requested together after the scan instead of one by
+one. The scan also lets the page respond while it runs.
+
 ## Auxiliary models
 
 RisuAI can send background jobs to a cheaper or faster model than the chat.

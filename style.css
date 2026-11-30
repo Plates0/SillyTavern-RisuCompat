@@ -537,3 +537,9 @@ body:has(#risu-compat-busy) .risu-request-pill { top: calc(var(--topBarBlockSize
 .risu-tr-instr textarea { width: 100%; margin: 4px 0; }
 .risu-tr-instr small { display: block; opacity: .75; }
 .risu-tr-check-info { opacity: .8; }
+
+/* paused after a freeze */
+.risu-hub-paused { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 2px 0 8px; padding: 8px; border-radius: 8px; border: 1px solid rgba(230, 160, 40, .6); background: rgba(230, 160, 40, .12); font-size: .9em; }
+.risu-hub-paused > i { color: #e6a028; }
+.risu-hub-paused > span { flex: 1 1 180px; }
+.risu-hub-paused .menu_button { margin: 0; }

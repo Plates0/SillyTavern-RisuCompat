@@ -6,7 +6,8 @@ import { rawText } from './bigmessages.js';
 import { ParseMarkdown, risuChatParser, resetAssetsCache } from '../risu/parser.js';
 import { resetScriptCache } from '../risu/scripts.js';
 import { getModuleAssets, ReloadGUIPointer, ReloadChatPointer, RenderEpoch, getCurrentCharacter } from '../risu/shim.js';
-import { isActive, sync, greetingOffset, withRisu, markDirty, commitSoon } from './bridge.js';
+import { isActive, sync, greetingOffset, withRisu, markDirty, commitSoon, stageWho } from './bridge.js';
+import { stageStart, noteDraw } from './freeze.js';
 import { getSettings, debug } from './settings.js';
 import { busyStart, perfAdd } from './perf.js';
 import { ensureLoreButton } from './loreview.js';
@@ -163,6 +164,7 @@ export async function renderMessage(mesId, { force = false } = {}) {
     const raw = rawText(msg);
     let html;
     const t0 = performance.now();
+    const endStage = stageStart(`rendering message #${mesId}`, stageWho());
     try {
         if ((raw === '{{none}}' || raw === '{{blank}}') && idx === -1) {
             html = '';
@@ -174,6 +176,7 @@ export async function renderMessage(mesId, { force = false } = {}) {
         console.error('[RisuCompat] render failed', e);
         return;
     } finally {
+        endStage();
         perfAdd('render message', performance.now() - t0);
     }
     // The message might have changed while we were rendering.
@@ -185,6 +188,7 @@ export async function renderMessage(mesId, { force = false } = {}) {
         if (!unchanged) {
             textEl.innerHTML = `<div class="chattext risu-chattext">${fitUnits(html)}</div>`;
             textEl.__risuHtml = html;
+            noteDraw(`message #${mesId}`);
         }
         textEl.setAttribute(RENDER_ATTR, sig);
         textEl.classList.add('risu-rendered');
@@ -219,6 +223,7 @@ export function rebuildDom() {
             if (typeof textEl.__risuHtml !== 'string') continue;
             textEl.innerHTML = `<div class="chattext risu-chattext">${fitUnits(textEl.__risuHtml)}</div>`;
             activateControls(textEl);
+            noteDraw(`message #${mesId} (redrawn)`);
         }
     } finally {
         queueMicrotask(() => { suspended--; });
@@ -342,6 +347,7 @@ export async function renderBackground({ force = false } = {}) {
     if (!force && layer && key === bgKey) return;
     bgKey = key;
     const end = busyStart('RisuAI: rendering background…');
+    const endStage = stageStart('drawing the background', stageWho());
     const t0 = performance.now();
     if (!layer) {
         layer = document.createElement('div');
@@ -357,17 +363,21 @@ export async function renderBackground({ force = false } = {}) {
         if (html === bgHtml && layer.isConnected && layer.childNodes.length) return;
         bgHtml = html;
         layer.innerHTML = fitUnits(html);
+        noteDraw('the background');
         activateControls(layer);
     } catch (e) {
         bgKey = null;
         console.error('[RisuCompat] background render failed', e);
     } finally {
         perfAdd('render background', performance.now() - t0);
+        endStage();
         end();
     }
 }
 
 export function refreshAssetCache() {
+    if (!isActive()) return;
+    sync(); // modules may just have been turned on or off
     const char = getCurrentCharacter();
     if (!char) return;
     resetAssetsCache(char.additionalAssets ?? [], char.emotionImages ?? [], getModuleAssets());
@@ -441,6 +451,7 @@ export function installInteractionHandlers() {
         const { runLuaInteractionTrigger } = await import('../risu/scriptings.js');
         const { CurrentTriggerIdStore, setCurrentChat } = await import('../risu/shim.js');
         const end = busyStart('RisuAI: running…');
+        const endStage = stageStart(`running the button "${triggerName ?? btnEvent ?? ''}"`, stageWho());
         try {
             await withRisu(async (db) => {
                 const char = db.characters[0];
@@ -451,6 +462,7 @@ export function installInteractionHandlers() {
                 if (r?.chat) setCurrentChat(r.chat);
             });
         } finally {
+            endStage();
             end();
             runningButtons.delete(key);
         }

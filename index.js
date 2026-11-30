@@ -8,11 +8,12 @@ import { loadMarkdownIt } from './risu/shim.js';
 import { initRPack } from './lib/formats.js';
 import { installMacroShield } from './st/shield.js';
 import { markDirty } from './st/bridge.js';
+import { checkLastFreeze, showFreezeNotice } from './st/freeze.js';
 import {
     onMessageSent, generationInterceptor, onChatCompletionPromptReady, onTextPromptReady,
     onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions, onWorldInfoEntriesLoaded, clearPendingWorldInfo, RISU_WI_WORLD,
 } from './st/runtime.js';
-import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets } from './st/render.js';
+import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets, refreshAssetCache } from './st/render.js';
 import { startPerfObserver, installChatOpenWatcher } from './st/perf.js';
 import { installRequestCounter } from './st/requestlog.js';
 import { installBigMessageHandling } from './st/bigmessages.js';
@@ -61,6 +62,8 @@ function installWorldInfoHooks(c, E) {
 async function init() {
     const c = ctx();
     getSettings();
+    // before SillyTavern reopens the last chat: pause a bot that froze the page last time
+    const froze = checkLastFreeze();
     if (!installMacroShield()) console.warn('[RisuCompat] SillyTavern macro engine hooks not found; RisuAI {{#if}} blocks may be altered by SillyTavern macros');
     const E = c.eventTypes;
     const on = (ev, fn) => ev && c.eventSource.on(ev, async (...a) => { try { await fn(...a); } catch (e) { console.error('[RisuCompat]', ev, e); } });
@@ -79,7 +82,7 @@ async function init() {
     on(E.CHARACTER_EDITED, () => { markDirty(); renderCharacterPanel(); });
     on(E.SETTINGS_UPDATED, () => markDirty());
     for (const ev of [E.CONNECTION_PROFILE_CREATED, E.CONNECTION_PROFILE_DELETED, E.CONNECTION_PROFILE_UPDATED, E.EXTENSION_SETTINGS_LOADED]) on(ev, renderAuxPanel);
-    on(E.APP_READY, () => { addImportButton(); addWandMenu(); updateToggleButton(); installStyleResets(); });
+    on(E.APP_READY, () => { addImportButton(); addWandMenu(); updateToggleButton(); installStyleResets(); if (froze) setTimeout(showFreezeNotice, 500); });
 
     startPerfObserver();
     installRequestCounter();
@@ -100,13 +103,14 @@ async function init() {
     import('./st/inspect.js').then(m => m.installInspectHandlers()).catch(e => console.error('[RisuCompat] inspect', e));
     startObserver();
     watchEmotions();
-    window.addEventListener('risu-compat-modules-changed', () => { renderModuleList(); markDirty(); rerenderAllSoon(30, { hard: true }); });
+    window.addEventListener('risu-compat-modules-changed', () => { renderModuleList(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); });
 
     // Load optional libraries in the background.
     initRPack().catch(e => console.warn('[RisuCompat] rpack map', e));
     loadMarkdownIt().then(() => rerenderAllSoon(30, { hard: true }));
 
     if (c.characterId !== undefined) await onChatChanged();
+    if (froze) setTimeout(showFreezeNotice, 6000); // in case APP_READY came before this extension
     console.log('[RisuCompat] ready');
 }
 

@@ -1,9 +1,10 @@
 // Settings panel, import buttons, module manager and Risu toggles UI.
 
 import { getSettings, saveSettings, getModuleById } from './settings.js';
+import { isPaused, resumeBot } from './freeze.js';
 import { importRisuFile } from './importer.js';
 import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync } from './bridge.js';
-import { rerenderAllSoon, renderBackground } from './render.js';
+import { rerenderAllSoon, renderBackground, refreshAssetCache } from './render.js';
 import { perfReport, pageWeightLines, busy, busyStart, paintFrame, CODE_VERSION, extVersion } from './perf.js';
 import { openCharacterEditor, openModuleEditor } from './editor.js';
 import { AUX_JOBS, listProfiles, connectionManagerAvailable } from './auxmodels.js';
@@ -296,11 +297,11 @@ export function renderModuleList() {
             const set = new Set(s.enabledModules);
             e.target.checked ? set.add(id) : set.delete(id);
             s.enabledModules = [...set];
-            saveSettings(); markDirty(); rerenderAllSoon(30, { hard: true }); renderBackground();
+            saveSettings(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
         });
         row.querySelector('[data-act="char"]').addEventListener('change', async (e) => {
             await enableModuleForCharacter(id, e.target.checked);
-            rerenderAllSoon(30, { hard: true }); renderBackground();
+            refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
         });
         row.querySelector('[data-act="edit"]').addEventListener('click', async () => { if (await openModuleEditor(id)) renderModuleList(); });
         row.querySelector('[data-act="delete"]').addEventListener('click', async () => {
@@ -323,6 +324,11 @@ export function renderCharacterPanel() {
     const char = getCurrentSTCharacter();
     const rd = getRisuData(char);
     if (!char) { host.innerHTML = '<small>Open a character chat to see its RisuAI data.</small>'; return; }
+    if (isPaused(char.avatar)) {
+        host.innerHTML = `<b>${esc(char.name)}</b><div class="risu-hub-paused"><i class="fa-solid fa-circle-pause"></i><span>RisuAI is paused for this bot because the page stopped responding last time.</span><div class="menu_button" id="risu_resume_bot">Turn back on</div></div>`;
+        host.querySelector('#risu_resume_bot').addEventListener('click', async () => { await resumeBot(char.avatar); renderCharacterPanel(); });
+        return;
+    }
     if (!rd || !rd.importedFrom) {
         host.innerHTML = `<b>${esc(char.name)}</b><br><small>Not imported from RisuAI. ${isActive() ? 'Global modules are active.' : ''}</small>
 <div class="flex-container"><div class="menu_button menu_button_icon" id="risu_open_editor"><i class="fa-solid fa-pen-to-square"></i><span>Add RisuAI scripts / assets</span></div></div>`;
@@ -536,7 +542,7 @@ function botStats() {
     return [
         `Chat: ${c.chat?.length ?? 0} messages, ${document.querySelectorAll('#chat .mes').length} shown, ${document.querySelectorAll('#chat .mes_text.risu-rendered').length} rendered by RisuCompat`,
         `Bot: background ${kb(rd?.backgroundHTML)}, ${rd?.regex?.length ?? 0} regex, ${rd?.triggers?.length ?? 0} triggers (${lua.length} Lua, ${kb(lua.map(t => t.effect[0].code).join(''))}), ${rd?.lorebook?.length ?? 0} lorebook entries`,
-        `Modules: ${mods.length ? mods.map(m => `${m.name} (${m.regex?.length ?? 0} regex, ${m.trigger?.length ?? 0} triggers)`).join(', ') : 'none'}`,
+        `Modules: ${mods.length ? mods.map(m => `${m.name} (${m.regex?.length ?? 0} regex, ${m.trigger?.length ?? 0} triggers, ${m.lorebook?.length ?? 0} lorebook entries${m.backgroundEmbedding ? `, background ${Math.round(m.backgroundEmbedding.length / 1024)} KB` : ''}${m.assets?.length ? `, ${m.assets.length} assets` : ''}${m.customModuleToggle ? ', toggles' : ''}, ${Math.round(JSON.stringify(m).length / 1024)} KB in all)`).join(', ') : 'none'}`,
         `Page: ${document.getElementsByTagName('*').length} elements, ${document.querySelectorAll('#chat style, #risu-compat-bg style').length} style blocks in chat/background`,
     ];
 }

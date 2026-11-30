@@ -85,6 +85,35 @@ export async function loadLoreBookV3Prompt() {
     const chatLength = currentChat.length + 1;
     const recursiveScanning = char.loreSettings?.recursiveScanning ?? true;
     let recursivePrompt = [];
+    const __lowerCache = new Map();
+    const __lower = (s)=>{
+        let v = __lowerCache.get(s);
+        if (v === undefined) {
+            v = s.toLocaleLowerCase().replace(/\{\{\/\/(.+?)\}\}/g, '').replace(/\{\{comment:(.+?)\}\}/g, '');
+            __lowerCache.set(s, v);
+        }
+        return v;
+    };
+    const __noSpaceCache = new Map();
+    const __noSpace = (s)=>{
+        let v = __noSpaceCache.get(s);
+        if (v === undefined) {
+            v = s.replace(/ /g, '');
+            __noSpaceCache.set(s, v);
+        }
+        return v;
+    };
+    const __wordsCache = new Map();
+    const __words = (s)=>{
+        let v = __wordsCache.get(s);
+        if (v === undefined) {
+            v = new Set(s.split(' '));
+            __wordsCache.set(s, v);
+        }
+        return v;
+    };
+    const __activated = new Set();
+    let __breath = performance.now();
     let matchLog = [];
     const searchMatch = (messages, arg)=>{
         const sliced = messages.slice(messages.length - arg.searchDepth, messages.length);
@@ -152,8 +181,8 @@ export async function loadLoreBookV3Prompt() {
         mList = mList.map((m)=>{
             return {
                 source: m.source,
-                prompt: m.prompt.toLocaleLowerCase().replace(/\{\{\/\/(.+?)\}\}/g, '').replace(/\{\{comment:(.+?)\}\}/g, ''),
-                data: m.data.toLocaleLowerCase().replace(/\{\{\/\/(.+?)\}\}/g, '').replace(/\{\{comment:(.+?)\}\}/g, '')
+                prompt: __lower(m.prompt),
+                data: __lower(m.data)
             };
         });
         let allMode = arg.all ?? false;
@@ -161,9 +190,9 @@ export async function loadLoreBookV3Prompt() {
         for (const m of mList){
             let mText = m.data;
             if (arg.fullWordMatching) {
-                const splited = mText.split(' ');
+                const splited = __words(mText);
                 for (const key of arg.keys){
-                    if (splited.includes(key.toLocaleLowerCase())) {
+                    if (splited.has(key.toLocaleLowerCase())) {
                         matchLog.push({
                             prompt: m.prompt,
                             source: m.source,
@@ -177,7 +206,7 @@ export async function loadLoreBookV3Prompt() {
                     }
                 }
             } else {
-                mText = mText.replace(/ /g, '');
+                mText = __noSpace(mText);
                 for (const key of arg.keys){
                     const realKey = key.toLocaleLowerCase().replace(/ /g, '');
                     if (mText.includes(realKey)) {
@@ -210,8 +239,12 @@ export async function loadLoreBookV3Prompt() {
         __round++;
         matching = false;
         for(let i = 0; i < fullLore.length; i++){
-            if (activatedIndexes.includes(i)) {
+            if (__activated.has(i)) {
                 continue;
+            }
+            if (performance.now() - __breath > 40) {
+                await new Promise((r)=>setTimeout(r, 0));
+                __breath = performance.now();
             }
             if (!fullLore[i].alwaysActive && !fullLore[i].key) {
                 continue;
@@ -234,7 +267,7 @@ export async function loadLoreBookV3Prompt() {
                 activated = false;
                 for(let j = 0; j < i; j++){
                     if (fullLore[j].id === fullLore[i].id) {
-                        if (!activatedIndexes.includes(j)) {
+                        if (!__activated.has(j)) {
                             fullLore[i].comment = fullLore[j].comment;
                             fullLore[i].content = fullLore[j].content;
                             fullLore[i].alwaysActive = true;
@@ -541,9 +574,10 @@ export async function loadLoreBookV3Prompt() {
                     prompt: content,
                     role: role,
                     order: order,
-                    tokens: await tokenize(risuChatParser(content, {
+                    tokens: 0,
+                    __tokenText: risuChatParser(content, {
                         chara: char
-                    })),
+                    }),
                     priority: priority,
                     source: fullLore[i].comment || `lorebook ${i}`,
                     inject: inject ?? null,
@@ -560,6 +594,7 @@ export async function loadLoreBookV3Prompt() {
                     }
                 });
                 activatedIndexes.push(i);
+                __activated.add(i);
                 if (keepActivateAfterMatch) {
                     setChatVar('__internal_ka_' + (fullLore[i].id ?? pickHashRand(5555, fullLore[i].content).toString()), 'true');
                 }
@@ -581,6 +616,7 @@ export async function loadLoreBookV3Prompt() {
             }
         }
     }
+    await countLoreTokens(actives);
     const activesSorted = actives.sort((a, b)=>{
         return b.priority - a.priority;
     });
@@ -696,4 +732,17 @@ export async function exportLoreBook(mode) {
     } catch (error) {
         alertError(error);
     }
+}
+
+/** Token counts for the activated entries, a few requests at a time (they used to go one by one). */
+async function countLoreTokens(actives) {
+    let next = 0;
+    const worker = async ()=>{
+        while (next < actives.length) {
+            const a = actives[next++];
+            a.tokens = a.__tokenText ? await tokenize(a.__tokenText) : 0;
+            delete a.__tokenText;
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, actives.length) }, worker));
 }

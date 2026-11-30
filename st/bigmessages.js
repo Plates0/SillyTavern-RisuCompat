@@ -10,6 +10,7 @@
 // only in memory: it's taken out again before the chat is saved, so chat
 // files never contain it and stay readable without the extension.
 
+import { isPaused } from './freeze.js';
 import { getSettings } from './settings.js';
 import { getRisuData } from './bridge.js';
 
@@ -28,6 +29,7 @@ export const rawText = (m) => {
 const enabled = () => { const s = getSettings(); return s.enabled !== false && s.renderMessages !== false; };
 
 function isRisuAvatar(avatar) {
+    if (isPaused(avatar)) return false;
     try { return !!getRisuData(ctx().characters.find(ch => ch?.avatar === avatar)); } catch { return false; }
 }
 

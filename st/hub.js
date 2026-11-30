@@ -2,6 +2,7 @@
 // floating button (drag it anywhere), an edge tab (slides up and down), or a
 // single entry in the wand menu.
 
+import { isPaused, resumeBot } from './freeze.js';
 import { getSettings, saveSettings } from './settings.js';
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 
@@ -180,6 +181,7 @@ export function openHub(anchor = null) {
     closeHub();
     const s = getSettings();
     const risu = isRisuChat();
+    const paused = isPaused(getCurrentSTCharacter()?.avatar);
     panel = document.createElement('div');
     panel.id = 'risu-hub';
     panel.className = 'risu-hub';
@@ -196,6 +198,7 @@ export function openHub(anchor = null) {
   <div class="risu-hub-help-row"><i class="fa-solid fa-gear"></i><div><b>Options at the bottom</b><div>${esc(HUB_OPTIONS_HELP)}</div></div></div>
 </div>
 <div class="risu-hub-main">
+${paused ? `<div class="risu-hub-paused"><i class="fa-solid fa-circle-pause"></i><span>RisuAI is paused for this bot because the page stopped responding last time. Its messages show as plain text and its scripts don't run.</span><div class="menu_button risu-hub-resume">Turn back on</div></div>` : ''}
 ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="risu-hub-title">${title}</div>
 <div class="risu-hub-grid${bot ? '' : ' risu-hub-grid4'}">${features.map((f, i) => {
         if (!!f.bot !== bot) return '';
@@ -231,6 +234,7 @@ ${[['This bot', true], ['General', false]].map(([title, bot]) => `<div class="ri
     side.addEventListener('change', () => { s.hubTabSide = side.value; saveSettings(); placeTab(); position(); });
     all.addEventListener('change', () => { s.wandMenuAll = all.checked; saveSettings(); onMenuChange?.(); });
     panel.querySelector('.risu-hub-close').addEventListener('click', closeHub);
+    panel.querySelector('.risu-hub-resume')?.addEventListener('click', () => { closeHub(); resumeBot(getCurrentSTCharacter()?.avatar).catch(e => globalThis.toastr?.error(String(e?.message ?? e))); });
     const devBtn = panel.querySelector('.risu-hub-device');
     devBtn.addEventListener('click', () => {
         const next = getDevice() === 'mobile' ? 'desktop' : 'mobile';
