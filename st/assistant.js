@@ -260,7 +260,8 @@ function readTool(path, offset = 0) {
         chunk = chunk.split('\n').map((l, k) => `${startLine + k}| ${l}`).join('\n');
     }
     const more = from + size < text.length ? `\n[continues: >>> read ${path} ${from + size}]` : '';
-    return `${path}${from ? ` from ${from}` : ''} (${text.length} chars${r.kind === 'code' ? ', line numbers added for reference, they are not part of the text' : ''}${r.set ? '' : ', read only'}):\n${chunk}${more}`;
+    const jsonNote = r.kind === 'json' && /(^|\.)lore\.\d+$/.test(path) ? `, JSON view: to change the entry's text, read and edit ${path}.content, which shows it as it is` : '';
+    return `${path}${from ? ` from ${from}` : ''} (${text.length} chars${r.kind === 'code' ? ', line numbers added for reference, they are not part of the text' : ''}${jsonNote}${r.set ? '' : ', read only'}):\n${chunk}${more}`;
 }
 
 function allParts() {
@@ -348,6 +349,43 @@ export function parseEdits(reply) {
     return out;
 }
 
+/**
+ * Finds the FIND text of an edit in a part, forgiving the ways models copy
+ * text: line numbers from a code view, JSON escapes (\\n, \\") copied from
+ * an entry's JSON view into its plain text or the other way round, Windows
+ * line breaks in the original, and different spacing or line wrapping.
+ * Returns { count, at, find, replace } (find = the text as it is in the part).
+ */
+export function locateFind(before, find, replace, kind) {
+    const count = (f) => (f ? before.split(f).length - 1 : 0);
+    const unJson = (x) => { try { return JSON.parse(`"${x.replace(/\r?\n/g, '\\n').replace(/(^|[^\\])"/g, '$1\\"')}"`); } catch { return null; } };
+    const toJson = (x) => JSON.stringify(x).slice(1, -1);
+    const stripNums = (x) => x.replace(/^\d+\| /gm, '');
+    const crlf = (x) => x.replace(/\r?\n/g, '\r\n');
+    const tries = [[find, replace], [stripNums(find), stripNums(replace)]];
+    if (kind !== 'json' && /\\[nrt"\\u]/.test(find)) { const f = unJson(find), t = unJson(replace); if (f != null && t != null) tries.push([f, t]); }
+    if (kind === 'json') tries.push([toJson(find), toJson(replace)], [toJson(stripNums(find)), toJson(stripNums(replace))]);
+    if (before.includes('\r\n')) for (const [f, t] of [...tries]) tries.push([crlf(f), crlf(t)]);
+    for (const [f, t] of tries) {
+        const n = count(f);
+        if (n) return { count: n, at: before.indexOf(f), find: f, replace: t };
+    }
+    // last resort: same words, any spacing / line breaks (must still be unique)
+    const words = stripNums(find).trim();
+    if (words.length >= 12) {
+        const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const parts = (kind === 'json' ? toJson(words).replace(/\\[nrt]/g, ' ') : words).split(/\s+/).filter(Boolean).map(esc);
+        let re;
+        try { re = new RegExp(parts.join(kind === 'json' ? '(?:\\s|\\\\[nrt])+' : '\\s+'), 'g'); } catch { re = null; }
+        const all = re ? [...before.matchAll(re)] : [];
+        if (all.length) {
+            const t = kind === 'json' ? toJson(stripNums(replace)) : stripNums(replace);
+            return { count: all.length, at: all[0].index, find: all[0][0], replace: before.includes('\r\n') && kind !== 'json' ? crlf(t) : t };
+        }
+    }
+    return { count: 0 };
+}
+
 /** Works out an edit: { ok, before, after, error }. */
 export function prepareEdit(edit) {
     const r = resolvePath(edit.path);
@@ -362,14 +400,11 @@ export function prepareEdit(edit) {
     let after;
     if (edit.mode === 'set') after = edit.text;
     else {
-        const stripNums = (s) => s.replace(/^\d+\| /gm, '');
-        let find = edit.find;
-        if (!before.includes(find) && before.includes(stripNums(find))) find = stripNums(find);
-        const count = before.split(find).length - 1;
-        if (!find) return { ok: false, error: 'FIND is empty.' };
-        if (count === 0) return { ok: false, error: 'The FIND text isn\'t in that part (it must match exactly). Ask the assistant to read it again and retry.' };
-        if (count > 1) return { ok: false, error: `The FIND text appears ${count} times; it must be unique. Ask the assistant to include more surrounding text.` };
-        after = before.replace(find, () => (edit.find === find ? edit.text : stripNums(edit.text)));
+        if (!edit.find) return { ok: false, error: 'FIND is empty.' };
+        const hit = locateFind(before, edit.find, edit.text, r.kind);
+        if (hit.count === 0) return { ok: false, error: 'The FIND text isn\'t in that part (it must match exactly). Ask the assistant to read it again and retry.' };
+        if (hit.count > 1) return { ok: false, error: `The FIND text appears ${hit.count} times; it must be unique. Ask the assistant to include more surrounding text.` };
+        after = before.slice(0, hit.at) + hit.replace + before.slice(hit.at + hit.find.length);
     }
     if (r.kind === 'json') { try { JSON.parse(after); } catch (e) { return { ok: false, error: `The result isn't valid JSON: ${e.message}` }; } }
     if (edit.path.startsWith('regex.') && edit.path.endsWith('.in')) { try { new RegExp(after); } catch (e) { return { ok: false, error: `The new pattern doesn't compile: ${e.message}` }; } }
@@ -486,7 +521,7 @@ REPLACE:
 Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new (or module.N.regex.new…) with SET: and a JSON object.
 Modules (module.N…) are shared: one module can be on for many bots or for all chats, so an edit there changes all of them. Prefer fixing the bot itself; when the fix belongs in a module, say so clearly.
 
-Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. If you want to look something up, put the tool lines in that same reply: don't announce a lookup and stop. Rules: read before you edit, and keep FIND short but unique. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so.
+Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. If you want to look something up, put the tool lines in that same reply: don't announce a lookup and stop. Rules: read before you edit, and keep FIND short but unique. For a lorebook entry's text, read and edit lore.N.content (not the JSON of lore.N), and copy FIND from what you read. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so.
 
 When the bot itself looks fine: don't keep searching or guessing. After a reasonable look (the parts involved read, the errors checked, usually no more than 4 or 5 lookup rounds), say plainly that you found nothing wrong in the bot, and that the cause is probably elsewhere. Then list the likely places, most likely first, each with a quick way to check it:
 - this extension (it recreates RisuAI inside SillyTavern and some things behave differently): check whether the same bot works in RisuAI itself, and use the inspector's "Run it and watch" on the element;
