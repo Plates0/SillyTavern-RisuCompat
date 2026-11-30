@@ -209,6 +209,7 @@ export function featureList() {
     return [
         { id: 'toggles', help: 'Switch the bot\'s RisuAI toggles (options the bot offers, like a language or a feature on or off). Only there when the bot has toggles.', bot: true, icon: 'fa-sliders', label: 'Toggles', menu: 'RisuAI Toggles', desc: 'The bot\'s RisuAI toggles', needsBot: true, run: openTogglePopup },
         { id: 'editor', help: 'See and edit everything the bot has: card text, post-history instructions, assets, regex scripts, triggers and Lua, lorebook, background, variables and modules.', bot: true, icon: 'fa-pen-to-square', label: 'Editor', menu: 'RisuAI Editor', desc: 'Assets, scripts, lorebook, card…', run: openEditorFromChat },
+        { id: 'modules', help: 'Your RisuAI modules (add-ons shared between bots: lorebooks, scripts, image packs…): switch each one off everywhere, on for all chats or for the open bot, edit, delete or import one.', icon: 'fa-cubes', label: 'Modules', menu: 'RisuAI Modules', desc: 'Turn modules on and off, import, edit', run: openModules },
         { id: 'realm', help: 'Search RisuRealm, the RisuAI bot site, and import bots straight into SillyTavern.', icon: 'fa-globe', label: 'RisuRealm', menu: 'RisuRealm', desc: 'Find and download bots', run: () => openRealmBrowser().catch(err('RisuRealm')) },
         { id: 'import', help: 'Import a RisuAI file from your device: bots (.charx, .png, .jpg, .json), modules (.risum) and presets (.risup).', icon: 'fa-file-import', label: 'Import file', menu: 'RisuAI Import file', desc: '.charx, .png, .risum, .risup…', run: pickAndImport },
         { id: 'portraits', bot: true, help: 'For bots that come with several avatar images: pick which one SillyTavern shows. The original is kept, so you can switch back.', icon: 'fa-images', label: 'Portraits', menu: 'RisuAI Portraits', desc: 'Switch between the bot\'s avatar images', needsBot: true, run: () => import('./portraits.js').then(m => m.openPortraits()) },
@@ -275,9 +276,29 @@ export async function enableModuleForCharacter(id, on) {
     markDirty();
 }
 
+/** Draws the module list in the settings panel and in the Modules window, if open. */
+const moduleHosts = () => [document.getElementById('risu_compat_modules'), ...document.querySelectorAll('.risu-module-host')].filter(Boolean);
 export function renderModuleList() {
-    const host = document.getElementById('risu_compat_modules');
-    if (!host) return;
+    for (const host of moduleHosts()) renderModulesInto(host);
+}
+
+/** The module library in its own window (from the RisuAI hub). */
+export async function openModules() {
+    const c = ctx();
+    const box = document.createElement('div');
+    box.className = 'risu-modules-win';
+    const char = getCurrentSTCharacter();
+    box.innerHTML = `<h3>RisuAI modules</h3>
+<small><b>On</b>: untick to switch a module off everywhere. <b>All</b>: active in every chat. <b>This char</b>: active for ${char ? `<b>${esc(char.name)}</b>` : 'the open character (open a chat first)'}.</small>
+<div class="flex-container"><div class="menu_button menu_button_icon risu-modules-import"><i class="fa-solid fa-file-import"></i><span>Import a module (.risum…)</span></div></div>
+<div class="risu-module-host"></div>`;
+    box.querySelector('.risu-modules-import').addEventListener('click', () => pickAndImport());
+    renderModulesInto(box.querySelector('.risu-module-host'));
+    await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true, allowVerticalScrolling: true });
+}
+
+function renderModulesInto(host) {
+    const syncOtherLists = () => { for (const h of moduleHosts()) if (h !== host) renderModulesInto(h); };
     const s = getSettings();
     const char = getCurrentSTCharacter();
     const charMods = new Set(getRisuData(char)?.modules ?? []);
@@ -300,15 +321,18 @@ export function renderModuleList() {
             m.off = !e.target.checked;
             row.classList.toggle('risu-module-off', m.off);
             saveSettings(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
+            syncOtherLists();
         });
         row.querySelector('[data-act="global"]').addEventListener('change', (e) => {
             const set = new Set(s.enabledModules);
             e.target.checked ? set.add(id) : set.delete(id);
             s.enabledModules = [...set];
             saveSettings(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
+            syncOtherLists();
         });
         row.querySelector('[data-act="char"]').addEventListener('change', async (e) => {
             await enableModuleForCharacter(id, e.target.checked);
+            syncOtherLists();
             refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
         });
         row.querySelector('[data-act="edit"]').addEventListener('click', async () => { if (await openModuleEditor(id)) renderModuleList(); });

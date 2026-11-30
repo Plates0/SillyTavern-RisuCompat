@@ -60,8 +60,10 @@ that floats over the page. Drag it anywhere on the screen; it stays where you
 leave it (separately on each device). The hub has the tools for the current
 bot (Toggles, Editor, Portraits, Variables, Lorebook, Translate bot, Bot
 assistant, Inspect) and the
-general ones (RisuRealm, Import file, Performance, Clean up, Server log,
-Settings). The **?** button
+general ones (Modules, RisuRealm, Import file, Performance, Clean up, Server
+log, Settings). **Modules** opens the module library in its own window (the
+same list as in the extension settings): switch each module off everywhere,
+on for all chats or for the open bot, edit or delete it, or import one. The **?** button
 next to the close button explains what each one does, and the screen button
 next to it switches between the desktop and phone/tablet layout for bot UI.
 
@@ -323,7 +325,8 @@ the HTML doesn't open by itself, which is how some bots close shops and menus.
 **Bot assistant** in the RisuAI hub opens a chat, separate from the
 roleplay, with a model that can look into the current bot. It can read its
 outline, any part (card, regex, triggers and Lua, lorebook, background,
-toggles, variables, and the active modules) and search it. It also sees the
+toggles, variables, and the active modules, including the names of a
+module's images) and search it. It also sees the
 extension's recent errors and the last inspector report. Ask it why
 something doesn't work, or to change something.
 
@@ -337,8 +340,11 @@ you press **Apply**, and every applied change has **Undo**. Modules are
 shared between bots, so a module edit says who else uses it (for example
 "on for all chats" or "used by 3 bots") before you apply it. It uses the **Bot
 assistant** slot under Auxiliary models, or your main connection. The
-conversation stays open per bot until you reload the page. It reads code
-rather than running it, so pair it with the inspector's "Run it and watch".
+It reads code rather than running it, so pair it with the inspector's "Run
+it and watch". The **minimize** button next to ✕ shrinks the panel to its
+header bar (at the bottom of the screen on phones), which says "working…"
+while a request runs and "reply ready" when it's done; tap the bar to bring
+the panel back.
 
 The sliders button in the panel's header sets the **context budget** (how
 much conversation and bot text goes into each request: Small, Normal, Large or

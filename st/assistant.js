@@ -128,8 +128,14 @@ function containerPath(src, keys, change, p, base) {
             return { kind: 'text', get: () => String(e[p[2]] ?? ''), set: (v) => change((x) => { x.lorebook[i][p[2]] = v; }) };
         }
         case 'background': return { kind: 'code', get: () => String(src[keys.background] ?? ''), set: (v) => change((x) => { x[keys.background] = v; }) };
+        case 'assets': return { kind: 'text', get: () => assetNames(src.assets) || '(none)' };
     }
     return null;
+}
+
+/** Asset names, one per line (read-only: the files themselves can't be shown). */
+function assetNames(list, emotions = []) {
+    return [...(list ?? []).map(a => `asset ${a?.[0]} (${a?.[2] ?? ''})`), ...(emotions ?? []).map(a => `emotion ${a?.[0]}`)].join('\n');
 }
 
 /**
@@ -167,7 +173,7 @@ export function resolvePath(path) {
             return containerPath(rd, { trigger: 'triggers', background: 'backgroundHTML' }, (fn) => ({ rd: fn }), p, '');
         case 'variables': return { kind: 'text', get: () => String(rd.defaultVariables ?? ''), set: (v) => ({ rd: (x) => { x.defaultVariables = v; } }) };
         case 'toggles': return { kind: 'text', get: () => String(rd.toggles ?? ''), set: (v) => ({ rd: (x) => { x.toggles = v; } }) };
-        case 'assets': return { kind: 'text', get: () => [...(rd.assets ?? []).map(a => `asset ${a[0]} (${a[2] ?? ''})`), ...(rd.emotions ?? []).map(a => `emotion ${a[0]}`)].join('\n') || '(none)' };
+        case 'assets': return { kind: 'text', get: () => assetNames(rd.assets, rd.emotions) || '(none)' };
     }
     return null;
 }
@@ -237,6 +243,7 @@ export function outline(section = '', from = 1) {
         });
         lorePage(m.lorebook ?? [], `${b}.lore`);
         if (m.backgroundEmbedding) L.push(`  ${b}.background (${len(m.backgroundEmbedding)})`);
+        if (m.assets?.length) L.push(`  ${b}.assets: ${m.assets.length} images/files (names only: >>> read ${b}.assets, or >>> search for a name)`);
     });
     return L.join('\n');
 }
@@ -269,6 +276,7 @@ function allParts() {
     });
     (rd.lorebook ?? []).forEach((e, i) => LORE_FIELDS.forEach(f => parts.push([`lore.${i + 1}.${f}`, String(e[f] ?? '')])));
     parts.push(['background', String(rd.backgroundHTML ?? '')], ['variables', String(rd.defaultVariables ?? '')], ['toggles', String(rd.toggles ?? '')]);
+    if ((rd.assets?.length ?? 0) + (rd.emotions?.length ?? 0)) parts.push(['assets', assetNames(rd.assets, rd.emotions)]);
     activeModules().forEach((m, j) => {
         const b = `module.${j + 1}`;
         (m.regex ?? []).forEach((r, i) => REGEX_FIELDS.forEach(f => parts.push([`${b}.regex.${i + 1}.${f}`, String(r[f] ?? '')])));
@@ -278,6 +286,7 @@ function allParts() {
         });
         (m.lorebook ?? []).forEach((e, i) => LORE_FIELDS.forEach(f => parts.push([`${b}.lore.${i + 1}.${f}`, String(e[f] ?? '')])));
         parts.push([`${b}.background`, String(m.backgroundEmbedding ?? '')]);
+        if (m.assets?.length) parts.push([`${b}.assets`, assetNames(m.assets)]);
     });
     return parts;
 }
@@ -665,12 +674,13 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
     panel.className = 'risu-as';
     panel.innerHTML = `
 <div class="risu-as-head">
-  <i class="fa-solid fa-comments"></i><b>Bot assistant</b><span class="risu-as-sub" title="${esc(char.name)} · ${esc(modelName())}"><span class="risu-as-botname">${esc(char.name)}</span><span class="risu-as-model">${esc(modelName())}</span></span>
+  <i class="fa-solid fa-comments"></i><b>Bot assistant</b><span class="risu-as-state"></span><span class="risu-as-sub" title="${esc(char.name)} · ${esc(modelName())}"><span class="risu-as-botname">${esc(char.name)}</span><span class="risu-as-model">${esc(modelName())}</span></span>
   <div class="risu-as-tools">
     <div class="menu_button menu_button_icon risu-as-opts" title="Context budget and reply length"><i class="fa-solid fa-sliders"></i></div>
     <div class="menu_button menu_button_icon risu-as-inspect" title="Tap an element of the bot to inspect it"><i class="fa-solid fa-crosshairs"></i></div>
     <div class="menu_button menu_button_icon risu-as-copylog" title="Copy this conversation (to share it when asking for help)"><i class="fa-solid fa-copy"></i></div>
     <div class="menu_button menu_button_icon risu-as-clear" title="Start a new conversation"><i class="fa-solid fa-broom"></i></div>
+    <div class="menu_button menu_button_icon risu-as-min-btn" title="Minimize (keeps working in the background)"><i class="fa-solid fa-window-minimize"></i></div>
     <div class="menu_button menu_button_icon risu-as-close" title="Close (the conversation is kept)"><i class="fa-solid fa-xmark"></i></div>
   </div>
 </div>
@@ -845,6 +855,9 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         sendBtn.title = on ? 'Stop' : 'Send';
         sendBtn.classList.toggle('risu-as-stopbtn', on);
         sendBtn.innerHTML = `<i class="fa-solid ${on ? 'fa-stop' : 'fa-paper-plane'}"></i>`;
+        panel?.classList.toggle('risu-as-working', on);
+        // finished while minimized: show that a reply is waiting
+        if (!on && panel?.classList.contains('risu-as-min')) panel.classList.add('risu-as-ready');
     };
     async function run(full, retry, budget = 0, maxTokens = 0) {
         busy = true;
@@ -956,15 +969,32 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
     panel.querySelector('.risu-as-inspect').addEventListener('click', () => import('./inspect.js').then(m => m.startInspect()));
     // drag by the header (wider screens; on phones the panel fills the screen)
     const head = panel.querySelector('.risu-as-head');
-    let dragging = false, fitting = false;
+    let dragging = false, fitting = false, moved = false;
+    const minBtn = panel.querySelector('.risu-as-min-btn');
+    const setMin = (on) => {
+        panel.classList.toggle('risu-as-min', on);
+        panel.classList.remove('risu-as-ready');
+        minBtn.title = on ? 'Restore' : 'Minimize (keeps working in the background)';
+        minBtn.innerHTML = `<i class="fa-solid ${on ? 'fa-window-maximize' : 'fa-window-minimize'}"></i>`;
+        fit();
+        if (!on) { const log = panel.querySelector('.risu-as-log'); log.scrollTop = log.scrollHeight; }
+    };
+    minBtn.addEventListener('click', () => setMin(!panel.classList.contains('risu-as-min')));
+    head.addEventListener('click', (e) => {
+        if (!panel.classList.contains('risu-as-min') || moved || e.target.closest('.menu_button')) return;
+        setMin(false);
+    });
     head.addEventListener('pointerdown', (e) => {
         if (e.target.closest('.menu_button, select, input') || window.innerWidth < 700) return;
         e.preventDefault();
         const r = panel.getBoundingClientRect();
         const dx = e.clientX - r.left, dy = e.clientY - r.top;
+        const sx = e.clientX, sy = e.clientY;
+        moved = false;
         dragging = true;
         try { head.setPointerCapture(e.pointerId); } catch { }
         const move = (ev) => {
+            if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 5) moved = true;
             const vv = window.visualViewport;
             const W = Math.min(window.innerWidth, vv?.width ?? Infinity), H = Math.min(window.innerHeight, vv?.height ?? Infinity);
             const ox = vv?.offsetLeft ?? 0, oy = vv?.offsetTop ?? 0;
@@ -985,7 +1015,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
     const r0 = panel.getBoundingClientRect();
     const want = { w: r0.width, h: r0.height };
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
-        if (fitting || dragging || window.innerWidth < 700 || !panel?.isConnected) return;
+        if (fitting || dragging || window.innerWidth < 700 || !panel?.isConnected || panel.classList.contains('risu-as-min')) return;
         const b = panel.getBoundingClientRect();
         want.w = b.width; want.h = b.height;
     }).observe(panel);
@@ -999,6 +1029,23 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         const vv = window.visualViewport;
         const W = Math.min(window.innerWidth, vv?.width ?? Infinity), H = Math.min(window.innerHeight, vv?.height ?? Infinity);
         const ox = vv?.offsetLeft ?? 0, oy = vv?.offsetTop ?? 0;
+        if (panel.classList.contains('risu-as-min')) {
+            // just the header bar: on phones at the bottom, elsewhere where it was
+            panel.style.height = 'auto';
+            if (window.innerWidth < 700) {
+                Object.assign(panel.style, { left: `${ox}px`, right: 'auto', width: `${W}px`, top: 'auto', bottom: 'auto' });
+                panel.style.top = `${oy + H - panel.offsetHeight}px`;
+                return;
+            }
+            panel.style.width = `${Math.max(280, Math.min(want.w, W - 16))}px`;
+            const r2 = panel.getBoundingClientRect();
+            Object.assign(panel.style, {
+                left: `${Math.min(Math.max(ox + 8, r2.left), ox + W - 8 - r2.width)}px`,
+                top: `${Math.min(Math.max(oy + 8, r2.top), oy + H - 8 - r2.height)}px`,
+                right: 'auto', bottom: 'auto',
+            });
+            return;
+        }
         if (window.innerWidth < 700) {
             const top = oy + Math.max(8, Math.round(H * 0.12));
             Object.assign(panel.style, { left: `${ox}px`, right: 'auto', bottom: 'auto', width: `${W}px`, top: `${top}px`, height: `${oy + H - top}px` });
