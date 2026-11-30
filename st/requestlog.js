@@ -18,9 +18,18 @@ export function startTurn(by) {
 export const currentTurn = () => turn;
 
 /** Something this extension (or the bot through it) is about to send. */
-export function noteRequest(what, via, mode = '') {
-    if (!turn) return;
-    turn.known.push({ what, via, mode, at: Date.now() - turn.at });
+export function noteRequest(what, via, mode = '', about = '') {
+    if (!turn) return null;
+    const entry = { what, via, mode, about, at: Date.now() - turn.at, ok: null };
+    turn.known.push(entry);
+    refresh();
+    return entry;
+}
+/** How a request ended: true, or the error message. */
+export function noteOutcome(entry, ok, error = '') {
+    if (!entry) return;
+    entry.ok = ok;
+    if (!ok) entry.error = String(error ?? '').slice(0, 160);
     refresh();
 }
 
@@ -54,17 +63,20 @@ export function summary(t = turn) {
     if (!t) return null;
     const groups = new Map();
     for (const k of t.known) {
-        const key = `${k.what}|${k.via}|${k.mode}`;
-        groups.set(key, { ...k, n: (groups.get(key)?.n ?? 0) + 1 });
+        const key = `${k.what}|${k.via}|${k.mode}|${k.about ?? ''}`;
+        const g = groups.get(key) ?? { what: k.what, via: k.via, mode: k.mode, about: k.about ?? '', n: 0, failed: 0, error: '' };
+        g.n++;
+        if (k.ok === false) { g.failed++; g.error ||= k.error ?? ''; }
+        groups.set(key, g);
     }
-    const known = [...groups.values()].map(({ what, via, mode, n }) => ({ what, via, mode, n }));
+    const known = [...groups.values()];
     const knownCount = t.known.length;
     return { total: Math.max(t.total, knownCount), known, other: Math.max(0, t.total - knownCount) };
 }
 
 export function requestsHtml(r, esc) {
     if (!r || !r.total) return '';
-    const rows = r.known.map(k => `<li>${k.n > 1 ? `${k.n} × ` : ''}${esc(k.what)}${k.via ? ` <small>(${esc(k.via)}${k.mode && k.mode !== 'model' ? `, ${esc(k.mode)} model` : ''})</small>` : ''}</li>`);
+    const rows = r.known.map(k => `<li>${k.n > 1 ? `${k.n} × ` : ''}${esc(k.what)}${k.via ? ` <small>(${esc(k.via)}${k.mode && k.mode !== 'model' ? `, ${esc(k.mode)} model` : ''})</small>` : ''}${k.failed ? ` <span class="risu-req-failed">✗ ${k.failed > 1 ? `${k.failed} failed` : 'failed'}${k.error ? `: ${esc(k.error)}` : ''}</span>` : ''}${k.about ? `<div class="risu-lore-note">asked: “${esc(k.about)}”</div>` : ''}</li>`);
     if (r.other) rows.push(`<li>${r.other > 1 ? `${r.other} × ` : ''}another extension or SillyTavern feature <small>(not RisuAI: summarize, expressions, image prompts, vector storage, auto-continue…)</small></li>`);
     return `<div class="risu-lore-size"><b>Requests to the AI this turn:</b> ${r.total}<ul>${rows.join('')}</ul></div>`;
 }

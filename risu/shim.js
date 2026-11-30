@@ -381,8 +381,10 @@ export async function requestChatData(arg, mode) {
         const prompt = (arg.formated ?? []).map(m => ({ role: m.role, content: m.content }));
         const stack = globalThis.__risuRunStack ?? [];
         const via = stack.at(-1) ?? 'a trigger';
-        const { noteRequest } = await import('../st/requestlog.js');
-        noteRequest('the bot\'s scripts', via, mode ?? 'model');
+        const { noteRequest, noteOutcome } = await import('../st/requestlog.js');
+        // the start of what the script asks, so you can tell its requests apart
+        const asked = String([...prompt].reverse().find(m => m.role === 'user')?.content ?? prompt.at(-1)?.content ?? '').replace(/\s+/g, ' ').trim();
+        const entry = noteRequest('the bot\'s scripts', via, mode ?? 'model', asked.length > 90 ? asked.slice(0, 90) + '…' : asked);
         const { requestStarted } = await import('../st/requestpill.js');
         const { profileForMode } = await import('../st/auxmodels.js');
         const where = mode && mode !== 'model' ? (profileForMode(mode) ? `${mode} model` : `${mode}, main connection`) : 'main connection';
@@ -391,9 +393,11 @@ export async function requestChatData(arg, mode) {
             const { sendRisuRequest } = await import('../st/auxmodels.js');
             const result = await sendRisuRequest(prompt, mode ?? 'model');
             done(true);
+            noteOutcome(entry, true);
             return { type: 'success', result: String(result ?? '') };
         } catch (e) {
             done(false, e?.message ?? e);
+            noteOutcome(entry, false, e?.message ?? e);
             throw e;
         }
     } catch (e) {

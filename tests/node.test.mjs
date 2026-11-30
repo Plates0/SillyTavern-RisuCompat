@@ -413,16 +413,22 @@ test('request log: what asked for each request this turn', async () => {
     try {
         globalThis.__risuRunStack = ['trigger "output"', 'Lua "output"'];
         for (let i = 0; i < 4; i++) await shim.requestChatData({ formated: [{ role: 'user', content: 'status?' + i }] }, 'model');
+        ctx.generateRaw = async () => { throw new Error('Boom'); };
+        const bad = await shim.requestChatData({ formated: [{ role: 'user', content: 'will fail' }] }, 'otherAx');
+        assert.equal(bad.type, 'fail');
+        ctx.generateRaw = async () => 'ok';
         await shim.requestChatData({ formated: [{ role: 'user', content: 'mood?' }] }, 'emotion');
     } finally { ctx.generateRaw = savedGen; globalThis.__risuRunStack = []; }
-    t.total = 7; // what the page actually sent (counted at the fetch level)
+    t.total = 8; // what the page actually sent (counted at the fetch level)
     const r = rl.summary();
-    assert.equal(r.total, 7);
-    assert.deepEqual(r.known.map(k => [k.what, k.via, k.mode, k.n]), [['the reply', 'your message', '', 1], ["the bot's scripts", 'Lua "output"', 'model', 4], ["the bot's scripts", 'Lua "output"', 'emotion', 1]]);
+    assert.equal(r.total, 8);
+    assert.deepEqual(r.known.map(k => [k.what, k.via, k.mode, k.n]), [['the reply', 'your message', '', 1], ["the bot's scripts", 'Lua "output"', 'model', 1], ["the bot's scripts", 'Lua "output"', 'model', 1], ["the bot's scripts", 'Lua "output"', 'model', 1], ["the bot's scripts", 'Lua "output"', 'model', 1], ["the bot's scripts", 'Lua "output"', 'otherAx', 1], ["the bot's scripts", 'Lua "output"', 'emotion', 1]]);
+    assert.equal(r.known[1].about, 'status?0');
+    assert.equal(r.known[5].failed, 1); assert.match(r.known[5].error, /Boom/);
     assert.equal(r.other, 1);
     const html = rl.requestsHtml(r, (x) => x);
-    assert.match(html, /Requests to the AI this turn:<\/b> 7/);
-    assert.match(html, /4 × the bot's scripts <small>\(Lua "output"\)/);
+    assert.match(html, /Requests to the AI this turn:<\/b> 8/);
+    assert.match(html, /the bot's scripts <small>\(Lua "output"\)<\/small><div class="risu-lore-note">asked: “status\?1”/);
     assert.match(html, /another extension or SillyTavern feature/);
 });
 
