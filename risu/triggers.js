@@ -2589,9 +2589,12 @@ async function __runTriggerImpl(char, mode, arg) {
 
 export async function runTrigger(char, mode, arg) {
     const t = performance.now();
+    const stack = (globalThis.__risuRunStack ??= []);
+    stack.push(`trigger "${mode}"`);
     try {
         return await __runTriggerImpl(char, mode, arg);
     } finally {
+        stack.splice(stack.lastIndexOf(`trigger "${mode}"`), 1);
         perfAdd('trigger ' + mode, performance.now() - t);
     }
 }

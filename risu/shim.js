@@ -379,6 +379,9 @@ export async function tokenize(text) {
 export async function requestChatData(arg, mode) {
     try {
         const prompt = (arg.formated ?? []).map(m => ({ role: m.role, content: m.content }));
+        const stack = globalThis.__risuRunStack ?? [];
+        const { noteRequest } = await import('../st/requestlog.js');
+        noteRequest('the bot\'s scripts', stack.at(-1) ?? 'a trigger', mode ?? 'model');
         const { sendRisuRequest } = await import('../st/auxmodels.js');
         const result = await sendRisuRequest(prompt, mode ?? 'model');
         return { type: 'success', result: String(result ?? '') };

@@ -398,6 +398,32 @@ test('runtime: input/output hooks and interceptor', async () => {
     const size = stChat.at(-1).extra.risu_lore.size;
     assert.ok(size && size.sent === size.built + size.steps.reduce((n, st) => n + st.tokens, 0), JSON.stringify(size));
     assert.ok(size.steps.some(st => /post-history/.test(st.label)), JSON.stringify(size.steps));
+    // and how many requests went to the AI for it
+    const req = stChat.at(-1).extra.risu_lore.requests;
+    assert.ok(req && req.known.some(k => k.what === 'the reply' && k.n === 1), JSON.stringify(req));
+});
+
+test('request log: what asked for each request this turn', async () => {
+    const rl = await import(new URL('st/requestlog.js', EXT));
+    const shim = await import(new URL('risu/shim.js', EXT));
+    const t = rl.startTurn('message');
+    rl.noteRequest('the reply', 'your message');
+    const savedGen = ctx.generateRaw;
+    ctx.generateRaw = async () => 'ok';
+    try {
+        globalThis.__risuRunStack = ['trigger "output"', 'Lua "output"'];
+        for (let i = 0; i < 4; i++) await shim.requestChatData({ formated: [{ role: 'user', content: 'status?' + i }] }, 'model');
+        await shim.requestChatData({ formated: [{ role: 'user', content: 'mood?' }] }, 'emotion');
+    } finally { ctx.generateRaw = savedGen; globalThis.__risuRunStack = []; }
+    t.total = 7; // what the page actually sent (counted at the fetch level)
+    const r = rl.summary();
+    assert.equal(r.total, 7);
+    assert.deepEqual(r.known.map(k => [k.what, k.via, k.mode, k.n]), [['the reply', 'your message', '', 1], ["the bot's scripts", 'Lua "output"', 'model', 4], ["the bot's scripts", 'Lua "output"', 'emotion', 1]]);
+    assert.equal(r.other, 1);
+    const html = rl.requestsHtml(r, (x) => x);
+    assert.match(html, /Requests to the AI this turn:<\/b> 7/);
+    assert.match(html, /4 × the bot's scripts <small>\(Lua "output"\)/);
+    assert.match(html, /another extension or SillyTavern feature/);
 });
 
 test('Chat Completion: lorebook goes through World Info slots; delivery is checked', async () => {

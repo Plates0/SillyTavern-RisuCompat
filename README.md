@@ -162,6 +162,17 @@ matches what SillyTavern built and your provider still reports more, the
 difference comes from somewhere else (for example the provider's own system
 prompt or tokenizer).
 
+### Requests per turn
+
+Each message you send is one request to the AI, sent by SillyTavern the usual
+way. More requests in a turn come from the bot itself (its Lua scripts calling
+`LLM`, `axLLM` or `simpleLLM`, trigger "Run LLM" effects, or a trigger asking
+for the reply to be sent again, at most 3 times) or from other SillyTavern
+extensions and features (Summarize, Character Expressions set to use the LLM,
+image prompts…). The extension only sends requests of its own when you use
+the translator or the bot assistant. The book button on a reply lists every
+request of that turn and what asked for it.
+
 ### Lorebook budget
 
 A bot's lorebook scan depth and token budget come from its own lorebook

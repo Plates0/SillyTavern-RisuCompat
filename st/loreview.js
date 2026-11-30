@@ -4,6 +4,7 @@
 
 import { getSettings } from './settings.js';
 import { sizeHtml } from './promptsize.js';
+import { requestsHtml } from './requestlog.js';
 
 const ctx = () => SillyTavern.getContext();
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -220,7 +221,7 @@ function phiHtml(phi) {
 
 /** Builds the popup body: entries as a tree, recursion children under their parent. */
 export function renderLoreReport(report) {
-    if (!report?.entries?.length) return `<p>No RisuAI lorebook entries were activated for this reply.</p>${sizeHtml(report?.size, esc)}`;
+    if (!report?.entries?.length) return `<p>No RisuAI lorebook entries were activated for this reply.</p>${sizeHtml(report?.size, esc)}${requestsHtml(report?.requests, esc)}`;
     const byName = new Map();
     for (const e of report.entries) if (!byName.has(e.name)) byName.set(e.name, e);
     const children = new Map();
@@ -242,7 +243,7 @@ export function renderLoreReport(report) {
     const deliv = checked.length ? (missing ? ` · <span class="risu-lore-sent bad">${missing} not found in the sent prompt</span>` : ' · <span class="risu-lore-sent ok">all found in the sent prompt</span>') : '';
     return `<div class="risu-lore-report">
 <div class="risu-lore-summary"><b>${injected}</b> entr${injected === 1 ? 'y' : 'ies'} injected · ${report.used}${report.budget == null ? '' : report.budget < 1e9 ? ` / ${report.budget}` : ' (no limit)'} tokens${recursed ? ` · ${recursed} via recursion` : ''}${deliv}<br><small>${esc(when)} · tap an entry to see its text</small></div>
-<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${phiHtml(report.phi)}${sizeHtml(report.size, esc)}</div>`;
+<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${phiHtml(report.phi)}${sizeHtml(report.size, esc)}${requestsHtml(report.requests, esc)}</div>`;
 }
 
 export async function openLoreReport(report = null, mesId = null) {

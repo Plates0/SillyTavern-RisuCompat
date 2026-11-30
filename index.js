@@ -14,6 +14,7 @@ import {
 } from './st/runtime.js';
 import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets } from './st/render.js';
 import { startPerfObserver, installChatOpenWatcher } from './st/perf.js';
+import { installRequestCounter } from './st/requestlog.js';
 import { installLoreButtonHandler } from './st/loreview.js';
 import { onCharacterDeleted } from './st/cleanup.js';
 import { renderSettingsPanel, renderCharacterPanel, renderModuleList, addImportButton, addWandMenu, updateToggleButton, renderAuxPanel } from './st/ui.js';
@@ -80,6 +81,7 @@ async function init() {
     on(E.APP_READY, () => { addImportButton(); addWandMenu(); updateToggleButton(); installStyleResets(); });
 
     startPerfObserver();
+    installRequestCounter();
     installChatOpenWatcher((chid) => {
         const cc = ctx();
         const ch = chid != null ? cc.characters?.[Number(chid)] : cc.characters?.[cc.characterId];

@@ -20,6 +20,7 @@ import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
 import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton, lastLoreReport, probeOf, normalizeForMatch } from './loreview.js';
 import { sizeStage, sizeSent, finishSizes } from './promptsize.js';
+import { startTurn, currentTurn, noteRequest, summary as requestSummary } from './requestlog.js';
 import { busyStart, chatOpenHandled, paintFrame, resetPerf, timed } from './perf.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -28,6 +29,14 @@ let lastSysPrompt = null;
 let lastLoreActives = [];
 let processedHistory = new Set();
 let resendGuard = 0;
+let pendingReplyVia = null; // why the main reply of this turn was asked for (request log)
+function noteReply() {
+    if (pendingReplyVia === null) return;
+    noteRequest('the reply', pendingReplyVia);
+    const t = currentTurn();
+    if (t) t.mainSent = true;
+    pendingReplyVia = null;
+}
 /** True between the interceptor of a normal generation and its final prompt. */
 let pendingMain = false;
 /** What happened to the character's post-history instructions in the last prompt (for Diagnostics). */
@@ -97,6 +106,7 @@ export async function onMessageSent(mesId) {
     if (!isActive()) return;
     const c = ctx();
     const stMsg = c.chat[mesId];
+    if (stMsg?.is_user) startTurn('message');
     if (!stMsg?.is_user) return;
     const s = getSettings();
     const res = await runOp(async (db) => {
@@ -133,8 +143,16 @@ export async function generationInterceptor(coreChat, contextSize, abort, type) 
     if (type !== 'quiet') setLastLoreReport(null);
     processedHistory = new Set();
     pendingMain = false;
+    if (isActive() && type === 'quiet') noteRequest('a quiet prompt', 'another extension or a SillyTavern feature');
     if (!isActive() || type === 'quiet') return;
     pendingMain = true;
+    {
+        // count the requests of this turn (the book button shows them)
+        const t = currentTurn();
+        const fresh = t && t.by === 'message' && !t.mainSent && Date.now() - t.at < 120000;
+        if (!resendGuard && !fresh) startTurn(type || 'normal');
+        pendingReplyVia = resendGuard ? 'the bot\'s script asked for another reply' : ({ regenerate: 'regenerated', swipe: 'swipe', continue: 'continue', impersonate: 'impersonate' })[type] ?? 'your message';
+    }
     const s = getSettings();
     const c = ctx();
     await runOp(async () => {
@@ -347,6 +365,7 @@ export async function onChatCompletionPromptReady(eventData) {
     try { ensureCharacterPhi(msgs); } catch (e) { console.error('[RisuCompat] post-history instructions', e); }
     if (lastSysPrompt?.promptend) msgs.push({ role: 'system', content: lastSysPrompt.promptend });
     if (eventData.dryRun) return;
+    noteReply();
     sizeStage('phi', msgs);
     pendingMain = false;
     try {
@@ -401,6 +420,7 @@ export async function onTextPromptReady(eventData) {
     if (!pendingMain) return;
     if (lastSysPrompt?.promptend) eventData.prompt += '\n' + lastSysPrompt.promptend;
     if (!eventData.dryRun) {
+        noteReply();
         pendingMain = false;
         try {
             const phi = String(getCurrentSTCharacter()?.data?.post_history_instructions ?? '').trim();
@@ -455,6 +475,16 @@ export async function onMessageReceived(mesId, type) {
         }
     }, { render: true });
     rerenderAllSoon();
+    {
+        const t = currentTurn();
+        if (t) {
+            stMsg.extra ??= {};
+            stMsg.extra.risu_lore ??= { at: Date.now(), budget: null, used: 0, entries: [] };
+            stMsg.extra.risu_lore.requests = requestSummary(t);
+            t.msg = stMsg;
+            ensureLoreButton(globalThis.document?.querySelector(`#chat .mes[mesid="${mesId}"]`));
+        }
+    }
     if (resend && resendGuard < 3) {
         resendGuard++;
         setTimeout(() => ctx().generate('normal').finally(() => { resendGuard = Math.max(0, resendGuard - 1); }), 100);

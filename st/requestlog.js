@@ -1,0 +1,59 @@
+// Request log: how many requests went to the AI for one turn, and why.
+// Every text generation from this browser goes through SillyTavern's
+// /api/backends/…/generate endpoint, so those are counted there; the ones
+// this extension makes are labelled with what asked for them.
+
+let turn = null;
+let installed = false;
+
+const GEN_RE = /\/api\/backends\/[^?]*generate/;
+
+/** A new turn: the user sent a message, or a reply is regenerated. */
+export function startTurn(by) {
+    // the last turn's reply keeps its final count
+    const prev = turn;
+    if (prev?.msg?.extra?.risu_lore) prev.msg.extra.risu_lore.requests = summary(prev);
+    turn = { at: Date.now(), by, total: 0, known: [], msg: null };
+    return turn;
+}
+export const currentTurn = () => turn;
+
+/** Something this extension (or the bot through it) is about to send. */
+export function noteRequest(what, via, mode = '') {
+    if (!turn) return;
+    turn.known.push({ what, via, mode, at: Date.now() - turn.at });
+}
+
+/** Counts every generation request this page sends. */
+export function installRequestCounter() {
+    if (installed || typeof globalThis.fetch !== 'function') return;
+    installed = true;
+    const orig = globalThis.fetch;
+    globalThis.fetch = function (input, init) {
+        try {
+            const url = typeof input === 'string' ? input : input?.url ?? '';
+            if (turn && GEN_RE.test(url) && (init?.method ?? 'GET').toUpperCase() === 'POST') turn.total++;
+        } catch { /* never break SillyTavern's own requests */ }
+        return orig.apply(this, arguments);
+    };
+}
+
+/** A short, saved summary of the turn. */
+export function summary(t = turn) {
+    if (!t) return null;
+    const groups = new Map();
+    for (const k of t.known) {
+        const key = `${k.what}|${k.via}|${k.mode}`;
+        groups.set(key, { ...k, n: (groups.get(key)?.n ?? 0) + 1 });
+    }
+    const known = [...groups.values()].map(({ what, via, mode, n }) => ({ what, via, mode, n }));
+    const knownCount = t.known.length;
+    return { total: Math.max(t.total, knownCount), known, other: Math.max(0, t.total - knownCount) };
+}
+
+export function requestsHtml(r, esc) {
+    if (!r || !r.total) return '';
+    const rows = r.known.map(k => `<li>${k.n > 1 ? `${k.n} × ` : ''}${esc(k.what)}${k.via ? ` <small>(${esc(k.via)}${k.mode && k.mode !== 'model' ? `, ${esc(k.mode)} model` : ''})</small>` : ''}</li>`);
+    if (r.other) rows.push(`<li>${r.other > 1 ? `${r.other} × ` : ''}another extension or SillyTavern feature <small>(not RisuAI: summarize, expressions, image prompts, vector storage, auto-continue…)</small></li>`);
+    return `<div class="risu-lore-size"><b>Requests to the AI this turn:</b> ${r.total}<ul>${rows.join('')}</ul></div>`;
+}

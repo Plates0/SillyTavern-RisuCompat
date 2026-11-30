@@ -1493,9 +1493,13 @@ class PyodideContext {
 
 export async function runScripted(code, arg) {
     const t = performance.now();
+    const stack = (globalThis.__risuRunStack ??= []);
+    const label = `Lua "${arg?.mode ?? 'manual'}"`;
+    stack.push(label);
     try {
         return await __runScriptedImpl(code, arg);
     } finally {
+        stack.splice(stack.lastIndexOf(label), 1);
         perfAdd('Lua ' + (arg?.mode ?? 'manual'), performance.now() - t);
     }
 }

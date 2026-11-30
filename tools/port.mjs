@@ -159,12 +159,12 @@ for (const [src, dst] of Object.entries(FILES)) {
     if (dst === 'scriptings.js') {
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { luaFileUrl } from './shim.js';");
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { perfAdd } from './shim.js';");
-        code += `\nexport async function runScripted(code, arg) {\n    const t = performance.now();\n    try {\n        return await __runScriptedImpl(code, arg);\n    } finally {\n        perfAdd('Lua ' + (arg?.mode ?? 'manual'), performance.now() - t);\n    }\n}\n`;
+        code += `\nexport async function runScripted(code, arg) {\n    const t = performance.now();\n    const stack = (globalThis.__risuRunStack ??= []);\n    const label = \`Lua "\${arg?.mode ?? 'manual'}"\`;\n    stack.push(label);\n    try {\n        return await __runScriptedImpl(code, arg);\n    } finally {\n        stack.splice(stack.lastIndexOf(label), 1);\n        perfAdd('Lua ' + (arg?.mode ?? 'manual'), performance.now() - t);\n    }\n}\n`;
         code += `\nfunction engineCodeKey(code) {\n    let h = 2166136261;\n    for (let i = 0; i < code.length; i++) { h ^= code.charCodeAt(i); h = Math.imul(h, 16777619); }\n    return code.length + ':' + (h >>> 0).toString(36);\n}\n`;
     }
     if (dst === 'triggers.js') {
         code = code.replace("from './shim.js';", "from './shim.js';\nimport { perfAdd } from './shim.js';");
-        code += `\nexport async function runTrigger(char, mode, arg) {\n    const t = performance.now();\n    try {\n        return await __runTriggerImpl(char, mode, arg);\n    } finally {\n        perfAdd('trigger ' + mode, performance.now() - t);\n    }\n}\n`;
+        code += `\nexport async function runTrigger(char, mode, arg) {\n    const t = performance.now();\n    const stack = (globalThis.__risuRunStack ??= []);\n    stack.push(\`trigger "\${mode}"\`);\n    try {\n        return await __runTriggerImpl(char, mode, arg);\n    } finally {\n        stack.splice(stack.lastIndexOf(\`trigger "\${mode}"\`), 1);\n        perfAdd('trigger ' + mode, performance.now() - t);\n    }\n}\n`;
     }
     fs.writeFileSync(path.join(EXT, 'risu', dst), header(src) + code);
     console.log('ported', src, '->', dst);
