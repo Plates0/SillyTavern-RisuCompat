@@ -904,20 +904,48 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         c?.callGenericPopup?.(box, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close' });
     });
     panel.querySelector('.risu-as-inspect').addEventListener('click', () => import('./inspect.js').then(m => m.startInspect()));
-    // drag by the header (desktop)
+    // drag by the header (wider screens; on phones the panel fills the screen)
     const head = panel.querySelector('.risu-as-head');
+    let dragging = false, fitting = false;
     head.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.menu_button') || window.innerWidth < 700) return;
+        if (e.target.closest('.menu_button, select, input') || window.innerWidth < 700) return;
+        e.preventDefault();
         const r = panel.getBoundingClientRect();
         const dx = e.clientX - r.left, dy = e.clientY - r.top;
-        const move = (ev) => { panel.style.left = `${Math.max(0, ev.clientX - dx)}px`; panel.style.top = `${Math.max(0, ev.clientY - dy)}px`; panel.style.right = 'auto'; panel.style.bottom = 'auto'; };
-        const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-        window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+        dragging = true;
+        try { head.setPointerCapture(e.pointerId); } catch { }
+        const move = (ev) => {
+            const vv = window.visualViewport;
+            const W = Math.min(window.innerWidth, vv?.width ?? Infinity), H = Math.min(window.innerHeight, vv?.height ?? Infinity);
+            const ox = vv?.offsetLeft ?? 0, oy = vv?.offsetTop ?? 0;
+            const b = panel.getBoundingClientRect();
+            panel.style.left = `${Math.min(Math.max(ox, ev.clientX - dx), ox + W - b.width)}px`;
+            panel.style.top = `${Math.min(Math.max(oy, ev.clientY - dy), oy + H - Math.min(b.height, 60))}px`;
+            panel.style.right = 'auto'; panel.style.bottom = 'auto';
+        };
+        const up = () => {
+            dragging = false;
+            head.removeEventListener('pointermove', move); head.removeEventListener('pointerup', up); head.removeEventListener('pointercancel', up);
+        };
+        head.addEventListener('pointermove', move); head.addEventListener('pointerup', up); head.addEventListener('pointercancel', up);
     });
     // keep the panel inside the part of the screen you can see (phones: browser
     // toolbars and the keyboard take part of it)
+    // the size the panel should have when there's room (its default, or what you resized it to)
+    const r0 = panel.getBoundingClientRect();
+    const want = { w: r0.width, h: r0.height };
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+        if (fitting || dragging || window.innerWidth < 700 || !panel?.isConnected) return;
+        const b = panel.getBoundingClientRect();
+        want.w = b.width; want.h = b.height;
+    }).observe(panel);
     const fit = () => {
         if (!panel?.isConnected) { window.visualViewport?.removeEventListener('resize', fit); window.visualViewport?.removeEventListener('scroll', fit); window.removeEventListener('resize', fit); return; }
+        if (dragging) return;
+        fitting = true;
+        try { fitNow(); } finally { clearTimeout(fit.t); fit.t = setTimeout(() => { fitting = false; }, 150); }
+    };
+    const fitNow = () => {
         const vv = window.visualViewport;
         const W = Math.min(window.innerWidth, vv?.width ?? Infinity), H = Math.min(window.innerHeight, vv?.height ?? Infinity);
         const ox = vv?.offsetLeft ?? 0, oy = vv?.offsetTop ?? 0;
@@ -926,9 +954,9 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             Object.assign(panel.style, { left: `${ox}px`, right: 'auto', bottom: 'auto', width: `${W}px`, top: `${top}px`, height: `${oy + H - top}px` });
             return;
         }
-        const r = panel.getBoundingClientRect();
-        if (r.height > H - 16) panel.style.height = `${H - 16}px`;
-        if (r.width > W - 16) panel.style.width = `${W - 16}px`;
+        // shrink to fit (the keyboard, a small window), and grow back afterwards
+        panel.style.height = `${Math.max(200, Math.min(want.h, H - 16))}px`;
+        panel.style.width = `${Math.max(280, Math.min(want.w, W - 16))}px`;
         const r2 = panel.getBoundingClientRect();
         if (r2.top < oy + 8 || r2.bottom > oy + H - 8 || r2.left < ox + 8 || r2.right > ox + W - 8) {
             Object.assign(panel.style, {
