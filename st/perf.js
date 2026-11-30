@@ -19,7 +19,7 @@ const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extens
 /** Version of the code that is actually running (catches a stale browser cache after an update). */
 export let extVersion = '?';
 fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
-export const CODE_VERSION = '0.9.12';
+export const CODE_VERSION = '0.9.13';
 
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
@@ -57,7 +57,7 @@ function startLagMonitor() {
             lag.total += late;
             lag.worst.push({ at: now - late - since, duration: late, why: late >= 1000 ? why.text : '' });
             lag.worst.sort((a, b) => b.duration - a.duration);
-            if (lag.worst.length > 5) lag.worst.length = 5;
+            if (lag.worst.length > 6) lag.worst.length = 6;
             if (late > 100) lastLongFrameEnd = Math.max(lastLongFrameEnd, now);
         }
         expected = performance.now() + 100;

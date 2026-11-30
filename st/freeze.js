@@ -49,7 +49,79 @@ export function explainFreeze(start, end) {
         if (covered < (end - start) / 2) return { kind: 'other', text: `while RisuCompat was ${top.label}, but its own work took little of that time: most likely SillyTavern, another extension or the browser` };
         return { kind: 'step', text: `while RisuCompat was ${top.label}` };
     }
-    return { kind: 'other', text: 'outside RisuCompat steps (SillyTavern, another extension or the browser)' };
+    return { kind: 'other', text: 'outside RisuCompat steps (SillyTavern, another extension or the browser)' + clues(start, end) };
+}
+
+// Clues for freezes that weren't RisuCompat's: requests the page was waiting
+// for (a synchronous one locks the page until the server answers) and the
+// SillyTavern events being handled.
+const syncReqs = [];  // { url, start, end }
+const fetches = [];   // { url, start, end }
+const events = [];    // { name, start, end }
+const keep = (list, item, max = 300) => { list.push(item); if (list.length > max) list.splice(0, list.length - max); return item; };
+const shortUrl = (u) => { try { const x = new URL(String(u), location.href); return (x.origin === location.origin ? '' : x.host) + x.pathname; } catch { return String(u).slice(0, 80); } };
+const overlaps = (x, start, end) => x.start < end && (x.end ?? Infinity) > start;
+
+function clues(start, end) {
+    const out = [];
+    const sync = syncReqs.filter(r => overlaps(r, start, end));
+    if (sync.length) out.push(`the page was locked waiting for ${sync.map(r => `${r.url} (took ${(((r.end ?? end) - r.start) / 1000).toFixed(1)} s)`).join(', ')}, a synchronous request`);
+    const ev = events.filter(e => overlaps(e, start, end) && e.start < start + 50).map(e => e.name);
+    if (ev.length) out.push(`SillyTavern was handling ${[...new Set(ev)].slice(0, 4).join(', ')}`);
+    const f = fetches.filter(r => overlaps(r, start, end)).map(r => r.url);
+    if (f.length) out.push(`requests pending: ${[...new Set(f)].slice(0, 4).join(', ')}`);
+    const before = [...events].reverse().find(e => e.start <= start);
+    if (before && !ev.length) out.push(`last SillyTavern event before it: ${before.name} (${((start - before.start) / 1000).toFixed(1)} s earlier)`);
+    return out.length ? '; ' + out.join('; ') : '';
+}
+
+function watchRequests() {
+    const X = globalThis.XMLHttpRequest?.prototype;
+    if (X && !X.__risuWatched) {
+        X.__risuWatched = true;
+        const open = X.open, send = X.send;
+        X.open = function (method, url, async = true, ...rest) {
+            this.__risuSync = async === false;
+            this.__risuUrl = shortUrl(url);
+            return open.call(this, method, url, async, ...rest);
+        };
+        X.send = function (...a) {
+            if (!this.__risuSync) return send.apply(this, a);
+            const r = keep(syncReqs, { url: this.__risuUrl, start: performance.now(), end: null }, 100);
+            try { return send.apply(this, a); } finally { r.end = performance.now(); }
+        };
+    }
+    const f = globalThis.fetch;
+    if (typeof f === 'function' && !f.__risuWatched) {
+        const w = function (input, init) {
+            const r = keep(fetches, { url: shortUrl(typeof input === 'string' ? input : input?.url ?? ''), start: performance.now(), end: null });
+            const p = f.call(this, input, init);
+            p.then(() => { r.end = performance.now(); }, () => { r.end = performance.now(); });
+            return p;
+        };
+        w.__risuWatched = true;
+        globalThis.fetch = w;
+    }
+    try {
+        const es = SillyTavern.getContext().eventSource;
+        if (es?.emit && !es.__risuWatched) {
+            es.__risuWatched = true;
+            const emit = es.emit;
+            es.emit = function (name, ...a) {
+                const e = keep(events, { name: String(name), start: performance.now(), end: null });
+                const done = () => { e.end = performance.now(); };
+                let p;
+                try { p = emit.call(this, name, ...a); } catch (err) { done(); throw err; }
+                if (p && typeof p.then === 'function') p.then(done, done); else done();
+                return p;
+            };
+            const emitSync = es.emitAndWait;
+            if (typeof emitSync === 'function') es.emitAndWait = function (name, ...a) {
+                const e = keep(events, { name: String(name), start: performance.now(), end: null });
+                try { return emitSync.call(this, name, ...a); } finally { e.end = performance.now(); }
+            };
+        }
+    } catch { }
 }
 let current = null;   // { label, step, avatar, bot, modules, at }
 
@@ -126,6 +198,7 @@ let installed = false;
 export function installFreezeRecorder() {
     if (installed) return;
     installed = true;
+    try { watchRequests(); } catch (e) { console.warn('[RisuCompat] freeze clues', e); }
     const clear = () => { try { localStorage.removeItem(STAGE_KEY); } catch { } };
     addEventListener('pagehide', clear);
     addEventListener('beforeunload', clear);

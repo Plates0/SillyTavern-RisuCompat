@@ -434,7 +434,10 @@ own work took that time, or it was only waiting for SillyTavern), *right after
 RisuCompat put* a message or the background on the page (the browser
 applying its CSS and layout), or *outside RisuCompat steps* (SillyTavern,
 another extension or the browser). Time with the tab in the background is no
-longer counted as frozen. The module line also lists each module's lorebook
+longer counted as frozen. For freezes outside RisuCompat it adds clues: a
+synchronous request the page was locked waiting for (and its address), the
+SillyTavern event being handled, requests still pending, or the last
+SillyTavern event before the freeze. The module line also lists each module's lorebook
 entries, background, assets and total size.
 
 Lorebooks with thousands of entries (often modules) are read much faster
