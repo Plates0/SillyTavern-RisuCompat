@@ -420,7 +420,25 @@ export async function openTogglePopup() {
         }
         group.append(row);
     }
-    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: false, okButton: 'Close' });
+    // many toggles: a search box, and the list scrolls inside the popup
+    const rows = wrap.querySelectorAll('.risu-toggle-row');
+    if (rows.length > 10) {
+        const search = document.createElement('input');
+        search.type = 'search';
+        search.className = 'text_pole risu-toggle-search';
+        search.placeholder = `Search ${rows.length} toggles…`;
+        search.addEventListener('input', () => {
+            const q = search.value.trim().toLowerCase();
+            rows.forEach(r => { r.style.display = !q || r.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+            wrap.querySelectorAll('details').forEach(d => {
+                const any = [...d.querySelectorAll('.risu-toggle-row')].some(r => r.style.display !== 'none');
+                d.style.display = any ? '' : 'none';
+                if (q && any) d.open = true;
+            });
+        });
+        wrap.prepend(search);
+    }
+    await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: false, okButton: 'Close', allowVerticalScrolling: true });
 }
 
 function setToggle(key, value) {

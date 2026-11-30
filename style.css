@@ -163,7 +163,8 @@ body.risu-device-mobile.risu-compat-fixed-ui.risu-compat-fit-screen #sheld { con
 .risu-compat-settings.risu-drop { outline: 2px dashed var(--SmartThemeQuoteColor); }
 .risu-compat-settings textarea { width: 100%; }
 
-.risu-toggle-popup { display: flex; flex-direction: column; gap: 0.5rem; text-align: left; }
+.risu-toggle-popup { display: flex; flex-direction: column; gap: 0.5rem; text-align: left; max-height: 70vh; max-height: 70dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-right: 4px; }
+.risu-toggle-search { position: sticky; top: 0; z-index: 1; margin: 0 0 2px; }
 .risu-toggle-popup .risu-toggle-row { display: flex; gap: 0.5rem; align-items: center; }
 .risu-toggle-popup .risu-toggle-row > span { flex: 1; }
 .risu-toggle-popup details { border: 1px solid var(--SmartThemeBorderColor); border-radius: 6px; padding: 0.25rem 0.5rem; }
