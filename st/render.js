@@ -418,6 +418,7 @@ export function installStyleResets() {
     document.head.append(el); // (re)move to the end
 }
 
+const runningButtons = new Set();
 export function installInteractionHandlers() {
     watchChatHeight();
     const handler = async (event) => {
@@ -430,6 +431,11 @@ export function installInteractionHandlers() {
         const triggerName = origin.getAttribute('risu-trigger');
         const triggerId = origin.getAttribute('risu-id');
         const btnEvent = origin.getAttribute('risu-btn');
+        // a second tap while the same button is still working (often waiting
+        // for the AI) would run it, and its requests, twice
+        const key = `${triggerName ?? ''}|${btnEvent ?? ''}|${triggerId ?? ''}`;
+        if (runningButtons.has(key)) { globalThis.toastr?.info('Still working on that one…', 'RisuAI', { timeOut: 1500, preventDuplicates: true }); return; }
+        runningButtons.add(key);
         const { runTrigger } = await import('../risu/triggers.js');
         const { runLuaInteractionTrigger } = await import('../risu/scriptings.js');
         const { CurrentTriggerIdStore, setCurrentChat } = await import('../risu/shim.js');
@@ -445,6 +451,7 @@ export function installInteractionHandlers() {
             });
         } finally {
             end();
+            runningButtons.delete(key);
         }
         if (triggerName && triggerId) setTimeout(() => CurrentTriggerIdStore.set(null), 100);
         rerenderAllSoon(0);

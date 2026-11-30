@@ -116,7 +116,7 @@
 }
 .risu-chattext .x-risu-tool-call { opacity: 0.8; font-size: 0.9em; }
 .risu-chattext pre.hljs { padding: 0.5rem; overflow-x: auto; border-radius: 0.25rem; }
-.risu-chattext [risu-btn], .risu-chattext [risu-trigger] { cursor: pointer; }
+.risu-chattext [risu-btn], .risu-chattext [risu-trigger] { cursor: pointer; touch-action: manipulation; }
 
 /* Background embedding layer sits behind the chat log. No z-index here, so
    position:fixed elements inside it can float above the chat like in RisuAI. */
@@ -522,3 +522,5 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-log-failures { margin-top: 8px; }
 .risu-log-fail pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; max-height: 30vh; overflow: auto; background: rgba(0, 0, 0, .3); padding: 6px; border-radius: 6px; }
 .risu-log-fail summary { cursor: pointer; font-size: .85em; }
+/* the busy indicator and the waiting pill sit in the same place: stack them */
+body:has(#risu-compat-busy) .risu-request-pill { top: calc(var(--topBarBlockSize, 50px) + 48px); }
