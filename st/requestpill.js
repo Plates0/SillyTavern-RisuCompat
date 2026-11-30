@@ -46,7 +46,7 @@ export function requestStarted(label) {
     clearTimeout(hideTimer);
     draw();
     if (!timer) timer = setInterval(draw, 1000);
-    return (ok = true, message = '') => {
+    const done = (ok = true, message = '') => {
         if (!active.delete(id)) return;
         if (!active.size) { clearInterval(timer); timer = 0; }
         if (!ok) {
@@ -61,6 +61,9 @@ export function requestStarted(label) {
         if (active.size) draw();
         else pill?.remove();
     };
+    // retries / fallback: say so on the pill
+    done.relabel = (text) => { const r = active.get(id); if (r) { r.label = text; draw(); } };
+    return done;
 }
 
 export const _test = { active: () => active.size };

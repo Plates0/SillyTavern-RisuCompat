@@ -883,6 +883,41 @@ test('prompt size: measured at each step, biggest growth found', async () => {
     assert.equal(await ps.finishSizes(3), null, 'used once');
 });
 
+test('aux models: retries before falling back to the main connection', async () => {
+    const aux = await import(new URL('st/auxmodels.js', EXT));
+    const settings = (await import(new URL('st/settings.js', EXT))).getSettings();
+    const savedSvc = ctx.ConnectionManagerRequestService, savedGen = ctx.generateRaw, savedExt = ctx.extensionSettings.connectionManager;
+    const savedTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (f) => savedTimeout(f, 0); // no real waiting between tries
+    let calls = 0, mainCalls = 0, fail = 2;
+    ctx.ConnectionManagerRequestService = {
+        getSupportedProfiles: () => [{ id: 'p1', name: 'Cheap' }],
+        constructPrompt: (m) => m,
+        sendRequest: async () => { calls++; if (fail-- > 0) throw new Error('503 busy'); return { content: 'aux answer' }; },
+    };
+    ctx.extensionSettings.connectionManager ??= { profiles: [{ id: 'p1', name: 'Cheap' }] };
+    ctx.generateRaw = async () => { mainCalls++; return 'main answer'; };
+    const before = { ...settings };
+    try {
+        settings.auxModels = { default: 'p1' };
+        settings.auxRetries = 2; settings.auxFallbackToMain = true;
+        assert.equal(await aux.sendRisuRequest([{ role: 'user', content: 'mood?' }], 'emotion'), 'aux answer');
+        assert.equal(calls, 3); assert.equal(mainCalls, 0);
+        // still failing after the retries: the main connection takes over
+        calls = 0; fail = 99; const relabels = [];
+        assert.equal(await aux.sendRisuRequest([{ role: 'user', content: 'mood?' }], 'emotion', { onRetry: (n, of) => relabels.push(`${n}/${of}`), onFallback: () => relabels.push('main') }), 'main answer');
+        assert.equal(calls, 3); assert.equal(mainCalls, 1); assert.deepEqual(relabels, ['1/2', '2/2', 'main']);
+        // no fallback: a clear error
+        calls = 0; settings.auxFallbackToMain = false; settings.auxRetries = 0;
+        await assert.rejects(aux.sendRisuRequest([{ role: 'user', content: 'x' }], 'emotion'), /Auxiliary model request failed: 503 busy/);
+        assert.equal(calls, 1);
+    } finally {
+        Object.assign(settings, { auxModels: before.auxModels, auxRetries: before.auxRetries, auxFallbackToMain: before.auxFallbackToMain });
+        ctx.ConnectionManagerRequestService = savedSvc; ctx.generateRaw = savedGen; globalThis.setTimeout = savedTimeout;
+        if (savedExt === undefined) delete ctx.extensionSettings.connectionManager;
+    }
+});
+
 test('the extension\'s own requests are not touched by its prompt hooks', async () => {
     const rt = await import(new URL('st/runtime.js', EXT));
     const aux = await import(new URL('st/auxmodels.js', EXT));

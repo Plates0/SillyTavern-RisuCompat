@@ -391,7 +391,10 @@ export async function requestChatData(arg, mode) {
         const done = requestStarted(`${via} (${where})`);
         try {
             const { sendRisuRequest } = await import('../st/auxmodels.js');
-            const result = await sendRisuRequest(prompt, mode ?? 'model');
+            const result = await sendRisuRequest(prompt, mode ?? 'model', {
+                onRetry: (n, of) => done.relabel?.(`${via} (${where}, retry ${n} of ${of})`),
+                onFallback: () => done.relabel?.(`${via} (${mode}: aux model failed, main connection)`),
+            });
             done(true);
             noteOutcome(entry, true);
             return { type: 'success', result: String(result ?? '') };

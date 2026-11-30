@@ -42,6 +42,7 @@ export const DEFAULTS = Object.freeze({
     auxModels: { default: '' },  // Risu aux job → Connection Manager profile id ('' = main connection)
     auxMaxTokens: 1024,
     auxFallbackToMain: true,
+    auxRetries: 0,              // extra tries on an aux model before falling back / giving up
     realmSort: 'recommended',
     realmNsfw: false,
     realmTermsAccepted: false,

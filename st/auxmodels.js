@@ -180,17 +180,31 @@ async function sendRisuRequestInner(messages, mode, opts) {
     if (!profileId) return String(await mainRequest(messages, opts) ?? '');
     const s = getSettings();
     const svc = ctx().ConnectionManagerRequestService;
-    try {
-        const prompt = svc.constructPrompt(messages, profileId);
-        const res = await svc.sendRequest(profileId, prompt, Number(opts.maxTokens) || Number(s.auxMaxTokens) || 1024, { stream: false, extractData: true, includePreset: true, includeInstruct: true });
-        const text = typeof res === 'string' ? res : (res?.content ?? '');
-        return String(text);
-    } catch (e) {
-        const detail = e?.cause?.message ?? e?.message ?? String(e);
-        if (s.auxFallbackToMain) {
-            console.warn('[RisuCompat] aux model failed, using the main connection:', detail);
-            return String(await mainRequest(messages, opts) ?? '');
+    // tries on the aux model before giving up (or falling back to the main connection)
+    const retries = Math.max(0, Math.min(10, Math.round(Number(s.auxRetries) || 0)));
+    let detail = '';
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        if (attempt) {
+            opts.onRetry?.(attempt, retries);
+            await new Promise(r => setTimeout(r, Math.min(8000, 1000 * 2 ** (attempt - 1))));
         }
-        throw new Error(`Auxiliary model request failed: ${detail}`);
+        try {
+            const prompt = svc.constructPrompt(messages, profileId);
+            const res = await svc.sendRequest(profileId, prompt, Number(opts.maxTokens) || Number(s.auxMaxTokens) || 1024, { stream: false, extractData: true, includePreset: true, includeInstruct: true });
+            const text = String(typeof res === 'string' ? res : (res?.content ?? ''));
+            // an empty reply is a failed request too (often a filter, or thinking only)
+            if (text.trim()) return text;
+            detail = 'empty reply';
+        } catch (e) {
+            detail = e?.cause?.message ?? e?.message ?? String(e);
+        }
+        console.warn(`[RisuCompat] aux model ${mode} failed (try ${attempt + 1} of ${retries + 1}): ${detail}`);
     }
+    if (s.auxFallbackToMain) {
+        console.warn('[RisuCompat] aux model failed, using the main connection:', detail);
+        opts.onFallback?.();
+        return String(await mainRequest(messages, opts) ?? '');
+    }
+    if (detail === 'empty reply') return '';
+    throw new Error(`Auxiliary model request failed${retries ? ` (${retries + 1} tries)` : ''}: ${detail}`);
 }

@@ -647,8 +647,12 @@ ${AUX_JOBS.map(([k, label, hint]) => `<label class="risu-ed-field" title="${esc(
 <div class="flex-container">
   <label class="flex1">Max tokens for aux requests <input type="number" class="text_pole" data-aux-num value="${Number(s.auxMaxTokens) || 1024}" min="16" max="65536"></label>
 </div>
-<label class="checkbox_label"><input type="checkbox" data-aux-fallback ${s.auxFallbackToMain ? 'checked' : ''}><span>If the aux model fails, retry with the current connection</span></label>`;
+<div class="flex-container">
+  <label class="flex1" title="How many more times a failed (or empty) aux request is tried on the aux model, a little later each time, before falling back to the current connection or giving up. 0 = no retries.">Retries on the aux model before falling back <input type="number" class="text_pole" data-aux-retries value="${Math.max(0, Number(s.auxRetries) || 0)}" min="0" max="10"></label>
+</div>
+<label class="checkbox_label"><input type="checkbox" data-aux-fallback ${s.auxFallbackToMain ? 'checked' : ''}><span>If the aux model still fails, use the current connection instead</span></label>`;
     host.querySelectorAll('[data-aux]').forEach(el => el.addEventListener('change', () => { s.auxModels[el.dataset.aux] = el.value; saveSettings(); renderAuxPanel(); }));
     host.querySelector('[data-aux-num]').addEventListener('change', (e) => { s.auxMaxTokens = Number(e.target.value) || 1024; saveSettings(); });
     host.querySelector('[data-aux-fallback]').addEventListener('change', (e) => { s.auxFallbackToMain = e.target.checked; saveSettings(); });
+    host.querySelector('[data-aux-retries]').addEventListener('change', (e) => { const n = Math.max(0, Math.min(10, Math.round(Number(e.target.value) || 0))); e.target.value = n; s.auxRetries = n; saveSettings(); });
 }

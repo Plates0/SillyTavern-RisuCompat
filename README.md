@@ -414,9 +414,12 @@ extension panel. You can set one default and override it for each job:
 | Emotion / Memory / Translate | `axLLM` with that mode |
 
 Chat replies, Lua `LLM()` / `simpleLLM()` and "Run LLM" effects set to the
-main model use your current connection. Aux requests never switch it. If an
-aux request fails, it retries on the current connection, unless you turn
-that off. Script model calls only run for bots you allowed low-level access.
+main model use your current connection. Aux requests never switch it. A
+failed (or empty) aux request can be tried again on the aux model first:
+**Retries on the aux model before falling back** (0 by default; each retry
+waits a little longer: 1, 2, 4… seconds). If it still fails, it's sent to the
+current connection, unless you turn that off. The "Waiting for the AI" pill
+shows the retries and the fallback. Script model calls only run for bots you allowed low-level access.
 
 ## Offline use
 
