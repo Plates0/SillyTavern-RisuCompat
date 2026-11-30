@@ -64,11 +64,8 @@ export function installBigMessageHandling() {
         const post = (init?.method ?? 'GET').toUpperCase() === 'POST';
         // saving: never write the placeholder into the chat file
         if (post && (url === '/api/chats/save' || url === '/api/chats/group/save') && typeof init?.body === 'string' && init.body.includes(HIDDEN_JSON)) {
-            try {
-                const body = JSON.parse(init.body);
-                if (Array.isArray(body.chat)) unhideAll(body.chat);
-                init = { ...init, body: JSON.stringify(body) };
-            } catch { /* send it as it was */ }
+            // plain text replacement: no need to parse the whole chat on every save
+            init = { ...init, body: init.body.split(`,${HIDDEN_JSON}`).join('').split(`${HIDDEN_JSON},`).join('').split(HIDDEN_JSON).join('') };
         }
         const res = await orig.call(this, input, init);
         // loading a RisuAI bot's chat: big messages get the placeholder before SillyTavern formats them
