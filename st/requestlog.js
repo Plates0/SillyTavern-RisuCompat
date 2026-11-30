@@ -11,8 +11,7 @@ const GEN_RE = /\/api\/backends\/[^?]*generate/;
 /** A new turn: the user sent a message, or a reply is regenerated. */
 export function startTurn(by) {
     // the last turn's reply keeps its final count
-    const prev = turn;
-    if (prev?.msg?.extra?.risu_lore) prev.msg.extra.risu_lore.requests = summary(prev);
+    refresh(turn);
     turn = { at: Date.now(), by, total: 0, known: [], msg: null };
     return turn;
 }
@@ -22,6 +21,18 @@ export const currentTurn = () => turn;
 export function noteRequest(what, via, mode = '') {
     if (!turn) return;
     turn.known.push({ what, via, mode, at: Date.now() - turn.at });
+    refresh();
+}
+
+/** The reply of this turn: its saved list follows every new request. */
+export function attachTurn(msg) {
+    if (!turn || !msg) return;
+    turn.msg = msg;
+    refresh();
+}
+function refresh(t = turn) {
+    const r = t?.msg?.extra?.risu_lore;
+    if (r) r.requests = summary(t);
 }
 
 /** Counts every generation request this page sends. */
@@ -32,7 +43,7 @@ export function installRequestCounter() {
     globalThis.fetch = function (input, init) {
         try {
             const url = typeof input === 'string' ? input : input?.url ?? '';
-            if (turn && GEN_RE.test(url) && (init?.method ?? 'GET').toUpperCase() === 'POST') turn.total++;
+            if (turn && GEN_RE.test(url) && (init?.method ?? 'GET').toUpperCase() === 'POST') { turn.total++; refresh(); }
         } catch { /* never break SillyTavern's own requests */ }
         return orig.apply(this, arguments);
     };

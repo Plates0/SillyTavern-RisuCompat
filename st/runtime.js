@@ -20,7 +20,7 @@ import { getCurrentSTCharacter, getRisuData } from './bridge.js';
 import { updateToggleButton } from './ui.js';
 import { buildLoreReport, setLastLoreReport, attachLoreReport, ensureLoreButton, lastLoreReport, probeOf, normalizeForMatch } from './loreview.js';
 import { sizeStage, sizeSent, finishSizes } from './promptsize.js';
-import { startTurn, currentTurn, noteRequest, summary as requestSummary } from './requestlog.js';
+import { startTurn, currentTurn, noteRequest, attachTurn } from './requestlog.js';
 import { busyStart, chatOpenHandled, paintFrame, resetPerf, timed } from './perf.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -443,6 +443,14 @@ export async function onMessageReceived(mesId, type) {
     const stMsg = c.chat[mesId];
     if (!stMsg || stMsg.is_user || stMsg.is_system) return;
     if (attachLoreReport(stMsg)) setLastLoreReport(null);
+    // the requests of this turn: listed at once, and kept up to date while the bot's scripts still run
+    if (currentTurn()) {
+        stMsg.extra ??= {};
+        stMsg.extra.risu_lore ??= { at: Date.now(), budget: null, used: 0, entries: [] };
+        const sw0 = stMsg.swipe_info?.[stMsg.swipe_id ?? 0];
+        if (sw0) { sw0.extra ??= {}; sw0.extra.risu_lore = stMsg.extra.risu_lore; }
+        attachTurn(stMsg);
+    }
     ensureLoreButton(globalThis.document?.querySelector(`#chat .mes[mesid="${mesId}"]`));
     // how big the prompt really was (counted in the background)
     finishSizes(mesId).then((size) => {
@@ -475,20 +483,8 @@ export async function onMessageReceived(mesId, type) {
         }
     }, { render: true });
     rerenderAllSoon();
-    {
-        const t = currentTurn();
-        if (t) {
-            stMsg.extra ??= {};
-            stMsg.extra.risu_lore ??= { at: Date.now(), budget: null, used: 0, entries: [] };
-            stMsg.extra.risu_lore.requests = requestSummary(t);
-            const sw = stMsg.swipe_info?.[stMsg.swipe_id ?? 0];
-            if (sw) { sw.extra ??= {}; sw.extra.risu_lore = stMsg.extra.risu_lore; }
-            t.msg = stMsg;
-            ensureLoreButton(globalThis.document?.querySelector(`#chat .mes[mesid="${mesId}"]`));
-            // keep it after a reload too
-            try { c.saveChatDebounced?.() ?? c.saveChat?.(); } catch { }
-        }
-    }
+    // the bot's scripts are done: keep the list after a reload too
+    if (currentTurn()?.msg === stMsg) { try { c.saveChatDebounced?.() ?? c.saveChat?.(); } catch { } }
     if (resend && resendGuard < 3) {
         resendGuard++;
         setTimeout(() => ctx().generate('normal').finally(() => { resendGuard = Math.max(0, resendGuard - 1); }), 100);
