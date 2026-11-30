@@ -120,7 +120,7 @@ every asset and script, and go through the same importer as local files.
 | Background embedding (character + modules) | Drawn behind the chat. Its `<style>` blocks style messages the same way they do in RisuAI. |
 | HTML/CSS in messages | markdown-it rendering and DOMPurify sanitizing, using RisuAI's settings. Class names are scoped (`x-risu-*`). Bot CSS can't affect the rest of SillyTavern. |
 | Buttons and forms (`risu-btn`, `risu-trigger`, `risu-form`), BGM (`{{bgm::}}`) | Work in chat messages and the background. |
-| Modules | Library in the panel. Enable each one for every chat or for the current character. |
+| Modules | Library in the panel. Enable each one for every chat or for the current character. Untick **On** to switch a module off everywhere without opening a chat (handy if a chat with it misbehaves). |
 | Trigger "command" effects | Run as STscript (`/send`, `/sendas`, `/cut`, `/setvar` … are compatible). |
 | Image generation from triggers/Lua | Uses SillyTavern's Image Generation extension (`/sd`). |
 

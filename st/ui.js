@@ -283,9 +283,10 @@ export function renderModuleList() {
     const charMods = new Set(getRisuData(char)?.modules ?? []);
     if (!s.modules.length) { host.innerHTML = '<small>No modules imported yet.</small>'; return; }
     host.innerHTML = s.modules.map(m => `
-<div class="risu-module-row" data-id="${esc(m.id)}">
+<div class="risu-module-row${m.off ? ' risu-module-off' : ''}" data-id="${esc(m.id)}">
   <div class="risu-module-name" title="${esc(m.description)}">${esc(m.name)}
     <small>${[m.lorebook?.length && `${m.lorebook.length} lore`, m.regex?.length && `${m.regex.length} regex`, m.trigger?.length && `${m.trigger.length} triggers`, m.assets?.length && `${m.assets.length} assets`].filter(Boolean).join(' · ')}</small></div>
+  <label class="checkbox_label" title="Untick to switch this module off everywhere (every bot and chat) without opening a chat"><input type="checkbox" data-act="on" ${m.off ? '' : 'checked'}>On</label>
   <label class="checkbox_label" title="Active in every chat"><input type="checkbox" data-act="global" ${s.enabledModules.includes(m.id) ? 'checked' : ''}>All</label>
   <label class="checkbox_label" title="Active for the current character"><input type="checkbox" data-act="char" ${charMods.has(m.id) ? 'checked' : ''} ${char ? '' : 'disabled'}>This char</label>
   <div class="menu_button fa-solid fa-pen-to-square" data-act="edit" title="Edit module"></div>
@@ -293,6 +294,13 @@ export function renderModuleList() {
 </div>`).join('');
     host.querySelectorAll('.risu-module-row').forEach(row => {
         const id = row.dataset.id;
+        row.querySelector('[data-act="on"]').addEventListener('change', (e) => {
+            const m = getModuleById(id);
+            if (!m) return;
+            m.off = !e.target.checked;
+            row.classList.toggle('risu-module-off', m.off);
+            saveSettings(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
+        });
         row.querySelector('[data-act="global"]').addEventListener('change', (e) => {
             const set = new Set(s.enabledModules);
             e.target.checked ? set.add(id) : set.delete(id);

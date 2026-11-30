@@ -43,7 +43,7 @@ function activeModuleList(char) {
     const out = [];
     for (const id of ids) {
         const m = getModuleById(id);
-        if (m) out.push(m);
+        if (m && !m.off) out.push(m);
     }
     return out;
 }

@@ -543,3 +543,4 @@ body:has(#risu-compat-busy) .risu-request-pill { top: calc(var(--topBarBlockSize
 .risu-hub-paused > i { color: #e6a028; }
 .risu-hub-paused > span { flex: 1 1 180px; }
 .risu-hub-paused .menu_button { margin: 0; }
+.risu-module-row.risu-module-off .risu-module-name { opacity: .5; text-decoration: line-through; }
