@@ -214,6 +214,8 @@ export function featureList() {
         { id: 'inspect', help: 'Tap any button or element of the bot afterwards to see what it\'s supposed to do and why it doesn\'t work, instead of running it. From there you can run it and watch, or ask the bot assistant.', bot: true, icon: 'fa-crosshairs', label: 'Inspect', menu: 'RisuAI Inspect a button', desc: 'Tap a button of the bot to see why it does or doesn\'t work', needsBot: true, run: () => import('./inspect.js').then(m => m.startInspect()) },
         { id: 'perf', help: 'A report on what makes the current chat slow (page size, the bot\'s CSS, the extension\'s own work), to share when asking for help.', icon: 'fa-gauge-high', label: 'Performance', menu: 'RisuAI Performance', desc: 'What makes this chat slow', run: openPerformanceReport },
         { id: 'cleanup', help: 'Finds asset files and expression images that deleted RisuAI bots left behind and offers to delete them.', icon: 'fa-broom', label: 'Clean up', menu: 'RisuAI Clean up files', desc: 'Delete files that deleted bots left behind', run: () => import('./cleanup.js').then(m => m.runCleanup()).catch(err('RisuAI cleanup')) },
+        { id: 'serverlog', help: 'SillyTavern\'s terminal output, right here (handy on a phone): errors from your provider, failed requests and so on, with an "only errors" filter. Needs a small server plugin that comes with this extension (the window explains how to set it up); the failed requests as the browser saw them work without it.', icon: 'fa-terminal', label: 'Server log', menu: 'RisuAI Server log', desc: 'What SillyTavern printed in its terminal', run: () => import('./serverlog.js').then(m => m.openServerLog()) },
+        { id: 'settings', help: 'Opens this extension\'s settings in SillyTavern\'s Extensions panel.', icon: 'fa-gear', label: 'Settings', menu: 'RisuAI Settings', desc: 'The extension\'s settings', run: openExtensionSettings },
     ];
 }
 
@@ -225,6 +227,17 @@ function menuItem(id, icon, label, run) {
     item.innerHTML = `<div class="fa-solid ${icon} extensionsMenuExtensionButton"></div><span>${esc(label)}</span>`;
     item.addEventListener('click', run);
     return item;
+}
+
+/** Opens SillyTavern's Extensions panel at this extension's settings. */
+export function openExtensionSettings() {
+    const block = document.getElementById('risu_compat_settings');
+    const drawer = document.getElementById('extensions-settings-button');
+    const panel = drawer?.querySelector('.drawer-content');
+    if (panel && !panel.classList.contains('openDrawer')) drawer.querySelector('.drawer-toggle, .drawer-icon')?.click();
+    const content = block?.querySelector('.inline-drawer-content');
+    if (content && getComputedStyle(content).display === 'none') block.querySelector('.inline-drawer-toggle')?.click();
+    setTimeout(() => block?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 250);
 }
 
 /** The wand menu: one "RisuAI" entry that opens the hub (or every tool, if asked). */

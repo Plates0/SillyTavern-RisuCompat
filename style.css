@@ -429,7 +429,7 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-hub-sub { flex: 1; font-size: .8em; opacity: .65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .risu-hub-head .menu_button { margin: 0; padding: 4px 8px; width: auto; }
 .risu-hub-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.risu-hub-grid4 { grid-template-columns: repeat(4, 1fr); }
+.risu-hub-grid4 { grid-template-columns: repeat(3, 1fr); }
 .risu-hub-grid4 .risu-hub-item { min-height: 54px; font-size: .75em; padding: 8px 2px; }
 .risu-hub-title { font-size: .72em; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 6px 2px 4px; }
 .risu-hub-item {
@@ -508,3 +508,17 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-request-failed { border-color: #c0504d; color: #ff9a9a; }
 @media (prefers-reduced-motion: reduce) { .risu-request-spin { animation-duration: 2.4s; } }
 .risu-req-failed { color: #ff9a9a; font-size: .85em; }
+
+/* ---------- Server log ---------- */
+.risu-log { text-align: left; }
+.risu-log-bar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.risu-log-bar .menu_button { margin: 0; width: auto; }
+.risu-log-status { font-size: .8em; opacity: .75; margin: 4px 0; }
+.risu-log-lines { max-height: 55vh; overflow: auto; font-size: 11px; line-height: 1.35; background: rgba(0, 0, 0, .35); padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }
+.risu-log-bad { color: #ff9a9a; }
+.risu-log-note { opacity: .6; font-size: .85em; }
+.risu-log-help { opacity: 1; font-size: 1.15em; }
+.risu-log-help code { font-size: .9em; word-break: break-all; }
+.risu-log-failures { margin-top: 8px; }
+.risu-log-fail pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; max-height: 30vh; overflow: auto; background: rgba(0, 0, 0, .3); padding: 6px; border-radius: 6px; }
+.risu-log-fail summary { cursor: pointer; font-size: .85em; }

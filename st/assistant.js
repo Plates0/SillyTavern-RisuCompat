@@ -731,6 +731,14 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
                     return b;
                 };
                 row.append(mk('fa-rotate-right', 'Retry', 0));
+                {
+                    const b = document.createElement('div');
+                    b.className = 'menu_button menu_button_icon';
+                    b.title = 'What SillyTavern printed in its terminal';
+                    b.innerHTML = '<i class="fa-solid fa-terminal"></i><span>Server log</span>';
+                    b.addEventListener('click', () => import('./serverlog.js').then(m => m.openServerLog()));
+                    row.append(b);
+                }
                 if (v.empty) row.append(mk('fa-brain', 'Retry with more room to answer', v.budget || 0, Math.max(16000, (v.maxTokens || 4000) * 2)));
                 if (!v.small) row.append(mk('fa-compress', 'Retry with a smaller request', Math.max(1500, Math.min(SIZES.small, Math.floor((v.tokens || SIZES.normal) / 2)))));
                 div.append(row);

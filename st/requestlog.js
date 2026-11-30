@@ -50,12 +50,25 @@ export function installRequestCounter() {
     installed = true;
     const orig = globalThis.fetch;
     globalThis.fetch = function (input, init) {
+        let gen = false, url = '';
         try {
-            const url = typeof input === 'string' ? input : input?.url ?? '';
-            if (turn && GEN_RE.test(url) && (init?.method ?? 'GET').toUpperCase() === 'POST') { turn.total++; refresh(); }
+            url = typeof input === 'string' ? input : input?.url ?? '';
+            gen = GEN_RE.test(url) && (init?.method ?? 'GET').toUpperCase() === 'POST';
+            if (turn && gen) { turn.total++; refresh(); }
         } catch { /* never break SillyTavern's own requests */ }
-        return orig.apply(this, arguments);
+        const p = orig.apply(this, arguments);
+        if (gen) p.then(res => { if (!res.ok) keepFailure(url, res); }, err => keepFailure(url, null, err)).catch(() => { });
+        return p;
     };
+}
+
+/** The last failed generation requests, as the browser saw them. */
+export const recentFailures = [];
+async function keepFailure(url, res, err) {
+    let body = '';
+    try { body = res ? (await res.clone().text()).slice(0, 4000) : String(err?.message ?? err); } catch { }
+    recentFailures.push({ at: Date.now(), url: url.replace(/^.*\/api\/backends\//, ''), status: res?.status ?? 0, statusText: res?.statusText ?? 'network error', body });
+    if (recentFailures.length > 20) recentFailures.shift();
 }
 
 /** A short, saved summary of the turn. */

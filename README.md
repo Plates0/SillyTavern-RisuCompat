@@ -60,7 +60,8 @@ that floats over the page. Drag it anywhere on the screen; it stays where you
 leave it (separately on each device). The hub has the tools for the current
 bot (Toggles, Editor, Portraits, Variables, Lorebook, Translate bot, Bot
 assistant, Inspect) and the
-general ones (RisuRealm, Import file, Performance, Clean up). The **?** button
+general ones (RisuRealm, Import file, Performance, Clean up, Server log,
+Settings). The **?** button
 next to the close button explains what each one does, and the screen button
 next to it switches between the desktop and phone/tablet layout for bot UI.
 
@@ -460,6 +461,30 @@ UI is then placed inside the chat column, and CSS sizes in `vh` mean the
 height of the chat area, so a full-screen shop or menu fits between the top
 bar and the input bar. In the desktop layout `vh` means the visible part of
 the screen. **Fit bot UI to the screen** in the settings turns both off.
+
+## Server log
+
+**Server log** in the RisuAI hub shows what SillyTavern printed in its
+terminal (provider errors, failed requests…), so you can check an error from
+your phone. It updates every 2 seconds and has an "Only errors and warnings"
+filter and a Copy button. The bot assistant's error message has a
+**Server log** button too.
+
+Reading the terminal needs a small SillyTavern **server plugin** that comes
+with this extension:
+
+1. In the extension's folder (`SillyTavern/data/<user>/extensions/SillyTavern-RisuCompat`,
+   or `SillyTavern/public/scripts/extensions/third-party/SillyTavern-RisuCompat`
+   when installed for all users), copy the `server-plugin/risucompat-logs`
+   folder into `SillyTavern/plugins/`.
+2. In `SillyTavern/config.yaml`, set `enableServerPlugins: true`.
+3. Restart SillyTavern.
+
+Server plugins run with the same access as SillyTavern itself; this one only
+keeps the last 3000 lines SillyTavern printed (in memory, nothing is saved),
+and in multi-user setups only admins can read them. Without the plugin, the
+Server log still lists the failed requests as the browser saw them, with the
+error each one got back.
 
 ## Settings
 

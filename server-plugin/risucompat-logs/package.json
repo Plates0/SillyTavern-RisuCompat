@@ -1,0 +1,7 @@
+{
+  "name": "risucompat-logs",
+  "version": "1.0.0",
+  "description": "Lets the RisuAI Compatibility extension show SillyTavern's terminal output in the browser.",
+  "type": "module",
+  "main": "index.js"
+}
