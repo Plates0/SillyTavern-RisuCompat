@@ -171,7 +171,11 @@ for the reply to be sent again, at most 3 times) or from other SillyTavern
 extensions and features (Summarize, Character Expressions set to use the LLM,
 image prompts…). The extension only sends requests of its own when you use
 the translator or the bot assistant. The book button on a reply lists every
-request of that turn and what asked for it.
+request of that turn and what asked for it (it fills in while the bot's
+scripts are still working). While the bot's scripts wait for an answer, a
+small **Waiting for the AI** pill at the top of the chat says what asked and
+for how long; a failed request shows there for a few seconds. It can be
+turned off in the settings.
 
 ### Lorebook budget
 

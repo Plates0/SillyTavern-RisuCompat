@@ -28,6 +28,7 @@ export const DEFAULTS = Object.freeze({
     hubMode: 'button',          // feature hub: button | tab | both | menu (wand menu only)
     hubTabSide: 'right',        // edge tab: left | right
     hubLocked: false,           // the hub button/tab can't be dragged
+    showRequestPill: true,      // a pill while the bot's scripts wait for the AI
     wandMenuAll: false,         // also list every feature in the wand menu
     uploadSprites: true,        // also register emotion images as ST expressions
     syncExpressions: true,      // @@emo → /expression-set

@@ -380,11 +380,22 @@ export async function requestChatData(arg, mode) {
     try {
         const prompt = (arg.formated ?? []).map(m => ({ role: m.role, content: m.content }));
         const stack = globalThis.__risuRunStack ?? [];
+        const via = stack.at(-1) ?? 'a trigger';
         const { noteRequest } = await import('../st/requestlog.js');
-        noteRequest('the bot\'s scripts', stack.at(-1) ?? 'a trigger', mode ?? 'model');
-        const { sendRisuRequest } = await import('../st/auxmodels.js');
-        const result = await sendRisuRequest(prompt, mode ?? 'model');
-        return { type: 'success', result: String(result ?? '') };
+        noteRequest('the bot\'s scripts', via, mode ?? 'model');
+        const { requestStarted } = await import('../st/requestpill.js');
+        const { profileForMode } = await import('../st/auxmodels.js');
+        const where = mode && mode !== 'model' ? (profileForMode(mode) ? `${mode} model` : `${mode}, main connection`) : 'main connection';
+        const done = requestStarted(`${via} (${where})`);
+        try {
+            const { sendRisuRequest } = await import('../st/auxmodels.js');
+            const result = await sendRisuRequest(prompt, mode ?? 'model');
+            done(true);
+            return { type: 'success', result: String(result ?? '') };
+        } catch (e) {
+            done(false, e?.message ?? e);
+            throw e;
+        }
     } catch (e) {
         return { type: 'fail', result: String(e?.message ?? e) };
     }

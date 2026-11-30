@@ -54,6 +54,7 @@ const CHECKS = [
     ['loreViaWorldInfo', 'Chat Completion: send the RisuAI lorebook through the preset\'s World Info slots'],
     ['backgroundEmbedding', 'Show background embeddings'],
     ['fixedUI', 'Let floating bot UI stay on screen (turns off the chat blur for RisuAI bots)'],
+    ['showRequestPill', 'Show a "waiting for the AI" pill while the bot\'s scripts wait for a reply (auxiliary models, extra requests)'],
     ['fitScreen', 'Fit bot UI to the screen (in the hub\'s phone/tablet layout: inside the chat area, not behind the top bar, input bar or browser toolbars)'],
     ['showEditorButton', 'Show the RisuAI editor button next to the chat input'],
     ['showBusyIndicator', 'Show a loading indicator while the page is busy'],
