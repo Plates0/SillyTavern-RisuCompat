@@ -481,8 +481,12 @@ export async function onMessageReceived(mesId, type) {
             stMsg.extra ??= {};
             stMsg.extra.risu_lore ??= { at: Date.now(), budget: null, used: 0, entries: [] };
             stMsg.extra.risu_lore.requests = requestSummary(t);
+            const sw = stMsg.swipe_info?.[stMsg.swipe_id ?? 0];
+            if (sw) { sw.extra ??= {}; sw.extra.risu_lore = stMsg.extra.risu_lore; }
             t.msg = stMsg;
             ensureLoreButton(globalThis.document?.querySelector(`#chat .mes[mesid="${mesId}"]`));
+            // keep it after a reload too
+            try { c.saveChatDebounced?.() ?? c.saveChat?.(); } catch { }
         }
     }
     if (resend && resendGuard < 3) {
