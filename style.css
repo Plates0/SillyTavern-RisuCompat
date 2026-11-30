@@ -370,7 +370,11 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
   background: var(--SmartThemeBlurTintColor, #1e1e24); border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.45); resize: both; overflow: hidden; min-width: 300px; min-height: 260px; text-align: left; }
 @media (max-width: 700px) { .risu-as { left: 0; right: 0; bottom: 0; width: 100vw; height: 75vh; border-radius: 12px 12px 0 0; resize: none; } }
 .risu-as-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--SmartThemeBorderColor, #555); cursor: move; user-select: none; -webkit-user-select: none; touch-action: none; }
-.risu-as-sub { font-size: .8em; opacity: .7; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.risu-as-sub { font-size: .8em; opacity: .7; flex: 1; min-width: 0; display: flex; gap: 0; white-space: nowrap; }
+/* a long bot name gives way first: which model is used stays readable */
+.risu-as-botname { min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.risu-as-model { flex: 0 0 auto; max-width: 65%; overflow: hidden; text-overflow: ellipsis; }
+.risu-as-model::before { content: ' · '; white-space: pre; }
 .risu-as-tools { display: flex; gap: 4px; }
 .risu-as-tools .menu_button, .risu-as-input .menu_button { width: auto; margin: 0; padding: 4px 8px; }
 .risu-as-log { flex: 1; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
@@ -524,3 +528,7 @@ body.risu-inspecting #chat .mes_text *:hover, body.risu-inspecting #risu-compat-
 .risu-log-fail summary { cursor: pointer; font-size: .85em; }
 /* the busy indicator and the waiting pill sit in the same place: stack them */
 body:has(#risu-compat-busy) .risu-request-pill { top: calc(var(--topBarBlockSize, 50px) + 48px); }
+@media (max-width: 600px) {
+    .risu-as-head { flex-wrap: wrap; row-gap: 2px; }
+    .risu-as-sub { order: 10; flex-basis: 100%; }
+}

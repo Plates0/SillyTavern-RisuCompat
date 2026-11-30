@@ -642,7 +642,7 @@ export function openAssistant({ attach = null, prompt = '' } = {}) {
     panel.className = 'risu-as';
     panel.innerHTML = `
 <div class="risu-as-head">
-  <i class="fa-solid fa-comments"></i><b>Bot assistant</b><span class="risu-as-sub">${esc(char.name)} · ${esc(modelName())}</span>
+  <i class="fa-solid fa-comments"></i><b>Bot assistant</b><span class="risu-as-sub" title="${esc(char.name)} · ${esc(modelName())}"><span class="risu-as-botname">${esc(char.name)}</span><span class="risu-as-model">${esc(modelName())}</span></span>
   <div class="risu-as-tools">
     <div class="menu_button menu_button_icon risu-as-opts" title="Context budget and reply length"><i class="fa-solid fa-sliders"></i></div>
     <div class="menu_button menu_button_icon risu-as-inspect" title="Tap an element of the bot to inspect it"><i class="fa-solid fa-crosshairs"></i></div>
