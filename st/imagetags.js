@@ -1793,9 +1793,14 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
 </div>
 <small>A pack holds only the conversion (which entries, the picture names, the pictures), not your lorebooks, so your own edits don't travel. Importing it on a fresh copy of the bot redoes the conversion on that bot's own entries in seconds, without the AI.</small>`;
     let chosen = null;
-    box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
+    let picked = null;
+    box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+        chosen = b.dataset.act;
+        if (chosen === 'import') picked = pickFiles(); // right in the tap, or iPad Safari won't open it
+        box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click();
+    }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, verify: verifyFlow, aicheck: aiCheckFlow, browse: browseFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, verify: verifyFlow, aicheck: aiCheckFlow, browse: browseFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: () => importPack(picked), toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
@@ -2539,7 +2544,7 @@ async function restoreFlow() {
 /* ------------------------------------------------------------------ */
 /* Packs: converted entries + picture list + pictures, to share        */
 /* ------------------------------------------------------------------ */
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), verify: () => verifyFlow(), browse: () => browseFlow(), aicheck: () => aiCheckFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), verify: () => verifyFlow(), browse: () => browseFlow(), aicheck: () => aiCheckFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o), packFromFiles: (l) => packFromFiles(l) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();
@@ -2557,14 +2562,38 @@ async function exportPack() {
     toast()?.success(`Saved ${a.download} (${(bytes.length / 1048576).toFixed(1)} MB).`, 'Image tags');
 }
 
-function pickFile() {
+/**
+ * Opens the file picker. Must be called right in a tap's handler: iPad Safari
+ * only opens it then. No file-type filter (Safari greys out .zip files with
+ * one); several files are allowed, for a pack the Files app has unzipped.
+ */
+function pickFiles() {
     return new Promise((res) => {
         const inp = document.createElement('input');
         inp.type = 'file';
-        inp.accept = '.zip,application/zip';
-        inp.onchange = () => res(inp.files?.[0] ?? null);
+        inp.multiple = true;
+        inp.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.append(inp);
+        const done = (v) => { res(v); inp.remove(); };
+        inp.addEventListener('change', () => done(inp.files?.length ? [...inp.files] : null));
+        inp.addEventListener('cancel', () => done(null));
         inp.click();
     });
+}
+
+/** The pack's files: from its .zip, or from its unzipped files (manifest.json and the pictures). */
+async function packFromFiles(list) {
+    if (!list?.length) return null;
+    const zipFile = list.find(f => /\.zip$/i.test(f.name)) ?? (list.length === 1 ? list[0] : null);
+    if (zipFile) {
+        const bytes = new Uint8Array(await zipFile.arrayBuffer());
+        if (isZip(bytes)) return unzip(bytes);
+    }
+    const man = list.find(f => /manifest\.json$/i.test(f.name));
+    if (!man) throw new Error('Pick the image tags pack (.zip), or the manifest.json and pictures of an unzipped one.');
+    const files = new Map([['manifest.json', new Uint8Array(await man.arrayBuffer())]]);
+    for (const f of list) if (f !== man) files.set(`images/${f.name}`, new Uint8Array(await f.arrayBuffer()));
+    return files;
 }
 
 /** Builds the pack's bytes (exportPack downloads them). Only the conversion: no lorebooks, so your own edits don't travel. */
@@ -2618,11 +2647,14 @@ function findOriginal(data, r) {
  * entries (copies, originals switched off) with the pack's names, and the
  * pictures are added. Returns a report.
  */
-export async function applyPack(bytes) {
+export async function applyPack(input) {
     const c = ctx();
     const char = getCurrentSTCharacter();
-    if (!isZip(bytes)) throw new Error('That isn\'t an image tags pack (.zip).');
-    const files = await unzip(bytes);
+    let files = input instanceof Map ? input : null;
+    if (!files) {
+        if (!isZip(input)) throw new Error('That isn\'t an image tags pack (.zip).');
+        files = await unzip(input);
+    }
     const raw = files.get('manifest.json');
     if (!raw) throw new Error('No manifest.json in the pack.');
     const m = JSON.parse(new TextDecoder().decode(raw));
@@ -2654,9 +2686,22 @@ export async function applyPack(bytes) {
     }
     const urlOf = (img) => urls.get(img.file) ?? img.orig;
     const mine = await characterBooks(char);
-    const target = (name) => (mine.includes(name) ? name : mine.length === 1 ? mine[0] : name);
+    if (!mine.length) throw new Error('This bot has no lorebook linked. Import its lorebook first (SillyTavern asks when you import the bot), then the pack.');
     const books = new Map();
     const load = async (name) => { if (!books.has(name)) books.set(name, await c.loadWorldInfo(name)); return books.get(name); };
+    // the pack's lorebook names may differ here ("Bot (1)"): use the linked book where its entries are
+    const targets = new Map();
+    for (const name of new Set([...records, ...guides].map(r => r.book))) {
+        if (mine.includes(name)) { targets.set(name, name); continue; }
+        let best = mine[0], hits = -1;
+        for (const b of mine) {
+            const d = await load(b);
+            const n = [...records, ...guides].filter(r => r.book === name && d && findOriginal(d, r)).length;
+            if (n > hits) { best = b; hits = n; }
+        }
+        targets.set(name, best);
+    }
+    const target = (name) => targets.get(name) ?? mine[0];
     const report = { applied: [], already: [], missing: [], changed: [], guides: 0 };
     const packList = { images: m.images ?? [] };
     formatOverride = fmt;
@@ -2725,12 +2770,12 @@ export async function applyPack(bytes) {
     return { ...report, images: list.images.length };
 }
 
-async function importPack() {
-    const f = await pickFile();
-    if (!f) return;
+async function importPack(picked = null) {
+    const chosenFiles = await (picked ?? pickFiles());
+    if (!chosenFiles) return;
     const t = progressPill('Image tags: applying the pack…');
     let r;
-    try { r = await applyPack(new Uint8Array(await f.arrayBuffer())); } finally { t.done(); }
+    try { r = await applyPack(await packFromFiles(chosenFiles)); } finally { t.done(); }
     fixImages(document.getElementById('chat'));
     const c = ctx();
     const li = (a) => `<ul>${a.slice(0, 30).map(x => `<li>${esc(x)}</li>`).join('')}${a.length > 30 ? `<li>… and ${a.length - 30} more</li>` : ''}</ul>`;

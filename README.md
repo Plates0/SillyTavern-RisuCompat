@@ -538,8 +538,11 @@ the picture names (your AI-review choices, merged duplicates, clean-ups),
 the image instructions and the pictures. It doesn't carry your lorebooks, so
 your own edits to the bot don't travel. A converted copy you deleted isn't in
 the pack (that entry stays as it is on the other bot); a copy whose original
-you deleted goes in as it is and lands on the same entry of the other bot. **Import pack** redoes the conversion
-on the open bot's own entries in seconds, without the AI: copies are made and
+you deleted goes in as it is and lands on the same entry of the other bot. **Import pack** (pick the .zip, or the
+manifest.json and pictures of an unzipped pack; if the bot's lorebook has
+another name there, like "Bot (1)", the linked lorebook holding its entries is
+used) redoes the conversion on the open bot's own entries in seconds, without
+the AI: copies are made and
 the originals switched off as usual. A report lists entries that differ from
 the ones the pack was made from (this bot's text is used; new pictures get
 automatic names) and entries it couldn't find. So to get a clean bot without
