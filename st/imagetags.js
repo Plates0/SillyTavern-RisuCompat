@@ -457,6 +457,14 @@ You may also get ANSWERS THE USER ALREADY GAVE about other entries (often the sa
 Reply with JSON only:
 {"entries": {"E1": {"names": {"3": "kita.dancing.1", "4": "kita.dancing.2"}, "notes": "one short sentence", "applied": "bath pictures are a sequence"}, "E2": {"names": {}}}, "questions": [{"entry": "E3", "question": "…"}]}`;
 
+/** Entries per AI request: any number from 1 to 100 (5 if unset). */
+export function perRequestSetting(v = getSettings().imageTagsPerRequest) {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : 5;
+}
+/** How much entry text goes into one request: enough for the number asked for, at least 16k characters. */
+const requestChars = (per) => Math.min(400000, Math.max(16000, per * 4000));
+
 /** The review prompt, with the user's own wishes for the names (they come first). */
 function aiSystem(extra = '') {
     const w = [String(getSettings().imageTagsWish ?? '').trim(), String(extra ?? '').trim()].filter(Boolean).join('\n');
@@ -1229,10 +1237,10 @@ ${dropped ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl
                 } catch (e) { if (ac.signal.aborted) break; }
             }
             if (useAi && !ac.signal.aborted) {
-                const per = Number(st.imageTagsPerRequest) || 5, par = Number(st.imageTagsAtOnce) || 3;
+                const per = perRequestSetting(st.imageTagsPerRequest), par = Number(st.imageTagsAtOnce) || 3;
                 const batches = [];
                 let cur = [], size = 0;
-                for (const e of entries) { const n = leftText(e).length; if (cur.length && (cur.length >= per || size + n > 16000)) { batches.push(cur); cur = []; size = 0; } cur.push(e); size += n; }
+                for (const e of entries) { const n = leftText(e).length; if (cur.length && (cur.length >= per || size + n > requestChars(per))) { batches.push(cur); cur = []; size = 0; } cur.push(e); size += n; }
                 if (cur.length) batches.push(cur);
                 let next = 0, done = 0;
                 const worker = async () => {
@@ -1469,7 +1477,7 @@ async function chooseWork(books, changes) {
     const all = books.flatMap(b => Object.entries(b.data.entries).filter(([, e]) => !e?.disable).map(([uid, e]) => ({ book: b.name, uid, e })));
     const guessGuide = all.filter(x => !changes.some(ch => ch.book === x.book && ch.uid === x.uid) && looksLikeGuide(x.e.content ?? ''));
     const st = getSettings();
-    const per = [1, 3, 5, 8].includes(Number(st.imageTagsPerRequest)) ? Number(st.imageTagsPerRequest) : 5;
+    const per = perRequestSetting(st.imageTagsPerRequest);
     const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
     const batch = [0, 10, 25, 50, 100].includes(Number(st.imageTagsBatch)) ? Number(st.imageTagsBatch) : 25;
     const box = document.createElement('div');
@@ -1498,8 +1506,10 @@ async function chooseWork(books, changes) {
   <option value="all">All chosen entries</option>
 </select></label>
 <label>Your wishes for the names (optional, kept for next time):<textarea class="text_pole risu-imgtags-wish" rows="2" placeholder="e.g. always say the outfit and the place; use Korean tags; name CGs after the scene">${esc(st.imageTagsWish ?? '')}</textarea></label>
-<label>AI speed: <select class="text_pole risu-imgtags-per">${[1, 3, 5, 8].map(n => `<option value="${n}" ${n === per ? 'selected' : ''}>${n} entr${n === 1 ? 'y' : 'ies'} per request</option>`).join('')}</select>
+<label>AI speed: <input type="number" class="text_pole risu-imgtags-per" min="1" max="100" step="1" value="${per}" style="width:5em"> entries per request</label>
+<label>
 <select class="text_pole risu-imgtags-par">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === par ? 'selected' : ''}>${n} request${n === 1 ? '' : 's'} at once</option>`).join('')}</select></label>
+<small>Any number from 1 to 100. More entries per request means fewer requests (good for providers that count requests), but each reply is longer, so a model with a small output limit may cut it off. A cut-off reply is asked for once more; if that fails too, those entries keep their automatic names (you'll see it in the comparison). Raise the assistant's max reply length if that happens.</small>
 <label>Convert in batches of: <select class="text_pole risu-imgtags-batch">${[[10, '10 entries'], [25, '25 entries'], [50, '50 entries'], [100, '100 entries'], [0, 'everything at once']].map(([n, t]) => `<option value="${n}" ${n === batch ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
 <small>Each batch is reviewed, compared and saved before the next one starts, so a crash or reload only loses the batch it was on, and less is kept in memory. Good for big bots and tablets.</small>
 <small>More entries per request and more requests at once finish much sooner; lower them if your provider limits requests per minute or the replies come back cut off. Stopping the review keeps what's done.</small>
@@ -1562,7 +1572,7 @@ async function chooseWork(books, changes) {
         newGuide: box.querySelector('.risu-it-gnew').checked,
         download: box.querySelector('.risu-imgtags-dl').checked,
         aiMode: box.querySelector('.risu-imgtags-ai').value,
-        perRequest: (st.imageTagsPerRequest = Number(box.querySelector('.risu-imgtags-per').value)),
+        perRequest: (st.imageTagsPerRequest = perRequestSetting(box.querySelector('.risu-imgtags-per').value)),
         atOnce: (st.imageTagsAtOnce = Number(box.querySelector('.risu-imgtags-par').value)),
         batch: (st.imageTagsBatch = Number(box.querySelector('.risu-imgtags-batch').value)),
         wish: (st.imageTagsWish = box.querySelector('.risu-imgtags-wish').value.trim()),
@@ -1768,7 +1778,7 @@ async function reviewAll(list, { perRequest = 5, atOnce = 3, memory: shared = nu
     let cur = [], size = 0;
     for (const ch of list) {
         const n = ch.before.length;
-        if (cur.length && (cur.length >= perRequest || size + n > 16000)) { batches.push(cur); cur = []; size = 0; }
+        if (cur.length && (cur.length >= perRequest || size + n > requestChars(perRequest))) { batches.push(cur); cur = []; size = 0; }
         cur.push(ch); size += n;
     }
     if (cur.length) batches.push(cur);
@@ -1983,6 +1993,7 @@ async function reviewAgainFlow() {
   <div class="menu_button risu-it-all">Select shown</div><div class="menu_button risu-it-none">Clear shown</div></div>
 <div class="risu-it-count"><small>0 chosen</small></div>
 <label class="checkbox_label"><input type="checkbox" class="risu-ra-ai" checked><span><b>Let the AI redo the names of all chosen entries first</b> (in batches, like the conversion; your answers to its questions are reused)</span></label>
+<label><input type="number" class="text_pole risu-ra-per" min="1" max="100" step="1" value="${perRequestSetting(st.imageTagsPerRequest)}" style="width:5em"> entries per request</label>
 <label>What the AI should do (optional; also saved as your wishes for the names):<textarea class="text_pole risu-ra-wish" rows="2" placeholder="e.g. make the tags more descriptive: expression, outfit, place, who else is there">${esc(st.imageTagsWish ?? '')}</textarea></label>
 <div class="risu-it-list">${items.map((it, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${it.ch.comment} ${it.x.book}`.toLowerCase())}"><input type="checkbox"><span>${esc(it.ch.comment || '(no name)')}</span><small>${it.ch.pics.length} pictures</small></label>`).join('')}</div>`;
     pickBox.querySelector('.risu-it-filter').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); pickBox.querySelectorAll('.risu-it-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; }); });
@@ -1998,10 +2009,11 @@ async function reviewAgainFlow() {
     if (!chosen.length) return;
     const redo = pickBox.querySelector('.risu-ra-ai').checked;
     st.imageTagsWish = pickBox.querySelector('.risu-ra-wish').value.trim();
+    st.imageTagsPerRequest = perRequestSetting(pickBox.querySelector('.risu-ra-per').value);
     try { (await import('./settings.js')).saveSettings(); } catch { }
     let reviewed = chosen.map(it => ({ ch: it.ch }));
     if (redo) {
-        const per = [1, 3, 5, 8].includes(Number(st.imageTagsPerRequest)) ? Number(st.imageTagsPerRequest) : 5;
+        const per = perRequestSetting(st.imageTagsPerRequest);
         const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
         const r = await reviewAll(chosen.map(it => it.ch), { perRequest: per, atOnce: par });
         if (!r) return;

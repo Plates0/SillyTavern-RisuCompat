@@ -451,7 +451,7 @@ changes per entry, and **Save** writes them into the same copies (the
 switched-off originals stay as they are). By default only
 entries with sequences or doubles are reviewed, which keeps the tokens down;
 plain emotion lists convert automatically. To go faster, several entries go
-in one request (1, 3, 5 or 8) and several requests run at once (1 to 4); the
+in one request (any number from 1 to 100; 5 by default) and several requests run at once (1 to 4); the
 AI only lists the names it changes. Stopping keeps what's reviewed so far;
 the rest keep their automatic names.
 
