@@ -1185,11 +1185,13 @@ ${fixable.length ? `<p><b>Rebuild</b> makes the ${fixable.length} entr${fixable.
     const t2 = progressPill('Image tags: rebuilding…');
     let n = 0, added = 0;
     try {
+        markStep('rebuilding entries (Check against the originals)');
         const before = list.images.length;
         n = await rebuildCopies(list, null, new Set(fixable.map(x => x.e.x)));
         added = list.images.length - before;
+        markStep('saving the picture list (Check against the originals)');
         await saveImageList({ ...list });
-    } finally { t2.done(); }
+    } finally { t2.done(); markStep(null); }
     lookupCache = null;
     toast()?.success(`Rebuilt ${n} entr${n === 1 ? 'y' : 'ies'}${added ? `; ${added} picture${added === 1 ? '' : 's'} added` : ''}.`, 'Image tags');
 }
@@ -1349,6 +1351,7 @@ ${r.lines.map((l, i) => `<label class="checkbox_label risu-cl-line"><input type=
     box.replaceChildren();
     const t = progressPill('Image tags: saving…');
     try {
+        markStep('rebuilding entries (Clean up)');
         list.format = newFmt;
         formatOverride = { ...DEFAULT_FORMAT, ...newFmt };
         try { await rebuildCopies(list, null); } finally { formatOverride = null; }
@@ -1360,7 +1363,7 @@ ${r.lines.map((l, i) => `<label class="checkbox_label risu-cl-line"><input type=
             await saveBook(a.g.x.book, data);
         }
         await saveImageList({ ...list });
-    } finally { t.done(); }
+    } finally { t.done(); markStep(null); }
     toast()?.success(`Cleaned up: ${removed} line${removed === 1 ? '' : 's'} removed${adds.length ? ', instructions updated' : ''}${fmtChanged ? ', lists re-formatted' : ''}.`, 'Image tags');
 }
 
@@ -2108,6 +2111,8 @@ async function reviewAgainFlow() {
 <div class="risu-it-count"><small>0 chosen</small></div>
 <label class="checkbox_label"><input type="checkbox" class="risu-ra-ai" checked><span><b>Let the AI redo the names of all chosen entries first</b> (in batches, like the conversion; your answers to its questions are reused)</span></label>
 <label><input type="number" class="text_pole risu-ra-per" min="1" max="100" step="1" value="${perRequestSetting(st.imageTagsPerRequest)}" style="width:5em"> entries per request</label>
+<label>In batches of: <select class="text_pole risu-ra-batch">${[[10, '10 entries'], [25, '25 entries'], [50, '50 entries'], [100, '100 entries'], [0, 'everything at once']].map(([n, t]) => `<option value="${n}" ${n === ([0, 10, 25, 50, 100].includes(Number(st.imageTagsBatch)) ? Number(st.imageTagsBatch) : 25) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+<small>Each batch is redone, compared and saved before the next one starts, so a crash or reload only loses the batch it was on.</small>
 <label>What the AI should do (optional; also saved as your wishes for the names):<textarea class="text_pole risu-ra-wish" rows="2" placeholder="e.g. make the tags more descriptive: expression, outfit, place, who else is there">${esc(st.imageTagsWish ?? '')}</textarea></label>
 <div class="risu-it-list">${items.map((it, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${it.ch.comment} ${it.x.book}`.toLowerCase())}"><input type="checkbox"><span>${esc(it.ch.comment || '(no name)')}</span><small>${it.ch.pics.length} pictures</small></label>`).join('')}</div>`;
     pickBox.querySelector('.risu-it-filter').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); pickBox.querySelectorAll('.risu-it-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; }); });
@@ -2125,16 +2130,40 @@ async function reviewAgainFlow() {
     st.imageTagsWish = pickBox.querySelector('.risu-ra-wish').value.trim();
     st.imageTagsPerRequest = perRequestSetting(pickBox.querySelector('.risu-ra-per').value);
     try { (await import('./settings.js')).saveSettings(); } catch { }
-    let reviewed = chosen.map(it => ({ ch: it.ch }));
-    if (redo) {
-        const per = perRequestSetting(st.imageTagsPerRequest);
-        const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
-        const r = await reviewAll(chosen.map(it => it.ch), { perRequest: per, atOnce: par });
-        if (!r) return;
-        reviewed = r;
-    }
-    if (!(await compareAndChoose(reviewed, [], { okButton: 'Save', title: 'Review converted entries' }))) return;
-    // write the chosen names into the copies, and into the picture list (names stay unique in the bot)
+    const size = [0, 10, 25, 50, 100].includes(Number(st.imageTagsBatch)) ? Number(st.imageTagsBatch) : 25;
+    const batch = Number(pickBox.querySelector('.risu-ra-batch')?.value ?? size);
+    st.imageTagsBatch = batch;
+    const step = batch > 0 ? batch : chosen.length;
+    const parts = [];
+    for (let k = 0; k < chosen.length; k += step) parts.push(chosen.slice(k, k + step));
+    const memory = reviewMemory(); // answers carry over between batches
+    let saved = 0;
+    try {
+        for (let n = 0; n < parts.length; n++) {
+            const of = parts.length > 1 ? ` (batch ${n + 1} of ${parts.length})` : '';
+            let reviewed = parts[n].map(it => ({ ch: it.ch }));
+            if (redo) {
+                markStep(`the AI was redoing names${of}`);
+                const per = perRequestSetting(st.imageTagsPerRequest);
+                const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
+                const r = await reviewAll(parts[n].map(it => it.ch), { perRequest: per, atOnce: par, memory });
+                if (!r) break;
+                reviewed = r;
+            }
+            markStep(`the comparison was open${of}`);
+            if (!(await compareAndChoose(reviewed, [], { okButton: parts.length > 1 ? 'Save this batch' : 'Save', title: `Review converted entries${parts.length > 1 ? ` · batch ${n + 1} of ${parts.length}` : ''}` }))) break;
+            reviewed = null;
+            await saveReviewed(parts[n], books, list, of);
+            saved += parts[n].length;
+        }
+    } finally { markStep(null); }
+    if (saved) toast()?.success(`Saved ${saved} entr${saved === 1 ? 'y' : 'ies'}${parts.length > 1 ? ` (${Math.ceil(saved / step)} of ${parts.length} batches)` : ''}.`, 'Image tags');
+}
+
+/** Writes the chosen names of some reviewed entries into their copies and the picture list (names stay unique in the bot). */
+async function saveReviewed(chosen, books, list, of = '') {
+    const c = ctx();
+    markStep(`saving the names${of}`);
     for (const it of chosen) {
         const others = new Set(list.images.filter(i => !it.imgs.includes(i)).map(i => i.name));
         it.ch.names = uniqueAcross([it.ch.names], others)[0];
@@ -2150,11 +2179,13 @@ async function reviewAgainFlow() {
     }
     for (const [name, data] of books) {
         if (!chosen.some(it => it.x.book === name)) continue;
+        markStep(`saving the lorebook “${name}”${of}`);
         await saveBook(name, data);
         try { c.reloadWorldInfoEditor?.(name); } catch { }
     }
+    markStep(`saving the picture list${of}`);
     await saveImageList({ ...list });
-    toast()?.success(`Saved ${chosen.length} entr${chosen.length === 1 ? 'y' : 'ies'}.`, 'Image tags');
+    lookupCache = null;
 }
 
 async function downloadFlow() {

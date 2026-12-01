@@ -450,7 +450,10 @@ that entry; ask as many times as you like before converting. The rewritten
 image instructions have the same box. **Review converted entries** (in the
 Image tags window) goes over entries you've already converted: pick some or
 all (select shown / clear shown), and by default the AI first redoes all their
-names (in batches, with your wishes, e.g. "make the tags more descriptive").
+names (with your wishes, e.g. "make the tags more descriptive"). It works in
+batches like the conversion (25 entries by default): each batch is redone,
+compared and saved before the next, so a crash or reload only loses the batch
+it was on, and the notice after a reload says where it stopped.
 You see their names as they are now next to the AI's, can still ask for
 changes per entry, and **Save** writes them into the same copies (the
 switched-off originals stay as they are). By default only
