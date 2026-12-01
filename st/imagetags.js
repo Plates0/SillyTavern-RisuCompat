@@ -1546,6 +1546,7 @@ async function cleanupFlow() {
     if (!list?.converted?.length) { toast()?.info('Convert the picture lists first.', 'Image tags'); return; }
     const { entries, guides } = await loadConverted(list);
     if (!entries.length) { toast()?.info('The converted entries couldn\'t be matched to their originals.', 'Image tags'); return; }
+    const st = getSettings();
     const fmt = { ...DEFAULT_FORMAT, ...(list.format ?? {}) };
     const dropped = entries.filter(e => e.x.drop?.length).length;
     const q = document.createElement('div');
@@ -1555,106 +1556,228 @@ async function cleanupFlow() {
 <label class="checkbox_label"><input type="checkbox" class="risu-cl-seq" ${fmt.seqNote ? 'checked' : ''}><span>Explain sequences in every list (“dancing.1-4 <i>(a sequence: show 1 to 4 in order)</i>”). Off: the instructions explain it once.</span></label>
 <label class="checkbox_label"><input type="checkbox" class="risu-cl-head" ${fmt.header ? 'checked' : ''}><span>Full header line (“Kita's images (show one by writing &lt;img src="kita.TAGS"&gt;, with the tags that fit best from this list):”). Off: “Kita's images (kita.TAGS):”</span></label>
 <label class="checkbox_label"><input type="checkbox" class="risu-cl-ex" ${fmt.example ? 'checked' : ''}><span>“Example: &lt;img src="…"&gt;” line under each list</span></label>
+<small>The look applies to every converted entry (except the ones fixed by Check with the AI).</small>
 <h4>The AI</h4>
-<label class="checkbox_label"><input type="checkbox" class="risu-cl-ai" checked><span>Ask the AI to find lines that are no longer needed (text about the old links, repeats of the image instructions). You confirm each entry before anything changes.</span></label>
+<label class="checkbox_label"><input type="checkbox" class="risu-cl-ai" checked><span>Ask the AI to find lines that are no longer needed (text about the old links, repeats of the image instructions) in the entries below. You confirm each line before anything changes.</span></label>
 ${guides.length ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl-guide" checked><span>Check that the image instructions explain everything the lists no longer say (like what “1-4” means)</span></label>` : ''}
 ${dropped ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl-back"><span>Put back the lines removed by earlier clean-ups (${dropped} entries)</span></label>` : ''}
-<small>Only the “(image tags)” copies change; the originals stay as they are.</small>`;
-    if (await c.callGenericPopup(q, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Continue', cancelButton: 'Cancel', wide: true }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
+<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-cl-filter" placeholder="Search entries…">
+  <div class="menu_button risu-cl-all">Select shown</div><div class="menu_button risu-cl-none">Clear shown</div></div>
+<div class="risu-cl-count"><small></small></div>
+<div class="risu-it-list risu-cl-list">${entries.map((e, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${e.orig.comment ?? ''} ${e.x.book}`.toLowerCase())}"><input type="checkbox" checked><span>${esc(e.orig.comment || '(no name)')}</span><small>${e.plan.pics.length} pictures${e.x.pinned ? ' · fixed by the AI check' : ''}${e.x.drop?.length ? ` · ${e.x.drop.length} line${e.x.drop.length === 1 ? '' : 's'} removed before` : ''}</small></label>`).join('')}</div>
+<label><input type="number" class="text_pole risu-cl-per" min="1" max="100" step="1" value="${perRequestSetting(st.imageTagsPerRequest)}" style="width:5em"> entries per request</label>
+<label>In batches of: <select class="text_pole risu-cl-batch">${[[10, '10 entries'], [25, '25 entries'], [50, '50 entries'], [100, '100 entries'], [0, 'everything at once']].map(([n, t]) => `<option value="${n}" ${n === ([0, 10, 25, 50, 100].includes(Number(st.imageTagsBatch)) ? Number(st.imageTagsBatch) : 25) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+<small>Each batch is looked at, confirmed and saved before the next one starts. Only the “(image tags)” copies change; the originals stay as they are.</small>`;
+    const rows = [...q.querySelectorAll('.risu-cl-list .risu-it-row')];
+    const countEl = q.querySelector('.risu-cl-count small');
+    const recount = () => { countEl.textContent = `${rows.filter(r => r.querySelector('input').checked).length} of ${entries.length} chosen for the AI`; };
+    rows.forEach(r => r.querySelector('input').addEventListener('change', recount));
+    q.querySelector('.risu-cl-filter').addEventListener('input', (ev) => { const s2 = ev.target.value.trim().toLowerCase(); rows.forEach(r => { r.style.display = !s2 || r.dataset.find.includes(s2) ? '' : 'none'; }); });
+    const setShown = (on) => { rows.forEach(r => { if (r.style.display !== 'none') r.querySelector('input').checked = on; }); recount(); };
+    q.querySelector('.risu-cl-all').addEventListener('click', () => setShown(true));
+    q.querySelector('.risu-cl-none').addEventListener('click', () => setShown(false));
+    recount();
+    if (await c.callGenericPopup(q, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Continue', cancelButton: 'Cancel', wide: true, allowVerticalScrolling: true }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
     const newFmt = { seqNote: q.querySelector('.risu-cl-seq').checked, header: q.querySelector('.risu-cl-head').checked, example: q.querySelector('.risu-cl-ex').checked };
     const useAi = q.querySelector('.risu-cl-ai').checked;
     const checkGuide = !!q.querySelector('.risu-cl-guide')?.checked;
     const putBack = !!q.querySelector('.risu-cl-back')?.checked;
-    if (putBack) for (const e of entries) delete e.x.drop;
-    const guideText = guides.map(g => g.copy.content ?? '').join('\n\n---\n\n');
-    // the AI's suggestions
-    const removals = new Map(); // entry → { lines, why }
-    const guideAdds = [];
-    if (useAi || checkGuide) {
-        const ac = new AbortController();
-        const t = progressPill('Image tags: the AI is looking…', { onStop: () => ac.abort(), stopLabel: 'Stop (keeps what\'s found)' });
-        const st = getSettings();
-        const opts = { maxTokens: Number(st.assistantMaxTokens) || 8000, signal: ac.signal };
-        try {
-            if (checkGuide) for (const g of guides) {
-                t.set('Image tags: checking the image instructions…');
-                try {
-                    const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_GUIDE_SYSTEM }, { role: 'user', content: `INSTRUCTIONS:\n${g.copy.content ?? ''}\n\nEXAMPLE LIST:\n${listBlock(entries[0].plan.images, newFmt).slice(0, 1500)}` }], 'assistant', opts) ?? '');
-                    const j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
-                    if (String(j.add ?? '').trim()) guideAdds.push({ g, add: String(j.add).trim(), why: String(j.why ?? '') });
-                } catch (e) { if (ac.signal.aborted) break; }
-            }
-            if (useAi && !ac.signal.aborted) {
-                const per = perRequestSetting(st.imageTagsPerRequest), par = Number(st.imageTagsAtOnce) || 3;
-                const batches = [];
-                let cur = [], size = 0;
-                for (const e of entries) { const n = leftText(e).length; if (cur.length && (cur.length >= per || size + n > requestChars(per))) { batches.push(cur); cur = []; size = 0; } cur.push(e); size += n; }
-                if (cur.length) batches.push(cur);
-                let next = 0, done = 0;
-                const worker = async () => {
-                    while (next < batches.length && !ac.signal.aborted) {
-                        const batch = batches[next++];
-                        const text = batch.map((e, k) => `E${k + 1}: "${e.copy.comment || 'entry'}"\n${leftText(e)}`).join('\n\n---\n\n');
-                        try {
-                            const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_SYSTEM }, { role: 'user', content: `IMAGE INSTRUCTIONS:\n${guideText || '(none found: only remove text about the old links)'}\n\n===\n\n${text}` }], 'assistant', opts) ?? '');
-                            const j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
-                            batch.forEach((e, k) => {
-                                const r = j.entries?.[`E${k + 1}`];
-                                if (!r) return;
-                                const ok = removableLines(e);
-                                const seenLine = new Set();
-                                const lines = (Array.isArray(r.remove) ? r.remove : []).map(x => (typeof x === 'string' ? { text: x.trim(), why: String(r.why ?? '') } : { text: String(x?.line ?? '').trim(), why: String(x?.why ?? r.why ?? '') }))
-                                    .filter(x => ok.has(x.text) && !(e.x.drop ?? []).includes(x.text) && !seenLine.has(x.text) && seenLine.add(x.text));
-                                if (lines.length) removals.set(e, { lines });
-                            });
-                        } catch { }
-                        done += batch.length;
-                        t.set(`Image tags: the AI is looking ${done}/${entries.length}`);
-                    }
-                };
-                await Promise.all(Array.from({ length: Math.max(1, Math.min(par, batches.length)) }, worker));
-            }
-        } finally { t.done(); }
-    }
-    // confirm
+    const chosen = rows.filter(r => r.querySelector('input').checked).map(r => entries[Number(r.dataset.k)]);
+    const per = perRequestSetting(q.querySelector('.risu-cl-per').value);
+    const batch = Number(q.querySelector('.risu-cl-batch').value);
+    st.imageTagsPerRequest = per; st.imageTagsBatch = batch;
+    try { (await import('./settings.js')).saveSettings(); } catch { }
     const fmtChanged = !list.format || JSON.stringify(newFmt) !== JSON.stringify(fmt); // lists made before this setting have the old look
-    if (!removals.size && !guideAdds.length && !fmtChanged && !putBack) { toast()?.info('Nothing to clean up.', 'Image tags'); return; }
-    const rows = [...removals];
+    let removed = 0, guideDone = false, failedAll = [];
+    try {
+        // 1. the look and "put back": every entry at once (no AI involved)
+        if (fmtChanged || putBack) {
+            markStep('rebuilding entries (Clean up)');
+            const t = progressPill('Image tags: re-formatting the lists…');
+            try {
+                if (putBack) for (const e of entries) delete e.x.drop;
+                list.format = newFmt;
+                formatOverride = { ...DEFAULT_FORMAT, ...newFmt };
+                try { await rebuildCopies(list, null); } finally { formatOverride = null; }
+                await saveImageList({ ...list });
+            } finally { t.done(); }
+        }
+        // 2. the instructions
+        if (checkGuide) {
+            markStep('the AI was checking the image instructions (Clean up)');
+            const adds = await cleanupGuides(guides, entries, newFmt);
+            if (adds === null) return;
+            if (adds.length) {
+                const keep = await confirmCleanup([], adds, '');
+                if (keep === null) return;
+                await applyCleanup(keep, list);
+                guideDone = keep.adds.length > 0;
+            }
+        }
+        // 3. the AI on the chosen entries, batch by batch
+        if (useAi && chosen.length) {
+            const step = batch > 0 ? batch : chosen.length;
+            const parts = [];
+            for (let k = 0; k < chosen.length; k += step) parts.push(chosen.slice(k, k + step));
+            const guideText = guides.map(g => g.copy.content ?? '').join('\n\n---\n\n');
+            for (let n = 0; n < parts.length; n++) {
+                const of = parts.length > 1 ? ` (batch ${n + 1} of ${parts.length})` : '';
+                markStep(`the AI was looking for lines to remove (Clean up)${of}`);
+                const found = await cleanupLook(parts[n], list, guideText, per, of);
+                if (!found) break;
+                failedAll.push(...found.failed);
+                if (!found.removals.size && !found.failed.length && !found.skipped.length) continue;
+                markStep(`the clean-up confirmation was open${of}`);
+                const keep = await confirmCleanup([...found.removals], [], of, found);
+                if (keep === null) break;
+                markStep(`saving the clean-up${of}`);
+                removed += await applyCleanup(keep, list);
+            }
+        }
+    } finally { markStep(null); }
+    toast()?.success(`Cleaned up: ${removed} line${removed === 1 ? '' : 's'} removed${guideDone ? ', instructions updated' : ''}${fmtChanged ? ', lists re-formatted' : ''}${putBack ? ', earlier removals put back' : ''}${failedAll.length ? `; ${failedAll.length} entr${failedAll.length === 1 ? 'y' : 'ies'} couldn't be looked at (shown in the confirmation)` : ''}.`, 'Image tags');
+}
+
+/** What the clean-up AI may see and remove in an entry (AI-fixed entries: their own text, list lines kept out). */
+function cleanupView(e, list) {
+    if (!e.x.pinned) return { text: leftText(e), ok: removableLines(e) };
+    const mine = list.images.filter(i => i.from === fromKey(e.x)).map(i => i.name.slice(i.char.length + 1));
+    const isList = (l) => /images \(|^Example:/.test(l) || mine.some(r => l === r || l.startsWith(`${r} —`) || new RegExp(`^${r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\.\d+$/, '')}\\.\\d+(?:[-/]\\d+)*(?:\\s—|$)`).test(l));
+    const lines = String(e.copy.content ?? '').split('\n');
+    return { text: lines.map(l => (isList(l.trim()) ? '[PICTURE LIST LINE]' : l)).join('\n'), ok: new Set(lines.map(l => l.trim()).filter(l => l && !isList(l) && !/<\/?[\w:.-]+[^>]*>|\{\{/.test(l))) };
+}
+
+/** Asks the AI about some entries. Returns { removals: Map(entry → {lines}), failed: [entry], skipped: [{e, lines}] } or null if stopped. */
+async function cleanupLook(part, list, guideText, per, label) {
+    const ac = new AbortController();
+    const t = progressPill(`Image tags: the AI is looking${label}…`, { onStop: () => ac.abort(), stopLabel: 'Stop (keeps what\'s found)' });
+    const st = getSettings();
+    const opts = { maxTokens: Number(st.assistantMaxTokens) || 8000, signal: ac.signal };
+    const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
+    const views = new Map(part.map(e => [e, cleanupView(e, list)]));
+    const batches = [];
+    let cur = [], size = 0;
+    for (const e of part) { const n = views.get(e).text.length; if (cur.length && (cur.length >= per || size + n > requestChars(per))) { batches.push(cur); cur = []; size = 0; } cur.push(e); size += n; }
+    if (cur.length) batches.push(cur);
+    const removals = new Map(), failed = [], skipped = [];
+    let next = 0, done = 0;
+    const worker = async () => {
+        while (next < batches.length && !ac.signal.aborted) {
+            const b = batches[next++];
+            const text = b.map((e, k) => `E${k + 1}: "${e.copy.comment || 'entry'}"\n${views.get(e).text}`).join('\n\n---\n\n');
+            let j = null;
+            for (let attempt = 0; attempt < 2 && !j && !ac.signal.aborted; attempt++) {
+                try {
+                    const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_SYSTEM }, { role: 'user', content: `IMAGE INSTRUCTIONS:\n${guideText || '(none found: only remove text about the old links)'}\n\n===\n\n${text}` }], 'assistant', opts) ?? '');
+                    j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
+                } catch { j = null; }
+            }
+            if (!j) { if (!ac.signal.aborted) failed.push(...b); }
+            else b.forEach((e, k) => {
+                const r = j.entries?.[`E${k + 1}`];
+                if (!r) return;
+                const ok = views.get(e).ok;
+                const seenLine = new Set();
+                const all = (Array.isArray(r.remove) ? r.remove : []).map(x => (typeof x === 'string' ? { text: x.trim(), why: String(r.why ?? '') } : { text: String(x?.line ?? '').trim(), why: String(x?.why ?? r.why ?? '') })).filter(x => x.text && !seenLine.has(x.text) && seenLine.add(x.text));
+                const lines = all.filter(x => ok.has(x.text) && !(e.x.drop ?? []).includes(x.text));
+                const no = all.filter(x => !ok.has(x.text));
+                if (lines.length) removals.set(e, { lines });
+                if (no.length) skipped.push({ e, lines: no });
+            });
+            done += b.length;
+            t.set(`Image tags: the AI is looking${label} ${done}/${part.length}`);
+        }
+    };
+    try { await Promise.all(Array.from({ length: Math.max(1, Math.min(par, batches.length)) }, worker)); } finally { t.done(); }
+    return { removals, failed, skipped };
+}
+
+/** The instructions check: returns [{ g, add, why }] (null if stopped). */
+async function cleanupGuides(guides, entries, fmt) {
+    const ac = new AbortController();
+    const t = progressPill('Image tags: checking the image instructions…', { onStop: () => ac.abort(), stopLabel: 'Stop' });
+    const opts = { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal: ac.signal };
+    const adds = [];
+    try {
+        for (const g of guides) {
+            try {
+                const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_GUIDE_SYSTEM }, { role: 'user', content: `INSTRUCTIONS:\n${g.copy.content ?? ''}\n\nEXAMPLE LIST:\n${listBlock(entries[0].plan.images, fmt).slice(0, 1500)}` }], 'assistant', opts) ?? '');
+                const j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
+                if (String(j.add ?? '').trim()) adds.push({ g, add: String(j.add).trim(), why: String(j.why ?? '') });
+            } catch { if (ac.signal.aborted) return null; }
+        }
+    } finally { t.done(); }
+    return adds;
+}
+
+/** The confirmation: returns { rows: [[entry, lines]], adds: [{ a, text }] }, or null to stop. */
+async function confirmCleanup(rows, guideAdds, of, found = null) {
+    const c = ctx();
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
-    box.innerHTML = `<h3>Clean up: confirm</h3>
-${fmtChanged || putBack ? `<p>${fmtChanged ? 'The lists of all converted entries get the new look. ' : ''}${putBack ? 'Lines removed earlier come back.' : ''}</p>` : ''}
+    const failed = found?.failed ?? [], skipped = found?.skipped ?? [];
+    box.innerHTML = `<h3>Clean up: confirm${esc(of)}</h3>
 ${guideAdds.map((a, k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-gadd" data-k="${k}" checked><b>Add to “${esc(a.g.copy.comment || 'instructions')}”</b> <small>${esc(a.why)}</small></label><textarea class="text_pole risu-cl-gtext" data-k="${k}" rows="3">${esc(a.add)}</textarea></div>`).join('')}
-${rows.length ? `<p>${rows.length} entr${rows.length === 1 ? 'y has' : 'ies have'} lines the AI would remove (struck through), each with its reason. Nothing is removed until you press Apply; untick what should stay. Markup like &lt;tags&gt; and {{macros}} are never removed.</p>` : (useAi ? '<p>The AI found no lines to remove.</p>' : '')}
-${rows.map(([e, r], k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-row" data-k="${k}" checked><b>${esc(e.copy.comment || 'entry')}</b></label>
-${r.lines.map((l, i) => `<label class="checkbox_label risu-cl-line"><input type="checkbox" data-k="${k}" data-i="${i}" checked><span><del>${esc(l.text)}</del>${l.why ? ` <small>· ${esc(l.why)}</small>` : ''}</span></label>`).join('')}</div>`).join('')}`;
-    if (await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Apply', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
-    let removed = 0;
-    rows.forEach(([e, r], k) => {
+${rows.length ? `<p>${rows.length} entr${rows.length === 1 ? 'y has' : 'ies have'} lines the AI would remove (struck through), each with its reason. Nothing is removed until you press Apply; untick what should stay. Markup like &lt;tags&gt; and {{macros}} are never removed.</p>` : (!guideAdds.length ? '<p>The AI found no lines to remove here.</p>' : '')}
+${rows.map(([e, r], k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-row" data-k="${k}" checked><b>${esc(e.copy.comment || 'entry')}</b>${e.x.pinned ? ' <small>(fixed by the AI check: removed straight from its text)</small>' : ''}</label>
+${r.lines.map((l, i) => `<label class="checkbox_label risu-cl-line"><input type="checkbox" data-k="${k}" data-i="${i}" checked><span><del>${esc(l.text)}</del>${l.why ? ` <small>· ${esc(l.why)}</small>` : ''}</span></label>`).join('')}</div>`).join('')}
+${failed.length ? `<div class="risu-imgtags-review"><p class="risu-imgtags-err">The AI's reply couldn't be read for ${failed.length} entr${failed.length === 1 ? 'y' : 'ies'} (asked twice). Try them again alone, or with fewer entries per request:</p><ul>${failed.map(e => `<li>${esc(e.copy.comment || 'entry')}</li>`).join('')}</ul></div>` : ''}
+${skipped.length ? `<div class="risu-imgtags-review"><p>Lines the AI named that can't be removed (markup, {{macros}}, picture list lines, or not a whole line of the entry):</p><ul>${skipped.map(({ e, lines }) => `<li><b>${esc(e.copy.comment || 'entry')}</b>: ${lines.slice(0, 5).map(l => `<code>${esc(l.text.slice(0, 120))}</code>`).join(' · ')}</li>`).join('')}</ul></div>` : ''}`;
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: rows.length || guideAdds.length ? 'Apply' : 'Continue', cancelButton: 'Stop', wide: true, large: true, allowVerticalScrolling: true });
+    if (r !== c.POPUP_RESULT.AFFIRMATIVE) { box.replaceChildren(); return null; }
+    const keepRows = [];
+    rows.forEach(([e, rr], k) => {
         if (!box.querySelector(`.risu-cl-row[data-k="${k}"]`)?.checked) return;
-        const keep = r.lines.filter((_, i) => box.querySelector(`.risu-cl-line input[data-k="${k}"][data-i="${i}"]`)?.checked).map(l => l.text);
-        if (!keep.length) return;
-        e.x.drop = [...new Set([...(e.x.drop ?? []), ...keep])];
-        removed += keep.length;
+        const lines = rr.lines.filter((_, i) => box.querySelector(`.risu-cl-line input[data-k="${k}"][data-i="${i}"]`)?.checked).map(l => l.text);
+        if (lines.length) keepRows.push([e, lines]);
     });
     const adds = guideAdds.map((a, k) => box.querySelector(`.risu-cl-gadd[data-k="${k}"]`)?.checked ? { a, text: box.querySelector(`.risu-cl-gtext[data-k="${k}"]`).value.trim() } : null).filter(x => x?.text);
     box.replaceChildren();
+    return { rows: keepRows, adds };
+}
+
+/** Saves a confirmed clean-up. Returns how many lines were removed. */
+async function applyCleanup(keep, list) {
+    const c = ctx();
+    if (!keep.rows.length && !keep.adds.length) return 0;
     const t = progressPill('Image tags: saving…');
+    let removed = 0;
     try {
-        markStep('rebuilding entries (Clean up)');
-        list.format = newFmt;
-        formatOverride = { ...DEFAULT_FORMAT, ...newFmt };
-        try { await rebuildCopies(list, null); } finally { formatOverride = null; }
-        for (const { a, text } of adds) {
-            const data = await c.loadWorldInfo(a.g.x.book);
+        // the normal entries first: their removals are kept and the copies rebuilt
+        const normal = new Set(keep.rows.filter(([e]) => !e.x.pinned).map(([e]) => e.x));
+        for (const [e, lines] of keep.rows) if (!e.x.pinned) { e.x.drop = [...new Set([...(e.x.drop ?? []), ...lines])]; removed += lines.length; }
+        if (normal.size) await rebuildCopies(list, null, normal);
+        // then edits straight in the text, on the lorebook as it is now (a rebuild may have just saved it)
+        const books = new Map();
+        const load = async (name) => { if (!books.has(name)) books.set(name, await c.loadWorldInfo(name)); return books.get(name); };
+        for (const [e, lines] of keep.rows) {
+            if (e.x.pinned) {
+                removed += lines.length;
+                // fixed by the AI check: remove the lines from its own text
+                const gone = new Set(lines);
+                const data = await load(e.x.book);
+                const entry = data.entries[e.x.copy];
+                entry.content = String(entry.content ?? '').split('\n').filter(l => !gone.has(l.trim())).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+                e.copy.content = entry.content;
+                data.__touched = true;
+            }
+        }
+        for (const { a, text } of keep.adds) {
+            const data = await load(a.g.x.book);
             const entry = data?.entries?.[a.g.x.copy];
             if (!entry) continue;
             entry.content = `${String(entry.content ?? '').trimEnd()}\n${text}`;
-            await saveBook(a.g.x.book, data);
+            a.g.copy.content = entry.content;
+            data.__touched = true;
+        }
+        for (const [name, data] of books) {
+            if (!data?.__touched) continue;
+            delete data.__touched;
+            await saveBook(name, data);
         }
         await saveImageList({ ...list });
-    } finally { t.done(); markStep(null); }
-    toast()?.success(`Cleaned up: ${removed} line${removed === 1 ? '' : 's'} removed${adds.length ? ', instructions updated' : ''}${fmtChanged ? ', lists re-formatted' : ''}.`, 'Image tags');
+    } finally { t.done(); }
+    return removed;
 }
 
 /* ------------------------------------------------------------------ */

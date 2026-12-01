@@ -584,8 +584,14 @@ converted entries only swaps renamed names in them; packs carry them as they
 are.
 
 **Clean up converted entries** sets how the lists look (the sequence note,
-the full header line, the Example line) and, optionally, lets the AI find
-lines that are no longer needed: text about the old links, leftovers of the
+the full header line, the Example line; this applies to all converted
+entries) and, optionally, lets the AI find lines that are no longer needed in
+the entries you pick (search, select shown / clear shown), in batches with
+its own entries-per-request number, each batch confirmed and saved before the
+next. A reply it can't read is asked for again, then named in the
+confirmation (instead of skipping the entry), and lines it names that can't
+be removed are listed too. Entries fixed by Check with the AI are cleaned up
+straight in their text. What it looks for: text about the old links, leftovers of the
 old list, repeats of the image instructions. It's told to keep all lore,
 character information and instructions on when to use pictures; markup
 (`<tags>`) and `{{macros}}` are never removed, whatever it says (and come back
