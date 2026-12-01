@@ -26,7 +26,25 @@ const estTok = (s) => Math.ceil(String(s ?? '').length / 3.5);
 /* Finding "Tags: … / link" lists                                      */
 /* ------------------------------------------------------------------ */
 const TAG_LINE = /^[ \t]*(?:[-*•>][ \t]*)?tags?[ \t]*[:：][ \t]*(.*?)[ \t,]*$/i;
-const URL_LINE = /^[ \t]*(?:!\[[^\]]*\]\()?<?(https?:\/\/[^\s<>"')]+)>?\)?[ \t]*$/i;
+const ANY_LINK = /https?:\/\/[^\s<>"'`)\]]+/g;
+/** Picture links: a known picture ending, a known picture host, or a link inside an img tag. */
+const IMG_EXT = /\.(?:png|jpe?g|webp|gif|avif|bmp|jfif)(?:[?#]|$)/i;
+const IMG_HOST = /^https?:\/\/(?:[^/]*\.)?(?:imgchest\.com|imgur\.com|catbox\.moe|postimg\.cc|ibb\.co|imgbb\.com|discordapp\.(?:com|net)|pximg\.net|gyazo\.com|imagebam\.com|redd\.it)\//i;
+export const looksLikePicture = (url, line = '') => IMG_EXT.test(url) || IMG_HOST.test(url) || /<?\s*i?m?g\b[^>]*s?r?c\s*=/i.test(line);
+
+/**
+ * The link of a line that is only a link, in whatever wrapper: a bare link,
+ * <link>, ![](link), [img]link[/img], <img src="link">, and broken versions
+ * of those (a missing < or >, "im" or "scr" typos, alt/width attributes).
+ */
+export function linkOnly(line) {
+    const urls = String(line ?? '').match(ANY_LINK);
+    if (!urls || urls.length !== 1) return null;
+    let rest = String(line).replace(urls[0], ' ');
+    rest = rest.replace(/\b(?:alt|title|width|height|style|class|loading|referrerpolicy|decoding)\s*=\s*(["'“”])[^"'“”]*\1/gi, ' ').replace(/\b(?:width|height)\s*=\s*\d+(?:px|%)?/gi, ' ');
+    return rest.replace(/[^\p{L}]/gu, '').length <= 10 ? urls[0] : null;
+}
+const URL_LINE = { exec: (l) => { const u = linkOnly(l); return u ? [l, u] : null; }, test: (l) => !!linkOnly(l) };
 
 /** One word of a tag set as it goes in a name: lower case, spaces as _. */
 export function slugTag(t) {
@@ -76,8 +94,10 @@ export function findPictures(text) {
         const tag = TAG_LINE.exec(line);
         const near = (k) => { for (let x = lastEnd + 1; x < k; x++) if (lines[x].trim()) return false; return true; };
         if (tag) {
-            const { tags, note } = splitTags(tag[1]);
+            const inline = (tag[1].match(ANY_LINK) ?? [])[0];
+            const { tags, note } = splitTags(inline ? tag[1].replace(inline, ' ').replace(/<[^>]*>?|[<>]/g, ' ').replace(/\b(?:img|im|image)\s+s?r?c\s*=\s*["']?\s*["']?/gi, ' ') : tag[1]);
             base = tags;
+            if (inline) { out.push({ start: i, end: i, tags: base, label: null, url: inline, ...(note ? { note } : {}) }); lastEnd = i; continue; }
             const u = nextUrl(lines, i);
             if (u) {
                 out.push({ start: i, end: u.j, tags: base, label: null, url: u.url, ...(note ? { note } : {}) });
@@ -109,7 +129,7 @@ export function findPictures(text) {
             continue;
         }
         const bare = URL_LINE.exec(line);
-        if (bare && base && near(i)) { out.push({ start: i, end: i, tags: base, label: null, url: bare[1] }); lastEnd = i; continue; }
+        if (bare && base && near(i) && looksLikePicture(bare[1], line)) { out.push({ start: i, end: i, tags: base, label: null, url: bare[1] }); lastEnd = i; continue; }
         if (!bare && base && line.trim().length <= 200 && near(i) && !MARKUP_LINE.test(line)) {
             const u = nextUrl(lines, i);
             if (u) {
@@ -281,12 +301,44 @@ export function buildEntry(text, pics, names, info, hidden = null, dropLines = n
  * @param {Set<string>} taken names already used (made unique across the bot)
  */
 export function planEntry(text, taken = new Set()) {
-    const pics = findPictures(text);
+    const found = findPictures(text);
+    const { guessed, otherLinks } = guessMissed(text, found);
+    const pics = guessed.length ? [...found, ...guessed].sort((a, b) => a.start - b.start || a.end - b.end) : found;
     if (pics.length < 2) return null;
     const auto = autoNames(pics, taken);
     const built = buildEntry(text, pics, auto.names, auto.info);
     const hasSeq = auto.info.some(x => x.seq);
-    return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq, labeled: pics.some(p => p.label) };
+    return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq, labeled: pics.some(p => p.label), guessed: guessed.length, sure: found.length, otherLinks };
+}
+
+/**
+ * Picture links the rules above didn't catch (an odd format): they're not
+ * skipped but guessed, with the tags of the nearest Tags line above or the
+ * text next to them, and marked so the AI review looks at them. Links that
+ * don't look like pictures are left alone and counted.
+ */
+function guessMissed(text, found) {
+    const lines = String(text ?? '').split('\n');
+    const covered = new Set();
+    for (const p of found) for (let k = p.start; k <= p.end; k++) covered.add(k);
+    const loose = findLinksLoose(text, '');
+    const guessed = [];
+    let otherLinks = 0;
+    for (const p of loose) {
+        if (covered.has(p.end)) continue;
+        if (!looksLikePicture(p.url, lines[p.end])) { otherLinks++; continue; }
+        // the tags of a Tags line just above (within 3 lines) win over the text next to the link
+        let tags = p.tags.filter(t => t !== 'picture');
+        let start = covered.has(p.start) ? p.end : p.start;
+        for (let k = p.end - 1; k >= Math.max(0, p.end - 3); k--) {
+            if (covered.has(k)) break;
+            const t = TAG_LINE.exec(lines[k]);
+            if (t) { tags = splitTags(t[1].replace(ANY_LINK, ' ')).tags; if (![...Array(p.end - k).keys()].some(d => covered.has(k + d))) start = k; break; }
+        }
+        guessed.push({ ...p, start, tags: tags.length ? tags : ['picture'], guessed: true });
+        for (let k = start; k <= p.end; k++) covered.add(k);
+    }
+    return { guessed, otherLinks };
 }
 
 /**
@@ -397,6 +449,7 @@ Check the automatic names and improve them where it helps:
 - Pictures meant to be shown one after another (stages, steps, frames of one scene) are a sequence: same name, ending in .1, .2, .3 in their order.
 - Keep tags short but telling apart; drop words every picture of that character shares; use the entry's own words (any language).
 - Never drop or invent pictures.
+- Names marked (guessed) come from links in an unusual format (a broken <img> tag, for example): give them a fitting name from the text and Tags lines around them.
 To keep replies short, list ONLY the pictures whose name you change; the others keep their automatic name. An entry that is fine gets {"names": {}}.
 If something that matters is unclear (for example whether some pictures are a sequence or separate moods), you may ask up to 3 short questions in total, and still answer the entries you are sure about. The user can't see the numbers: in a question, name the pictures by their tags or labels as written in the entry (e.g. "the 'Kita, dancing' pictures, step 1 to 3"), and add the #numbers in brackets.
 You may also get ANSWERS THE USER ALREADY GAVE about other entries (often the same bot's other characters). Where one of them settles the same kind of situation in an entry, apply it and don't ask again; put which answer you used in that entry's "applied" (a few words). Only ask when the earlier answers really don't settle it.
@@ -460,7 +513,7 @@ export function readReview(reply, count) {
 
 /** How one entry is shown to the AI. */
 function entryPrompt(key, ch) {
-    return `${key}: "${ch.comment || 'untitled'}" (${ch.pics.length} pictures)\n${markedEntry(ch.before, ch.pics)}\n\nAUTOMATIC NAMES (${key}):\n${ch.names.map((n, k) => `#${k + 1} ${n}`).join('\n')}`;
+    return `${key}: "${ch.comment || 'untitled'}" (${ch.pics.length} pictures)\n${markedEntry(ch.before, ch.pics)}\n\nAUTOMATIC NAMES (${key}):\n${ch.names.map((n, k) => `#${k + 1} ${n}${ch.pics[k]?.guessed ? ' (guessed: its link was in an unusual format; check this name against the text around it)' : ''}`).join('\n')}`;
 }
 
 /** "#3" in a question becomes the picture's tags, so the question makes sense for other entries too. */
@@ -1355,7 +1408,7 @@ async function chooseWork(books, changes) {
 <small>Each batch is reviewed, compared and saved before the next one starts, so a crash or reload only loses the batch it was on, and less is kept in memory. Good for big bots and tablets.</small>
 <small>More entries per request and more requests at once finish much sooner; lower them if your provider limits requests per minute or the replies come back cut off. Stopping the review keeps what's done.</small>
 <small>Converted entries are copies: the original entry is switched off, not changed, and “Restore original lorebook” switches it back on.</small>`;
-    const picked = new Set(changes.map((_, k) => k));
+    const picked = new Set(changes.map((ch, k) => ((ch.sure ?? ch.pics.length) >= 2 ? k : -1)).filter(k => k >= 0));
     const listEl = box.querySelector('.risu-it-list');
     const count = box.querySelector('.risu-it-count');
     const shown = () => [...listEl.querySelectorAll('.risu-it-row')].filter(r => r.style.display !== 'none');
@@ -1363,7 +1416,7 @@ async function chooseWork(books, changes) {
         const sel = [...changes.filter((_, k) => picked.has(k)), ...extra.values()];
         count.textContent = `${sel.length} chosen · ${sel.reduce((n, ch) => n + ch.pics.length, 0)} pictures · about ${sel.reduce((n, ch) => n + estTok(ch.before), 0).toLocaleString()} → ${sel.reduce((n, ch) => n + estTok(ch.newText), 0).toLocaleString()} tokens`;
     };
-    listEl.innerHTML = changes.map((ch, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${ch.comment} ${ch.book} ${ch.before.slice(0, 400)}`.toLowerCase())}"><input type="checkbox" checked><span>${esc(ch.comment || '(no name)')}</span><small>${ch.pics.length} pictures${ch.hasSeq ? ' · sequences' : ''}${ch.unclear.length ? ' · doubles' : ''}</small></label>`).join('');
+    listEl.innerHTML = changes.map((ch, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${ch.comment} ${ch.book} ${ch.before.slice(0, 400)}`.toLowerCase())}"><input type="checkbox" ${picked.has(k) ? 'checked' : ''}><span>${esc(ch.comment || '(no name)')}</span><small>${ch.pics.length} pictures${ch.guessed ? ` · ${ch.guessed} guessed` : ''}${ch.hasSeq ? ' · sequences' : ''}${ch.unclear.length ? ' · doubles' : ''}${ch.otherLinks ? ` · ${ch.otherLinks} other link${ch.otherLinks === 1 ? '' : 's'} kept` : ''}</small></label>`).join('');
     listEl.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', () => { const k = Number(cb.closest('.risu-it-row').dataset.k); cb.checked ? picked.add(k) : picked.delete(k); sum(); }));
     box.querySelector('.risu-it-filter').addEventListener('input', (e) => {
         const q = e.target.value.trim().toLowerCase();
@@ -1519,7 +1572,7 @@ async function convertPart(chosen, books, work, { label = '', first = true } = {
     const c = ctx();
     const of = label ? ` (${label})` : '';
     // AI review of the names
-    const tricky = chosen.filter(ch => ch.loose || ch.hasSeq || ch.labeled || ch.unclear.length);
+    const tricky = chosen.filter(ch => ch.loose || ch.guessed || ch.hasSeq || ch.labeled || ch.unclear.length);
     const toReview = work.aiMode === 'all' ? chosen : work.aiMode === 'tricky' ? tricky : [];
     let reviewed = [];
     markStep(`the AI was reviewing names${of}`);
@@ -1730,7 +1783,7 @@ async function compareAndChoose(reviewed, guides = [], { okButton = 'Convert', t
     const reused = reviewed.filter(x => x.ai?.applied);
     box.innerHTML = `<h3>${esc(title)}</h3><p>Nothing is saved until you press ${esc(okButton)}. Under each entry you can tell the AI what to change, as often as you like.</p>
 ${reviewed.map(({ ch, ai, error }, k) => `<div class="risu-imgtags-review" data-k="${k}">
-  <b>${esc(ch.comment || 'entry')}</b> <small>(${ch.pics.length} pictures, ${esc(ch.book)})</small>
+  <b>${esc(ch.comment || 'entry')}</b> <small>(${ch.pics.length} pictures${ch.guessed ? `, <b>${ch.guessed} guessed</b> from links in an unusual format: check them` : ''}${ch.otherLinks ? `, ${ch.otherLinks} other link${ch.otherLinks === 1 ? '' : 's'} left as ${ch.otherLinks === 1 ? 'it is' : 'they are'}` : ''}, ${esc(ch.book)})</small>
   ${error ? `<p class="risu-imgtags-err">${esc(error)}${/stopped/i.test(error) ? '' : ' The automatic names are used.'}</p>` : ''}
   <div class="risu-imgtags-cmp3">
     <div><b>Original</b><pre>${esc(ch.before.slice(0, 1200))}${ch.before.length > 1200 ? '\n…' : ''}</pre></div>

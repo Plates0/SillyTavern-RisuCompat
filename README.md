@@ -404,7 +404,15 @@ Lines like `step 1`, `stage 2` with a link under them belong to the `Tags:`
 line above them, and numbered ones become a **sequence**
 (`kita.dancing.step.1` … `.4`, listed once as `dancing.step.1-4`; the
 image instructions explain the range once instead of every list); so do links in a row
-with the same tags. **Notes on when to use a picture stay with it**: in the
+with the same tags. A link line can be a bare link or `<img src="link">`, also when it's broken
+(`<im src=…`, `scr=`, a missing `<` or `>`, extra attributes, or the link on
+the Tags line itself). Picture links in an unusual spot aren't skipped: they're
+**guessed** (tags from the nearest Tags line above, or the text next to them),
+marked "guessed" in the list of entries and the comparison, and always go to
+the AI review to be checked. Links that don't look like pictures (no picture
+ending, not a picture host, not in an img tag) are left as they are and
+counted. Entries found only by guessing aren't ticked to start with.
+**Notes on when to use a picture stay with it**: in the
 Tags line (`Tags: Kita, angry (use when she's furious)` or `… — only at
 night`), on lines between the Tags line and its link, or on lines right
 between two pictures (they go with the picture before them, or the next one
