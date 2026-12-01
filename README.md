@@ -402,8 +402,8 @@ bot's lorebooks and replaces each with a short one: the character, the
 available tag sets and an example such as `<img src="kita.excited.very_happy">`.
 Lines like `step 1`, `stage 2` with a link under them belong to the `Tags:`
 line above them, and numbered ones become a **sequence**
-(`kita.dancing.step.1` … `.4`, listed once as
-`dancing.step.1-4 (a sequence: show 1 to 4 in order)`); so do links in a row
+(`kita.dancing.step.1` … `.4`, listed once as `dancing.step.1-4`; the
+image instructions explain the range once instead of every list); so do links in a row
 with the same tags. When a reply contains such a tag, the extension shows
 the picture. The AI
 doesn't have to get it exactly right: reordered or missing tags pick the
@@ -498,9 +498,27 @@ Names inside CSS are shown as the picture too (`url(kita.happy)` in a style
 attribute or a `<style>` block); only image names count there, so a bot's own
 `url(bg.png)` is left alone.
 
-**Export pack** saves the converted lorebook entries, the picture list and
-the pictures in one .zip; **Import pack** applies it to the same bot on
-another SillyTavern, so only one person has to convert it.
+**Export pack** saves only the conversion: which entries were converted,
+the picture names (your AI-review choices, merged duplicates, clean-ups),
+the image instructions and the pictures. It doesn't carry your lorebooks, so
+your own edits to the bot don't travel. **Import pack** redoes the conversion
+on the open bot's own entries in seconds, without the AI: copies are made and
+the originals switched off as usual. A report lists entries that differ from
+the ones the pack was made from (this bot's text is used; new pictures get
+automatic names) and entries it couldn't find. So to get a clean bot without
+converting again: Export pack, reinstall the bot fresh (delete the old one and
+its lorebook first), then Import pack on it.
+
+**Clean up converted entries** sets how the lists look (the sequence note,
+the full header line, the Example line) and, optionally, lets the AI find
+lines that are no longer needed: text about the old links, leftovers of the
+old list, repeats of the image instructions. It's told to keep all lore and
+character information, it only sees whole lines outside the picture list, and
+you confirm each entry (and each line) before anything changes. It also
+checks that the image instructions explain what the lists no longer say (like
+what `1-4` means) and suggests an addition. Removed lines stay removed when
+entries are rebuilt later (Review converted entries, Find duplicates), and
+"Put back the lines removed by earlier clean-ups" undoes them.
 
 ## Exporting a bot
 

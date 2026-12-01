@@ -145,7 +145,17 @@ export function autoNames(pics, taken = new Set()) {
  * The short list that replaces the pictures: per character, the tag sets,
  * with sequences as one line ("dancing.step.1-4 (in order: 1 to 4)").
  */
-export function listBlock(images) {
+/** How the lists look. The image instructions explain sequences, so each list doesn't need to. */
+export const DEFAULT_FORMAT = { seqNote: false, header: true, example: true };
+let formatOverride = null; // set while rebuilding with a format that isn't saved yet
+function currentFormat() {
+    if (formatOverride) return formatOverride;
+    let f = null;
+    try { f = imageList()?.format; } catch { }
+    return { ...DEFAULT_FORMAT, ...(f ?? {}) };
+}
+
+export function listBlock(images, fmt = currentFormat()) {
     const byChar = new Map();
     for (const i of images) {
         if (!byChar.has(i.char)) byChar.set(i.char, { label: i.label ?? i.char, items: [] });
@@ -166,36 +176,40 @@ export function listBlock(images) {
             const nums = seqs.get(l.seq).sort((a, b) => a - b);
             if (nums.length < 2) return `${l.seq}.${nums[0]}`;
             const run = nums.every((v, k) => k === 0 || v === nums[k - 1] + 1);
+            if (!fmt.seqNote) return run ? `${l.seq}.${nums[0]}-${nums.at(-1)}` : `${l.seq}.${nums.join('/')}`;
             return run ? `${l.seq}.${nums[0]}-${nums.at(-1)} (a sequence: show ${nums[0]} to ${nums.at(-1)} in order)` : `${l.seq}.${nums.join('/')} (a sequence, in this order)`;
         });
         const example = g.items.find(r => !/\.\d+$/.test(r)) ?? g.items[0];
-        return [`${g.label}'s images (show one by writing <img src="${char}.TAGS">, with the tags that fit best from this list):`, ...text, `Example: <img src="${char}.${example}">`].join('\n');
+        const head = fmt.header ? `${g.label}'s images (show one by writing <img src="${char}.TAGS">, with the tags that fit best from this list):` : `${g.label}'s images (${char}.TAGS):`;
+        return [head, ...text, ...(fmt.example ? [`Example: <img src="${char}.${example}">`] : [])].join('\n');
     }).join('\n\n');
 }
 
 /** The entry with its picture lines replaced by `block` (where the first one was). */
-export function composeEntry(text, pics, block) {
+export function composeEntry(text, pics, block, dropLines = null) {
     const lines = String(text).split('\n');
     const drop = new Set();
     for (const p of pics) for (let k = p.start; k <= p.end; k++) drop.add(k);
+    const gone = dropLines?.length ? new Set(dropLines.map(x => String(x).trim())) : null;
     const out = [];
     let placed = false;
     lines.forEach((l, k) => {
         if (drop.has(k)) { if (!placed) { out.push(block); placed = true; } return; }
+        if (gone && l.trim() && gone.has(l.trim())) return; // removed by a clean-up
         out.push(l);
     });
     return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** Turns pictures + names into images and the new entry text. */
-export function buildEntry(text, pics, names, info, hidden = null) {
+export function buildEntry(text, pics, names, info, hidden = null, dropLines = null) {
     const images = pics.map((p, k) => {
         const x = info?.[k];
         const name = names[k];
         const char = name.split('.')[0];
         return { name, char, label: x?.char === char ? x.label : char, tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: p.url, orig: p.url };
     });
-    return { images, newText: composeEntry(text, pics, listBlock(hidden?.size ? images.filter((_, k) => !hidden.has(k)) : images)) };
+    return { images, newText: composeEntry(text, pics, listBlock(hidden?.size ? images.filter((_, k) => !hidden.has(k)) : images), dropLines) };
 }
 
 /**
@@ -890,20 +904,183 @@ async function rebuildCopies(list, changed) {
         const plan = replan(x, orig);
         if (!plan) continue;
         const imgs = entryImages(list, x, plan.pics);
-        if (!imgs.some(i => i && changed.has(i))) continue;
+        if (changed && !imgs.some(i => i && changed.has(i))) continue;
         const names = plan.pics.map((p, k) => imgs[k]?.name ?? plan.names[k]);
         const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
-        copy.content = buildEntry(orig.content, plan.pics, names, plan.info, hidden).newText;
+        copy.content = buildEntry(orig.content, plan.pics, names, plan.info, hidden, x.drop).newText;
         x.dirty = true;
         n++;
     }
     for (const [name, data] of books) {
         if (!(list.converted ?? []).some(x => x.book === name && x.dirty)) continue;
-        await c.saveWorldInfo(name, data, true);
+        await saveBook(name, data);
         try { c.reloadWorldInfoEditor?.(name); } catch { }
     }
     for (const x of list.converted ?? []) delete x.dirty;
     return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* Clean up converted entries                                          */
+/* ------------------------------------------------------------------ */
+const CLEAN_GUIDE_SYSTEM = `You check the image instructions of a roleplay bot. Pictures are shown by writing <img src="character.tags">. Each character's lorebook entry has a short list of names under a line like "Kita's images (kita.TAGS):", e.g. "happy", "shy.bedroom", and sequences written as "dancing.1-4" (meaning dancing.1, dancing.2 … dancing.4, shown in that order).
+Check that the INSTRUCTIONS explain, briefly: how to write a picture, that names come from those lists (closest tags are fine), and what a range like dancing.1-4 means. If something is missing, write a short addition in the instructions' own language and style. Don't repeat what's there.
+Reply with JSON only: {"add": "text to add, or empty", "why": "a few words"}`;
+
+const CLEAN_SYSTEM = `You tidy lorebook entries of a roleplay bot whose picture links were converted into short image lists. In each entry the list is shown as [PICTURE LIST]; it stays as it is.
+The bot's IMAGE INSTRUCTIONS (given) already explain how pictures are shown. Find lines that are no longer needed: text only about the old links or the old list (e.g. "Her pictures are below", "use these links", "copy the URL"), leftover headers or separators of the old list, or instructions that repeat the IMAGE INSTRUCTIONS.
+Never remove lore, personality, appearance, story, relationships or any other information about the character. When unsure, keep the line.
+Reply with JSON only: {"entries": {"E1": {"remove": ["the exact line", "…"], "why": "a few words"}}}. Copy each line exactly; leave out entries with nothing to remove.`;
+
+/** FNV-1a: a short fingerprint of a text (is this the same entry?). */
+export function textHash(s) {
+    let h = 0x811c9dc5;
+    s = String(s ?? '');
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h.toString(16).padStart(8, '0');
+}
+
+/** The converted picture entries and the instructions entries, loaded. */
+async function loadConverted(list) {
+    const c = ctx();
+    const books = new Map();
+    const entries = [], guides = [];
+    for (const x of list.converted ?? []) {
+        if (!books.has(x.book)) books.set(x.book, await c.loadWorldInfo(x.book));
+        const data = books.get(x.book);
+        const copy = data?.entries?.[x.copy];
+        if (!copy) continue;
+        const orig = x.uid != null ? data.entries[x.uid] : null;
+        const plan = orig ? replan(x, orig) : null;
+        if (plan) entries.push({ x, orig, copy, plan });
+        else guides.push({ x, copy, orig });
+    }
+    return { books, entries, guides };
+}
+
+/** What's left of an entry besides its picture list, as the AI sees it. */
+const leftText = (e) => composeEntry(e.orig.content ?? '', e.plan.pics, '[PICTURE LIST]', e.x.drop);
+
+/** The lines a clean-up may remove: whole text lines of the original, outside the pictures. */
+function removableLines(e) {
+    const lines = String(e.orig.content ?? '').split('\n');
+    const inPics = new Set();
+    for (const p of e.plan.pics) for (let k = p.start; k <= p.end; k++) inPics.add(k);
+    return new Set(lines.map((l, k) => (inPics.has(k) ? '' : l.trim())).filter(Boolean));
+}
+
+async function cleanupFlow() {
+    const c = ctx();
+    const list = imageList();
+    if (!list?.converted?.length) { toast()?.info('Convert the picture lists first.', 'Image tags'); return; }
+    const { entries, guides } = await loadConverted(list);
+    if (!entries.length) { toast()?.info('The converted entries couldn\'t be matched to their originals.', 'Image tags'); return; }
+    const fmt = { ...DEFAULT_FORMAT, ...(list.format ?? {}) };
+    const dropped = entries.filter(e => e.x.drop?.length).length;
+    const q = document.createElement('div');
+    q.className = 'risu-imgtags';
+    q.innerHTML = `<h3>Clean up converted entries</h3><p>${entries.length} converted entr${entries.length === 1 ? 'y' : 'ies'}${guides.length ? `; image instructions: ${guides.map(g => `<b>${esc(g.copy.comment || 'entry')}</b>`).join(', ')}` : '; no image instructions entry was found'}.</p>
+<h4>How the lists look</h4>
+<label class="checkbox_label"><input type="checkbox" class="risu-cl-seq" ${fmt.seqNote ? 'checked' : ''}><span>Explain sequences in every list (“dancing.1-4 <i>(a sequence: show 1 to 4 in order)</i>”). Off: the instructions explain it once.</span></label>
+<label class="checkbox_label"><input type="checkbox" class="risu-cl-head" ${fmt.header ? 'checked' : ''}><span>Full header line (“Kita's images (show one by writing &lt;img src="kita.TAGS"&gt;, with the tags that fit best from this list):”). Off: “Kita's images (kita.TAGS):”</span></label>
+<label class="checkbox_label"><input type="checkbox" class="risu-cl-ex" ${fmt.example ? 'checked' : ''}><span>“Example: &lt;img src="…"&gt;” line under each list</span></label>
+<h4>The AI</h4>
+<label class="checkbox_label"><input type="checkbox" class="risu-cl-ai" checked><span>Ask the AI to find lines that are no longer needed (text about the old links, repeats of the image instructions). You confirm each entry before anything changes.</span></label>
+${guides.length ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl-guide" checked><span>Check that the image instructions explain everything the lists no longer say (like what “1-4” means)</span></label>` : ''}
+${dropped ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl-back"><span>Put back the lines removed by earlier clean-ups (${dropped} entries)</span></label>` : ''}
+<small>Only the “(image tags)” copies change; the originals stay as they are.</small>`;
+    if (await c.callGenericPopup(q, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Continue', cancelButton: 'Cancel', wide: true }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    const newFmt = { seqNote: q.querySelector('.risu-cl-seq').checked, header: q.querySelector('.risu-cl-head').checked, example: q.querySelector('.risu-cl-ex').checked };
+    const useAi = q.querySelector('.risu-cl-ai').checked;
+    const checkGuide = !!q.querySelector('.risu-cl-guide')?.checked;
+    const putBack = !!q.querySelector('.risu-cl-back')?.checked;
+    if (putBack) for (const e of entries) delete e.x.drop;
+    const guideText = guides.map(g => g.copy.content ?? '').join('\n\n---\n\n');
+    // the AI's suggestions
+    const removals = new Map(); // entry → { lines, why }
+    const guideAdds = [];
+    if (useAi || checkGuide) {
+        const ac = new AbortController();
+        const t = progressPill('Image tags: the AI is looking…', { onStop: () => ac.abort(), stopLabel: 'Stop (keeps what\'s found)' });
+        const st = getSettings();
+        const opts = { maxTokens: Number(st.assistantMaxTokens) || 8000, signal: ac.signal };
+        try {
+            if (checkGuide) for (const g of guides) {
+                t.set('Image tags: checking the image instructions…');
+                try {
+                    const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_GUIDE_SYSTEM }, { role: 'user', content: `INSTRUCTIONS:\n${g.copy.content ?? ''}\n\nEXAMPLE LIST:\n${listBlock(entries[0].plan.images, newFmt).slice(0, 1500)}` }], 'assistant', opts) ?? '');
+                    const j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
+                    if (String(j.add ?? '').trim()) guideAdds.push({ g, add: String(j.add).trim(), why: String(j.why ?? '') });
+                } catch (e) { if (ac.signal.aborted) break; }
+            }
+            if (useAi && !ac.signal.aborted) {
+                const per = Number(st.imageTagsPerRequest) || 5, par = Number(st.imageTagsAtOnce) || 3;
+                const batches = [];
+                let cur = [], size = 0;
+                for (const e of entries) { const n = leftText(e).length; if (cur.length && (cur.length >= per || size + n > 16000)) { batches.push(cur); cur = []; size = 0; } cur.push(e); size += n; }
+                if (cur.length) batches.push(cur);
+                let next = 0, done = 0;
+                const worker = async () => {
+                    while (next < batches.length && !ac.signal.aborted) {
+                        const batch = batches[next++];
+                        const text = batch.map((e, k) => `E${k + 1}: "${e.copy.comment || 'entry'}"\n${leftText(e)}`).join('\n\n---\n\n');
+                        try {
+                            const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_SYSTEM }, { role: 'user', content: `IMAGE INSTRUCTIONS:\n${guideText || '(none found: only remove text about the old links)'}\n\n===\n\n${text}` }], 'assistant', opts) ?? '');
+                            const j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
+                            batch.forEach((e, k) => {
+                                const r = j.entries?.[`E${k + 1}`];
+                                if (!r) return;
+                                const ok = removableLines(e);
+                                const lines = [...new Set((Array.isArray(r.remove) ? r.remove : []).map(x => String(x).trim()).filter(x => ok.has(x) && !(e.x.drop ?? []).includes(x)))];
+                                if (lines.length) removals.set(e, { lines, why: String(r.why ?? '') });
+                            });
+                        } catch { }
+                        done += batch.length;
+                        t.set(`Image tags: the AI is looking ${done}/${entries.length}`);
+                    }
+                };
+                await Promise.all(Array.from({ length: Math.max(1, Math.min(par, batches.length)) }, worker));
+            }
+        } finally { t.done(); }
+    }
+    // confirm
+    const fmtChanged = !list.format || JSON.stringify(newFmt) !== JSON.stringify(fmt); // lists made before this setting have the old look
+    if (!removals.size && !guideAdds.length && !fmtChanged && !putBack) { toast()?.info('Nothing to clean up.', 'Image tags'); return; }
+    const rows = [...removals];
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3>Clean up: confirm</h3>
+${fmtChanged || putBack ? `<p>${fmtChanged ? 'The lists of all converted entries get the new look. ' : ''}${putBack ? 'Lines removed earlier come back.' : ''}</p>` : ''}
+${guideAdds.map((a, k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-gadd" data-k="${k}" checked><b>Add to “${esc(a.g.copy.comment || 'instructions')}”</b> <small>${esc(a.why)}</small></label><textarea class="text_pole risu-cl-gtext" data-k="${k}" rows="3">${esc(a.add)}</textarea></div>`).join('')}
+${rows.length ? `<p>${rows.length} entr${rows.length === 1 ? 'y has' : 'ies have'} lines the AI would remove (struck through). Untick what should stay.</p>` : (useAi ? '<p>The AI found no lines to remove.</p>' : '')}
+${rows.map(([e, r], k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-row" data-k="${k}" checked><b>${esc(e.copy.comment || 'entry')}</b> <small>${esc(r.why)}</small></label>
+${r.lines.map((l, i) => `<label class="checkbox_label risu-cl-line"><input type="checkbox" data-k="${k}" data-i="${i}" checked><del>${esc(l)}</del></label>`).join('')}</div>`).join('')}`;
+    if (await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Apply', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    let removed = 0;
+    rows.forEach(([e, r], k) => {
+        if (!box.querySelector(`.risu-cl-row[data-k="${k}"]`)?.checked) return;
+        const keep = r.lines.filter((_, i) => box.querySelector(`.risu-cl-line input[data-k="${k}"][data-i="${i}"]`)?.checked);
+        if (!keep.length) return;
+        e.x.drop = [...new Set([...(e.x.drop ?? []), ...keep])];
+        removed += keep.length;
+    });
+    const adds = guideAdds.map((a, k) => box.querySelector(`.risu-cl-gadd[data-k="${k}"]`)?.checked ? { a, text: box.querySelector(`.risu-cl-gtext[data-k="${k}"]`).value.trim() } : null).filter(x => x?.text);
+    box.replaceChildren();
+    const t = progressPill('Image tags: saving…');
+    try {
+        list.format = newFmt;
+        formatOverride = { ...DEFAULT_FORMAT, ...newFmt };
+        try { await rebuildCopies(list, null); } finally { formatOverride = null; }
+        for (const { a, text } of adds) {
+            const data = await c.loadWorldInfo(a.g.x.book);
+            const entry = data?.entries?.[a.g.x.copy];
+            if (!entry) continue;
+            entry.content = `${String(entry.content ?? '').trimEnd()}\n${text}`;
+            await saveBook(a.g.x.book, data);
+        }
+        await saveImageList({ ...list });
+    } finally { t.done(); }
+    toast()?.success(`Cleaned up: ${removed} line${removed === 1 ? '' : 's'} removed${adds.length ? ', instructions updated' : ''}${fmtChanged ? ', lists re-formatted' : ''}.`, 'Image tags');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1027,6 +1204,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
 <div class="risu-imgtags-actions">
   <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
   ${list ? `<div class="menu_button menu_button_icon" data-act="again"><i class="fa-solid fa-pen-to-square"></i><span>Review converted entries</span></div>
+  <div class="menu_button menu_button_icon" data-act="cleanup"><i class="fa-solid fa-broom"></i><span>Clean up converted entries</span></div>
   <div class="menu_button menu_button_icon" data-act="dupes"><i class="fa-solid fa-clone"></i><span>Find duplicates</span></div>
   <div class="menu_button menu_button_icon" data-act="chatlinks"><i class="fa-solid fa-link-slash"></i><span>Convert links in this chat</span></div>
   ${(ctx().chat ?? []).some(m => m?.extra?.risu_imgtags_orig) ? `<div class="menu_button menu_button_icon" data-act="chatundo"><i class="fa-solid fa-rotate-left"></i><span>Undo chat links</span></div>` : ''}
@@ -1036,22 +1214,22 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
   <div class="menu_button menu_button_icon" data-act="restore"><i class="fa-solid fa-rotate-left"></i><span>Restore original lorebook</span></div>` : ''}
   <div class="menu_button menu_button_icon" data-act="import"><i class="fa-solid fa-file-import"></i><span>Import pack</span></div>
 </div>
-<small>A pack holds the converted lorebook entries, the picture list and the pictures, so others can use the bot without converting it themselves.</small>`;
+<small>A pack holds only the conversion (which entries, the picture names, the pictures), not your lorebooks, so your own edits don't travel. Importing it on a fresh copy of the bot redoes the conversion on that bot's own entries in seconds, without the AI.</small>`;
     let chosen = null;
     box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
 }
 
 const GUIDE_SYSTEM = `You rewrite the part of a roleplay bot's instructions that tells the AI how to show pictures.
-The pictures used to be links listed in lorebook entries. Now each character's entry has a short list of image names instead, like the EXAMPLE LIST below, and a picture is shown by writing <img src="character.tags"> with a name from such a list (the closest tags are fine; sequences are shown in their order).
+The pictures used to be links listed in lorebook entries. Now each character's entry has a short list of image names instead, like the EXAMPLE LIST below, and a picture is shown by writing <img src="character.tags"> with a name from such a list (the closest tags are fine). A list line like dancing.1-4 is a sequence (dancing.1 … dancing.4, shown in order); the lists don't explain this themselves, so the instructions must.
 Rewrite the INSTRUCTIONS so they use the new way: say how to write a picture and how to choose it from the lists; remove anything about links or URLs. Keep everything else as it is (when and how often to show pictures, where to put them, the bot's rules and style, its language and its macros such as {{char}} or {{user}}).
 Reply with the new instructions only, no comments.`;
 
-const DEFAULT_GUIDE = 'To show a picture, write <img src="NAME"> with a name from the character\'s image list in the lorebook (character.tags: pick the tags that fit best). For a sequence (names ending in .1, .2 …), show its pictures in order across your replies. Never write picture links.';
+const DEFAULT_GUIDE = 'To show a picture, write <img src="NAME"> with a name from the character\'s image list in the lorebook (character.tags: pick the tags that fit best). A list line like dancing.1-4 is a sequence: dancing.1, dancing.2 … dancing.4, shown in that order across your replies. Never write picture links.';
 
 /** Entries that look like they tell the AI how to show pictures (for the guideline picker). */
 function looksLikeGuide(text) {
@@ -1591,7 +1769,7 @@ async function reviewAgainFlow() {
     if (!(await compareAndChoose(reviewed, [], { okButton: 'Save', title: 'Review converted entries' }))) return;
     // write the chosen names into the copies, and into the picture list
     for (const it of chosen) {
-        const b = buildEntry(it.ch.before, it.ch.pics, it.ch.names, it.ch.info, it.hidden);
+        const b = buildEntry(it.ch.before, it.ch.pics, it.ch.names, it.ch.info, it.hidden, it.x.drop);
         books.get(it.x.book).entries[it.x.copy].content = b.newText;
         b.images.forEach((img, k) => {
             const old = it.imgs[k];
@@ -1663,42 +1841,7 @@ async function restoreFlow() {
 /* ------------------------------------------------------------------ */
 /* Packs: converted entries + picture list + pictures, to share        */
 /* ------------------------------------------------------------------ */
-/** Builds the pack's bytes (exportPack downloads them). */
-async function packBytes(onProgress) {
-    const c = ctx();
-    const char = getCurrentSTCharacter();
-    const list = imageList(char);
-    if (!list) return null;
-    const files = [];
-    const seen = new Map();
-    const manifest = { kind: 'risucompat-image-tags', version: 2, bot: char.name, images: [], books: {}, converted: list.converted ?? [] };
-    let i = 0;
-    for (const img of list.images) {
-        onProgress?.(++i, list.images.length);
-        let file = '';
-        if (!/^https?:/i.test(img.url)) {
-            file = seen.get(img.url) ?? '';
-            if (!file) {
-                try {
-                    const r = await fetch(img.url);
-                    if (r.ok) {
-                        file = `images/${seen.size + 1}.${(img.url.split('.').pop() || 'png').toLowerCase()}`;
-                        files.push([file, new Uint8Array(await r.arrayBuffer())]);
-                        seen.set(img.url, file);
-                    }
-                } catch { }
-            }
-        }
-        manifest.images.push({ name: img.name, char: img.char, tags: img.tags, orig: img.orig, file, ...(img.dupOf ? { dupOf: img.dupOf } : {}), ...(img.from ? { from: img.from } : {}), ...(img.fp ? { fp: img.fp } : {}) });
-    }
-    for (const name of await characterBooks(char)) {
-        try { const d = await c.loadWorldInfo(name); if (d?.entries) manifest.books[name] = d; } catch { }
-    }
-    files.unshift(['manifest.json', new TextEncoder().encode(JSON.stringify(manifest))]);
-    return zipStore(files);
-}
-
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();
@@ -1726,55 +1869,169 @@ function pickFile() {
     });
 }
 
-/** Applies a pack to the open bot: lorebook entries, pictures, list. */
+/** Builds the pack's bytes (exportPack downloads them). Only the conversion: no lorebooks, so your own edits don't travel. */
+async function packBytes(onProgress) {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    const list = imageList(char);
+    if (!list) return null;
+    const files = [];
+    const seen = new Map();
+    const manifest = { kind: 'risucompat-image-tags', version: 3, bot: char.name, images: [], converted: [], guides: [], format: list.format ?? null };
+    let i = 0;
+    for (const img of list.images) {
+        onProgress?.(++i, list.images.length);
+        let file = '';
+        if (!/^https?:/i.test(img.url)) {
+            file = seen.get(img.url) ?? '';
+            if (!file) {
+                try {
+                    const r = await fetch(img.url);
+                    if (r.ok) {
+                        file = `images/${seen.size + 1}.${(img.url.split('.').pop() || 'png').toLowerCase()}`;
+                        files.push([file, new Uint8Array(await r.arrayBuffer())]);
+                        seen.set(img.url, file);
+                    }
+                } catch { }
+            }
+        }
+        manifest.images.push({ name: img.name, char: img.char, label: img.label, tags: img.tags, orig: img.orig, file, ...(img.dupOf ? { dupOf: img.dupOf } : {}), ...(img.from ? { from: img.from } : {}), ...(img.fp ? { fp: img.fp } : {}) });
+    }
+    const { entries, guides } = await loadConverted(list);
+    for (const e of entries) manifest.converted.push({ book: e.x.book, uid: e.x.uid, comment: e.orig.comment ?? '', hash: textHash(e.orig.content), ...(e.x.loose ? { loose: true } : {}), ...(e.x.drop?.length ? { drop: e.x.drop } : {}) });
+    for (const g of guides) manifest.guides.push({ book: g.x.book, uid: g.x.uid, comment: g.orig?.comment ?? '', hash: g.orig ? textHash(g.orig.content) : null, entry: g.copy });
+    files.unshift(['manifest.json', new TextEncoder().encode(JSON.stringify(manifest))]);
+    return zipStore(files);
+}
+
+/** The entry in `data` that a pack's record means: same uid and text/name, else the same text, else the same name. */
+function findOriginal(data, r) {
+    const E = data?.entries ?? {};
+    const byUid = r.uid != null ? E[r.uid] : null;
+    if (byUid && (textHash(byUid.content) === r.hash || (byUid.comment ?? '') === r.comment)) return byUid;
+    const all = Object.values(E);
+    return all.find(e => r.hash && textHash(e.content) === r.hash) ?? (r.comment ? all.filter(e => (e.comment ?? '') === r.comment).sort((a, b) => !!a.disable - !!b.disable)[0] : null) ?? null;
+}
+
+/**
+ * Applies a pack to the open bot: the conversion is redone on the bot's own
+ * entries (copies, originals switched off) with the pack's names, and the
+ * pictures are added. Returns a report.
+ */
 export async function applyPack(bytes) {
     const c = ctx();
     const char = getCurrentSTCharacter();
     if (!isZip(bytes)) throw new Error('That isn\'t an image tags pack (.zip).');
-    const entries = await unzip(bytes);
-    const raw = entries.get('manifest.json');
+    const files = await unzip(bytes);
+    const raw = files.get('manifest.json');
     if (!raw) throw new Error('No manifest.json in the pack.');
     const m = JSON.parse(new TextDecoder().decode(raw));
     if (m.kind !== 'risucompat-image-tags') throw new Error('That isn\'t an image tags pack.');
-    const list = imageList(char) ?? { version: 1, images: [], backups: {} };
-    const names = c.getWorldInfoNames?.() ?? [];
-    // lorebooks: the bot's own ones get the converted entries (a copy of each is kept)
-    const mine = await characterBooks(char);
-    for (const [name, data] of Object.entries(m.books ?? {})) {
-        const target = mine.includes(name) ? name : (mine.length === 1 && Object.keys(m.books).length === 1 ? mine[0] : name);
-        if (names.includes(target)) {
-            const copy = `${target} (before image tags)`;
-            if (!list.backups[target] && !names.includes(copy)) { const old = await c.loadWorldInfo(target); if (old?.entries) await c.saveWorldInfo(copy, old, true); }
-            list.backups[target] ??= copy;
+    // older packs carried whole lorebooks: take only the conversion from them
+    let records = m.converted ?? [], guides = m.guides ?? [];
+    if ((m.version ?? 1) < 3) {
+        const recs = [];
+        guides = [];
+        for (const x of records) {
+            const b = m.books?.[x.book];
+            const orig = x.uid != null ? b?.entries?.[x.uid] : null, copy = b?.entries?.[x.copy];
+            if (!copy) continue;
+            if (orig && replan(x, orig)) recs.push({ book: x.book, uid: x.uid, comment: orig.comment ?? '', hash: textHash(orig.content), loose: x.loose, drop: x.drop });
+            else guides.push({ book: x.book, uid: x.uid, comment: orig?.comment ?? '', hash: orig ? textHash(orig.content) : null, entry: copy });
         }
-        await c.saveWorldInfo(target, data, true);
+        records = recs;
     }
-    // pictures
+    const list = imageList(char) ?? { version: 2, images: [], converted: [] };
+    list.converted ??= [];
+    if (m.format) list.format = m.format;
+    const fmt = { ...DEFAULT_FORMAT, ...(list.format ?? {}) };
+    // pictures in the pack → uploaded once
     const urls = new Map();
-    let i = 0;
     for (const img of m.images ?? []) {
-        if (img.file && entries.has(img.file) && !urls.has(img.file)) {
-            try { urls.set(img.file, await uploadAsset(entries.get(img.file), img.file.split('.').pop())); } catch { }
+        if (img.file && files.has(img.file) && !urls.has(img.file)) {
+            try { urls.set(img.file, await uploadAsset(files.get(img.file), img.file.split('.').pop())); } catch { }
         }
-        i++;
     }
-    const have = new Set(list.images.map(x => x.name));
-    for (const img of m.images ?? []) {
-        if (have.has(img.name)) continue;
-        list.images.push({ name: img.name, char: img.char, tags: img.tags ?? [], orig: img.orig, url: urls.get(img.file) ?? img.orig, ...(img.dupOf ? { dupOf: img.dupOf } : {}), ...(img.from ? { from: img.from } : {}), ...(img.fp ? { fp: img.fp } : {}) });
+    const urlOf = (img) => urls.get(img.file) ?? img.orig;
+    const mine = await characterBooks(char);
+    const target = (name) => (mine.includes(name) ? name : mine.length === 1 ? mine[0] : name);
+    const books = new Map();
+    const load = async (name) => { if (!books.has(name)) books.set(name, await c.loadWorldInfo(name)); return books.get(name); };
+    const report = { applied: [], already: [], missing: [], changed: [], guides: 0 };
+    const packList = { images: m.images ?? [] };
+    formatOverride = fmt;
+    try {
+        for (const r of records) {
+            const name = target(r.book);
+            const data = await load(name);
+            const orig = data ? findOriginal(data, r) : null;
+            if (!orig) { report.missing.push(r.comment || `entry ${r.uid}`); continue; }
+            const copyName = `${orig.comment || 'entry'} (image tags)`;
+            if (orig.disable && Object.values(data.entries).some(e => e.comment === copyName && !e.disable)) { report.already.push(r.comment); continue; }
+            const plan = r.loose ? planLoose(orig.content ?? '', orig.comment ?? '') : planEntry(orig.content ?? '');
+            if (!plan) { report.missing.push(r.comment || `entry ${r.uid}`); continue; }
+            const imgs = entryImages(packList, r, plan.pics);
+            const names = uniqueAcross([plan.pics.map((p, k) => imgs[k]?.name ?? plan.names[k])], new Set(list.images.map(i => i.name).filter(n => !imgs.some(i => i?.name === n))))[0];
+            const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
+            const b = buildEntry(orig.content, plan.pics, names, plan.info, hidden, r.drop);
+            const uid = Object.entries(data.entries).find(([, e]) => e === orig)[0];
+            const copy = copyEntry(data, uid, b.newText);
+            list.converted.push({ book: name, uid: Number(uid), copy, ...(r.loose ? { loose: true } : {}), ...(r.drop?.length ? { drop: r.drop } : {}) });
+            const from = `${name}#${uid}`;
+            b.images.forEach((img, k) => {
+                const p = imgs[k];
+                list.images.push({ ...img, ...(p ? { label: p.label ?? img.label, url: urlOf(p), ...(p.dupOf ? { dupOf: p.dupOf } : {}), ...(p.fp ? { fp: p.fp } : {}) } : {}), from });
+            });
+            if (r.hash && textHash(orig.content) !== r.hash) report.changed.push(r.comment || orig.comment);
+            report.applied.push(r.comment || orig.comment);
+            data.__touched = true;
+        }
+    } finally { formatOverride = null; }
+    for (const g of guides) {
+        const name = target(g.book);
+        const data = await load(name);
+        if (!data?.entries) continue;
+        const suffix = 'image tags instructions';
+        if (g.uid == null) {
+            if (Object.values(data.entries).some(e => e.comment === g.entry?.comment && e.content === g.entry?.content)) continue;
+            const ids = Object.keys(data.entries).map(Number).filter(Number.isFinite);
+            const nid = (ids.length ? Math.max(...ids) : 0) + 1;
+            data.entries[nid] = { ...structuredClone(g.entry), uid: nid, displayIndex: nid, disable: false };
+            list.converted.push({ book: name, uid: null, copy: nid });
+        } else {
+            const orig = findOriginal(data, g);
+            if (!orig) { report.missing.push(`${g.comment || 'instructions'} (instructions)`); continue; }
+            if (orig.disable && Object.values(data.entries).some(e => e.comment === `${orig.comment || 'entry'} (${suffix})`)) continue;
+            const uid = Object.entries(data.entries).find(([, e]) => e === orig)[0];
+            const copy = copyEntry(data, uid, g.entry?.content ?? '', suffix);
+            list.converted.push({ book: name, uid: Number(uid), copy });
+        }
+        report.guides++;
+        data.__touched = true;
     }
-    list.converted = [...(list.converted ?? []), ...(m.converted ?? [])];
+    for (const [name, data] of books) {
+        if (!data?.__touched) continue;
+        delete data.__touched;
+        await saveBook(name, data);
+        try { c.reloadWorldInfoEditor?.(name); } catch { }
+    }
     list.disabled = false;
     list.at = Date.now();
     await saveImageList(list);
     await c.updateWorldInfoList?.();
-    return { images: list.images.length, books: Object.keys(m.books ?? {}).length };
+    return { ...report, images: list.images.length };
 }
 
 async function importPack() {
     const f = await pickFile();
     if (!f) return;
-    const r = await applyPack(new Uint8Array(await f.arrayBuffer()));
-    toast()?.success(`Applied: ${r.images} pictures, ${r.books} lorebook(s).`, 'Image tags');
+    const t = progressPill('Image tags: applying the pack…');
+    let r;
+    try { r = await applyPack(new Uint8Array(await f.arrayBuffer())); } finally { t.done(); }
     fixImages(document.getElementById('chat'));
+    const c = ctx();
+    const li = (a) => `<ul>${a.slice(0, 30).map(x => `<li>${esc(x)}</li>`).join('')}${a.length > 30 ? `<li>… and ${a.length - 30} more</li>` : ''}</ul>`;
+    await c.callGenericPopup(`<h3>Pack applied</h3><p><b>${r.applied.length}</b> entr${r.applied.length === 1 ? 'y' : 'ies'} converted${r.guides ? `, image instructions added` : ''}${r.already.length ? `; ${r.already.length} were already converted` : ''}. The originals are switched off, not changed.</p>
+${r.changed.length ? `<p><b>${r.changed.length}</b> entr${r.changed.length === 1 ? 'y differs' : 'ies differ'} from the one the pack was made from. This bot's own text was used; pictures not in the pack got automatic names (Review converted entries can fix them):</p>${li(r.changed)}` : ''}
+${r.missing.length ? `<p><b>${r.missing.length}</b> entr${r.missing.length === 1 ? 'y wasn\'t' : 'ies weren\'t'} found in this bot's lorebook:</p>${li(r.missing)}` : ''}`, c.POPUP_TYPE.TEXT, '', { okButton: 'OK', wide: true, allowVerticalScrolling: true });
 }
