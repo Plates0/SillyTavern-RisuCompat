@@ -476,6 +476,14 @@ are on the server and stay. Long freezes in the report now also name the
 SillyTavern events right after them (and RisuCompat's own steps), so you can
 tell which part of SillyTavern's work the freeze was in.
 
+**Find the slow part…** (also in the Performance window) times the pieces of
+work SillyTavern does to build a prompt for the open chat, one at a time:
+its own regex scripts over the chat, the card's macros, macros over every
+message, and one whole prompt build (a dry run, like the one SillyTavern
+does right after a chat opens; nothing is sent). It also lists the chat's
+and card's text sizes, the events inside the build and the longest stretch
+between them. For freezes Safari can't attribute.
+
 ### When the page stops responding
 
 A page that froze can't show a report, so the extension notes each step

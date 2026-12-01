@@ -110,6 +110,11 @@ function timed(label, fn, whoOf, sizeOf) {
     };
 }
 
+/** SillyTavern events (and RisuCompat steps) that started in a time span, in order. */
+export function eventsBetween(start, end) {
+    return events.filter(e => e.start >= start && e.start <= end).map(e => ({ name: e.name, start: e.start }));
+}
+
 /** The slow calls over a time span, worst first (for the report and the freeze clues). */
 export function slowCallsDuring(start = -Infinity, end = Infinity) {
     return slowCalls.filter(x => x.start < end && x.end > start).sort((a, b) => (b.end - b.start) - (a.end - a.start));

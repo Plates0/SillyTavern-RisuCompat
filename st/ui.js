@@ -672,8 +672,9 @@ export async function openPerformanceReport() {
     ta.className = 'text_pole'; ta.rows = 20; ta.style.width = '100%'; ta.readOnly = true;
     ta.value = await busy('Measuring the page…', async () => { await paintFrame(); return perfReport([...botStats(), ...(await itemizationLines()), ...pageWeightLines()]); });
     wrap.append(ta);
-    const r = await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close', customButtons: [{ text: 'Clear browser caches…', result: 7 }] });
+    const r = await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close', customButtons: [{ text: 'Find the slow part…', result: 8 }, { text: 'Clear browser caches…', result: 7 }] });
     if (r === 7) await (await import('./itemslim.js')).clearBrowserCaches();
+    if (r === 8) await (await import('./probe.js')).openProbe();
 }
 
 /*
