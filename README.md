@@ -437,6 +437,10 @@ site doesn't allow it, turn on `enableCorsProxy` in SillyTavern's config.yaml
 and use **Download linked pictures**. Links that stay links follow
 SillyTavern's external media setting.
 
+Progress (AI review, downloads, packing) shows in a small pill under the top
+bar, like the "waiting for the AI" one, behind any open window. Its ✕ asks
+"Stop now?" first, so a stray tap doesn't cancel the review.
+
 **Export pack** saves the converted lorebook entries, the picture list and
 the pictures in one .zip; **Import pack** applies it to the same bot on
 another SillyTavern, so only one person has to convert it.

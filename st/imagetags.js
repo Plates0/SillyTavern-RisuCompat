@@ -14,6 +14,7 @@ import { uploadAsset } from './assets.js';
 import { zipStore, unzip, isZip } from '../lib/zip.js';
 import { sendRisuRequest } from './auxmodels.js';
 import { getSettings } from './settings.js';
+import { progressPill } from './requestpill.js';
 
 const ctx = () => SillyTavern.getContext();
 const toast = () => globalThis.toastr;
@@ -636,13 +637,13 @@ async function convertFlow() {
     const example = chosen[0] ? listBlock(chosen[0].images).slice(0, 2500) : '';
     const guides = [];
     if (work.guides.length) {
-        const t = toast()?.info('Rewriting the image instructions…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+        const t = progressPill('Image tags: rewriting the image instructions…');
         try {
             for (const g of work.guides) {
                 try { guides.push({ ...g, before: g.e.content ?? '', after: await rewriteGuide(g.e.content ?? '', example) }); }
                 catch (e) { guides.push({ ...g, before: g.e.content ?? '', error: e?.message ?? String(e) }); }
             }
-        } finally { if (t) toast()?.clear(t); }
+        } finally { t.done(); }
     }
     if (!(await compareAndChoose(reviewed, guides))) return;
     // the AI review choices may have changed names: unique again, rebuild
@@ -650,8 +651,8 @@ async function convertFlow() {
     chosen.forEach((ch, k) => { ch.names = fixed2[k]; });
     rebuild();
     const images = chosen.flatMap(ch => ch.images);
-    const t = toast()?.info('Working…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
-    const say = (m) => t?.find?.('.toast-message').text(m);
+    const t = progressPill('Image tags: working…');
+    const say = (m) => t.set(`Image tags: ${m}`);
     try {
         const list = imageList() ?? { version: 2, images: [], converted: [] };
         list.converted ??= [];
@@ -688,13 +689,13 @@ async function convertFlow() {
         list.at = Date.now();
         await saveImageList(list);
         await c.updateWorldInfoList?.();
-        if (t) toast()?.clear(t);
+        t.done();
         fixImages(document.getElementById('chat'));
         const msg = `Converted ${images.length} pictures in ${chosen.length} entries${guides.some(g => g.use && g.after) ? ', and the image instructions' : ''}. The originals are switched off, not deleted.`;
         if (failed.length) toast()?.warning(`${msg} ${failed.length} picture(s) couldn't be downloaded and stay as links (try “Download linked pictures” later; if none download, turn on enableCorsProxy in SillyTavern's config.yaml).`, 'Image tags', { timeOut: 15000 });
         else toast()?.success(msg, 'Image tags');
     } catch (e) {
-        if (t) toast()?.clear(t);
+        t.done();
         throw e;
     }
 }
@@ -703,15 +704,19 @@ async function convertFlow() {
 async function reviewAll(list) {
     const c = ctx();
     const controller = new AbortController();
-    const t = toast()?.info('Starting…', 'AI review', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false, closeButton: true, onHidden: () => controller.abort() });
+    const t = progressPill('AI review: starting…', { onStop: () => controller.abort(), stopLabel: 'Stop the review' });
     const out = [];
     try {
         for (let k = 0; k < list.length; k++) {
             if (controller.signal.aborted) return null;
             const ch = list[k];
-            t?.find?.('.toast-message').text(`Reviewing ${k + 1}/${list.length}: ${ch.comment || 'entry'} (close this to stop)`);
+            t.set(`AI review ${k + 1}/${list.length}: ${ch.comment || 'entry'}`);
             try {
-                const r = await reviewEntry(ch, async (questions) => askQuestions(ch, questions), controller.signal);
+                // the progress note stays out of the way while the AI's questions are open
+                const r = await reviewEntry(ch, async (questions) => {
+                    t?.hide?.();
+                    try { return await askQuestions(ch, questions); } finally { t?.show?.(); }
+                }, controller.signal);
                 out.push({ ch, ai: r });
             } catch (e) {
                 if (controller.signal.aborted) return null;
@@ -719,7 +724,7 @@ async function reviewAll(list) {
             }
         }
     } finally {
-        if (t) toast()?.clear(t);
+        t.done();
     }
     void c;
     return out;
@@ -778,10 +783,10 @@ ${guides.map((g, k) => `<div class="risu-imgtags-review">
 async function downloadFlow() {
     const list = imageList();
     if (!list) return;
-    const t = toast()?.info('Downloading…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
-    const failed = await downloadAll(list.images, (i, n) => t?.find?.('.toast-message').text(`Downloading pictures ${i}/${n}`));
+    const t = progressPill('Image tags: downloading…');
+    const failed = await downloadAll(list.images, (i, n) => t.set(`Image tags: downloading pictures ${i}/${n}`));
     await saveImageList({ ...list, images: list.images });
-    if (t) toast()?.clear(t);
+    t.done();
     lookupCache = null;
     if (failed.length) toast()?.warning(`${failed.length} picture(s) couldn't be downloaded and stay as links.`, 'Image tags');
     else toast()?.success('All pictures are on your server now.', 'Image tags');
@@ -866,10 +871,10 @@ export const __test = { convert: () => convertFlow(), packBytes: () => packBytes
 async function exportPack() {
     const char = getCurrentSTCharacter();
     if (!imageList(char)) return;
-    const t = toast()?.info('Packing…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+    const t = progressPill('Image tags: packing…');
     let bytes;
-    try { bytes = await packBytes((i, n) => t?.find?.('.toast-message').text(`Packing pictures ${i}/${n}`)); }
-    finally { if (t) toast()?.clear(t); }
+    try { bytes = await packBytes((i, n) => t.set(`Image tags: packing pictures ${i}/${n}`)); }
+    finally { t.done(); }
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
     const a = document.createElement('a');
     a.href = url;

@@ -67,3 +67,42 @@ export function requestStarted(label) {
 }
 
 export const _test = { active: () => active.size };
+
+/*
+ * A progress pill for long jobs (AI review, downloads, packing): the same
+ * look as the waiting pill, under it, behind any open window. Its ✕ asks
+ * first, because it's easy to tap by accident on a touch screen.
+ */
+let progressEl = null;
+/**
+ * @param {string} label first text
+ * @param {{onStop?: Function, stopLabel?: string}} [opts] onStop: shows ✕
+ * @returns {{set(text:string): void, done(): void, hide(): void, show(): void}}
+ */
+export function progressPill(label, { onStop, stopLabel = 'Stop' } = {}) {
+    progressEl?.remove();
+    const el = document.createElement('div');
+    el.id = 'risu-progress-pill';
+    el.className = 'risu-request-pill risu-progress-pill';
+    el.setAttribute('role', 'status');
+    progressEl = el;
+    let text = label, asking = false;
+    const draw = () => {
+        if (asking) {
+            el.innerHTML = `<span>${esc(stopLabel)} now?</span><button type="button" class="menu_button risu-pp-yes">${esc(stopLabel)}</button><button type="button" class="menu_button risu-pp-no">Keep going</button>`;
+            el.querySelector('.risu-pp-yes').addEventListener('click', () => { asking = false; el.remove(); onStop?.(); });
+            el.querySelector('.risu-pp-no').addEventListener('click', () => { asking = false; draw(); });
+            return;
+        }
+        el.innerHTML = `<span class="risu-request-spin"></span><span class="risu-pp-text">${esc(text)}</span>${onStop ? '<button type="button" class="risu-pp-x" title="Stop" aria-label="Stop">✕</button>' : ''}`;
+        el.querySelector('.risu-pp-x')?.addEventListener('click', () => { asking = true; draw(); });
+    };
+    draw();
+    document.body.append(el);
+    return {
+        set(t) { text = t; if (!asking) { const s = el.querySelector('.risu-pp-text'); if (s) s.textContent = t; else draw(); } },
+        done() { el.remove(); if (progressEl === el) progressEl = null; },
+        hide() { el.style.display = 'none'; },
+        show() { el.style.display = ''; },
+    };
+}

@@ -623,3 +623,9 @@ img.risu-imgtag { max-width: 100%; height: auto; }
 .risu-imgtags .risu-it-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .risu-imgtags .risu-it-row small { opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
 .risu-imgtags > label { display: flex; gap: 6px; align-items: baseline; margin: 4px 0; }
+/* progress pill for long jobs: under the waiting pill, and its buttons can be tapped */
+.risu-progress-pill { top: calc(var(--topBarBlockSize, 50px) + 48px); pointer-events: auto; padding-right: 6px; }
+body:has(#risu-compat-busy) .risu-progress-pill, body:has(#risu-request-pill) .risu-progress-pill { top: calc(var(--topBarBlockSize, 50px) + 88px); }
+.risu-progress-pill .risu-pp-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.risu-pp-x { flex: none; background: none; border: none; color: inherit; opacity: .7; font-size: 1em; padding: 2px 6px; cursor: pointer; }
+.risu-progress-pill .menu_button { width: auto; margin: 0; padding: 2px 10px; font-size: .95em; }
