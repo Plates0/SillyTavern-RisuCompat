@@ -29,7 +29,7 @@ export function sizeSent(msgs) {
 
 export function dropSizes() { pending = null; ready = null; }
 
-async function counter() {
+export async function counter() {
     const c = ctx();
     const cache = new Map();
     return async (t) => {
@@ -84,7 +84,7 @@ export async function measure(r = ready) {
     return { built: built.total, sent, steps, grew: grew.slice(0, 5), historyDelta, messages: perStage.at(-1).counts.length };
 }
 
-async function itemized() {
+export async function itemized() {
     for (const p of ['../../../../itemized-prompts.js', '../../../../../script.js']) {
         try {
             const m = await import(p);

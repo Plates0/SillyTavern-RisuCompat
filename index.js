@@ -9,6 +9,7 @@ import { initRPack } from './lib/formats.js';
 import { installMacroShield } from './st/shield.js';
 import { markDirty } from './st/bridge.js';
 import { checkLastFreeze, showFreezeNotice } from './st/freeze.js';
+import { installItemizationSlimming } from './st/itemslim.js';
 import {
     onMessageSent, generationInterceptor, onChatCompletionPromptReady, onTextPromptReady,
     onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions, onWorldInfoEntriesLoaded, clearPendingWorldInfo, RISU_WI_WORLD,
@@ -64,6 +65,7 @@ async function init() {
     getSettings();
     // before SillyTavern reopens the last chat: pause a bot that froze the page last time
     const froze = checkLastFreeze();
+    try { installItemizationSlimming(); } catch (e) { console.warn('[RisuCompat] itemization slimming', e); }
     if (!installMacroShield()) console.warn('[RisuCompat] SillyTavern macro engine hooks not found; RisuAI {{#if}} blocks may be altered by SillyTavern macros');
     const E = c.eventTypes;
     const on = (ev, fn) => ev && c.eventSource.on(ev, async (...a) => { try { await fn(...a); } catch (e) { console.error('[RisuCompat]', ev, e); } });

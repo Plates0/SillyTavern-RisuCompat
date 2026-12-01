@@ -2,6 +2,7 @@
 
 import { getSettings, saveSettings, getModuleById } from './settings.js';
 import { isPaused, resumeBot } from './freeze.js';
+import { itemizationLines } from './itemslim.js';
 import { importRisuFile } from './importer.js';
 import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync } from './bridge.js';
 import { rerenderAllSoon, renderBackground, refreshAssetCache } from './render.js';
@@ -57,6 +58,7 @@ const CHECKS = [
     ['fixedUI', 'Let floating bot UI stay on screen (turns off the chat blur for RisuAI bots)'],
     ['showRequestPill', 'Show a "waiting for the AI" pill while the bot\'s scripts wait for a reply (auxiliary models, extra requests)'],
     ['fitScreen', 'Fit bot UI to the screen (in the hub\'s phone/tablet layout: inside the chat area, not behind the top bar, input bar or browser toolbars)'],
+    ['slimItemization', 'Keep SillyTavern\'s full Prompt Itemization only for the last 2 replies (older ones keep their token counts). Big prompts otherwise make chats open and save very slowly, worst in Safari (iPhone, iPad)'],
     ['showEditorButton', 'Show the RisuAI editor button next to the chat input'],
     ['showBusyIndicator', 'Show a loading indicator while the page is busy'],
     ['showLoreButton', 'Show a lorebook button on messages (which RisuAI entries were used)'],
@@ -668,7 +670,7 @@ export async function openPerformanceReport() {
     wrap.innerHTML = '<p>Where the time went since this chat was opened. Copy it when reporting a slow bot.</p>';
     const ta = document.createElement('textarea');
     ta.className = 'text_pole'; ta.rows = 20; ta.style.width = '100%'; ta.readOnly = true;
-    ta.value = await busy('Measuring the page…', async () => { await paintFrame(); return perfReport([...botStats(), ...pageWeightLines()]); });
+    ta.value = await busy('Measuring the page…', async () => { await paintFrame(); return perfReport([...botStats(), ...(await itemizationLines()), ...pageWeightLines()]); });
     wrap.append(ta);
     await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, okButton: 'Close' });
 }
@@ -752,7 +754,7 @@ async function openDiagnostics() {
     add('Messages rendered by RisuAI pipeline', `${rendered} / ${document.querySelectorAll('#chat .mes').length}`);
     add('Recent errors', recentErrors.length ? '\n  ' + recentErrors.join('\n  ') : 'none');
     add('Recent warnings', recentWarnings.length ? '\n  ' + recentWarnings.map(w => `[${w.at}] ${w.kind}${w.count > 1 ? ` ×${w.count}` : ''}: ${w.text}${w.from.length ? `\n      from: ${w.from.join(' ← ')}` : ''}`).join('\n  ') : 'none');
-    lines.push('', '--- Performance ---', perfReport([...botStats(), ...pageWeightLines()]));
+    lines.push('', '--- Performance ---', perfReport([...botStats(), ...(await itemizationLines()), ...pageWeightLines()]));
     const text = lines.join('\n');
     const wrap = document.createElement('div');
     wrap.innerHTML = '<p>Copy this when reporting a problem:</p>';

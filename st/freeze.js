@@ -189,7 +189,9 @@ function watchRequests() {
         };
     }
     const f = globalThis.fetch;
-    if (typeof f === 'function' && !f.__risuWatched) {
+    // (not where the browser attributes frames: its .then would be named instead of the real code)
+    const attributes = (globalThis.PerformanceObserver?.supportedEntryTypes ?? []).includes('long-animation-frame');
+    if (!attributes && typeof f === 'function' && !f.__risuWatched) {
         const w = function (input, init) {
             const r = keep(fetches, { url: shortUrl(typeof input === 'string' ? input : input?.url ?? ''), start: performance.now(), end: null });
             const p = f.call(this, input, init);

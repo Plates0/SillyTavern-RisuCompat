@@ -453,6 +453,20 @@ for SillyTavern to format instead, while the extension renders the real text. Th
 saved, so the chat file is unchanged. This works when an existing chat is
 opened; the very first opening of a new chat is still formatted in full once.
 
+### Prompt Itemization (long chats freezing in Safari)
+
+SillyTavern keeps a Prompt Itemization entry for every reply in the
+browser's own storage, each with several full copies of the prompt. With
+big prompts (RisuAI bots with long cards and lorebooks) that's many MB per
+chat, read when the chat opens and written again on every save: about 1.5 s
+in Chrome, but minutes in Safari on iPhone and iPad. For RisuAI bots the
+extension now keeps the full itemization only for the **last 2 replies**;
+older ones keep their token counts (their totals still add up) but not the
+prompt texts. Each browser keeps its own copy, so the first time a chat
+opens after updating it may still be slow once on that device; after that
+it's small. The Performance report shows how big it is. Turn this off in
+the settings to keep everything.
+
 ### When the page stops responding
 
 A page that froze can't show a report, so the extension notes each step
