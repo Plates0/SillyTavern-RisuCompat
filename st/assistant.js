@@ -521,7 +521,7 @@ REPLACE:
 Or replace a whole part with "SET:" on the first line instead of FIND/REPLACE. New items: path regex.new, lore.new or trigger.new (or module.N.regex.new…) with SET: and a JSON object.
 Modules (module.N…) are shared: one module can be on for many bots or for all chats, so an edit there changes all of them. Prefer fixing the bot itself; when the fix belongs in a module, say so clearly.
 
-Ask for only what you need: one or two lookups per round, short searches. Always put tool lines and answers in the reply text itself, never only in your thinking. If you want to look something up, put the tool lines in that same reply: don't announce a lookup and stop. Rules: read before you edit, and keep FIND short but unique. For a lorebook entry's text, read and edit lore.N.content (not the JSON of lore.N), and copy FIND from what you read. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so.
+${requestRule()} Always put tool lines and answers in the reply text itself, never only in your thinking. If you want to look something up, put the tool lines in that same reply: don't announce a lookup and stop. Rules: read before you edit, and keep FIND short but unique. For a lorebook entry's text, read and edit lore.N.content (not the JSON of lore.N), and copy FIND from what you read. Keep edits minimal and explain them briefly. Don't guess at code you haven't read. If something looks like a limitation of the extension rather than the bot, say so.
 
 When the bot itself looks fine: don't keep searching or guessing. After a reasonable look (the parts involved read, the errors checked, usually no more than 4 or 5 lookup rounds), say plainly that you found nothing wrong in the bot, and that the cause is probably elsewhere. Then list the likely places, most likely first, each with a quick way to check it:
 - this extension (it recreates RisuAI inside SillyTavern and some things behave differently): check whether the same bot works in RisuAI itself, and use the inspector's "Run it and watch" on the element;
@@ -601,6 +601,14 @@ function trimHistory(messages, budget = SIZES.normal) {
 }
 
 const usedTokensFor = (override) => override || Number(getSettings().assistantMaxTokens) || 8000;
+/** Requests one question may use (each lookup round is one request). */
+export const maxRequests = () => Math.min(8, Math.max(1, Math.round(Number(getSettings().assistantMaxRequests) || 8)));
+function requestRule() {
+    const n = maxRequests();
+    if (n >= 5) return 'Ask for only what you need: one or two lookups per round, short searches.';
+    return `Requests are limited: you have at most ${n} request${n === 1 ? '' : 's'} for each question of the user, and every lookup round uses one. So ask for everything you may need in one round (several tool lines at once: the parts involved, and a search or two), then answer. Don't spend a round on a single lookup when you can see you'll need more.`;
+}
+const LAST_ROUND = '(This was your last lookup round for this question: answer now with what you have, and don\'t ask for more lookups. The user can say "Continue" to let you look further.)';
 
 /** The model's thinking from a raw provider reply, if any. */
 function reasoningOf(raw) {
@@ -631,8 +639,11 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
     curBudget = budgetTokens(budget);
     if (!s.messages.length) s.messages.push({ role: 'user', content: `Outline of the bot:\n${outline()}`, tool: true });
     s.turnStart = s.messages.length;
-    s.messages.push({ role: 'user', content: text });
-    const opts = { maxTokens: usedTokensFor(maxTokens) };
+    const limit = maxRequests();
+    s.messages.push({ role: 'user', content: limit === 1 ? `${text}\n\n(Only one request is allowed per question: answer from the outline and what you've already read, without lookups.)` : text });
+    const usage = { requests: 0, tokens: 0 };
+    const opts = { maxTokens: usedTokensFor(maxTokens), onRetry: () => { usage.requests++; usage.tokens += usage.last ?? 0; }, onFallback: () => { usage.requests++; usage.tokens += usage.last ?? 0; } };
+    const withUsage = (e) => Object.assign(e, { usage: { requests: usage.requests, tokens: usage.tokens } });
     for (let round = 0; round < 8; round++) {
         if (signal?.aborted) { s.failed = true; throw Object.assign(new Error('Stopped.'), { stopped: true, round }); }
         trimHistory(s.messages, curBudget);
@@ -644,6 +655,9 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
         // only and an empty text. Ask again, then nudge, before giving up.
         for (let attempt = 0; ; attempt++) {
             let raw = '';
+            usage.requests++;
+            usage.last = req.reduce((n, m) => n + estTokens(m.content), 0);
+            usage.tokens += usage.last;
             try {
                 const out = String(await sendRisuRequest(attempt < 2 ? req : nudged(req), 'assistant', { ...opts, signal, capture: 'bot assistant inside SillyTavern' }) ?? '');
                 reply = out.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').trim();
@@ -657,21 +671,27 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
                 const thought = reasoningOf(raw);
                 if (empty && thought && (TOOL_RE.test(thought) || EDIT_RE.test(thought))) { TOOL_RE.lastIndex = 0; EDIT_RE.lastIndex = 0; reply = thought.trim(); break; }
                 TOOL_RE.lastIndex = 0; EDIT_RE.lastIndex = 0;
-                if (!empty || attempt >= 2 || signal?.aborted) {
+                if (!empty || attempt >= 2 || signal?.aborted || usage.requests >= limit + 1) {
                     s.failed = true;
-                    throw Object.assign(new Error(e.message), { round, raw, status: e.status, attempts: attempt + 1, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
+                    throw withUsage(Object.assign(new Error(e.message), { round, raw, status: e.status, attempts: attempt + 1, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) }));
                 }
             }
             if (attempt >= 2) s.failed = true;
-            if (attempt >= 2) throw Object.assign(new Error('No message generated'), { round, raw, attempts: attempt + 1, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) });
+            if (attempt >= 2 || usage.requests >= limit + 1) { s.failed = true; throw withUsage(Object.assign(new Error('No message generated'), { round, raw, attempts: attempt + 1, chars: req.reduce((n, m) => n + m.content.length, 0), tokens: req.reduce((n, m) => n + estTokens(m.content), 0) })); }
             onStep?.([attempt === 0 ? 'empty reply (only thinking), asking again' : 'empty again, asking it to write the reply out'], true);
         }
         s.messages.push({ role: 'assistant', content: reply });
         const tools = [...reply.matchAll(TOOL_RE)];
-        if (!tools.length || round === 7) return { text: reply.replace(TOOL_RE, '').trim(), edits: parseEdits(reply) };
+        const out = { requests: usage.requests, tokens: usage.tokens };
+        if (!tools.length) return { text: reply.replace(TOOL_RE, '').trim(), edits: parseEdits(reply), usage: out };
+        if (round === 7 || usage.requests >= limit) {
+            const text = reply.replace(TOOL_RE, '').trim();
+            return { text: `${text ? text + '\n\n' : ''}(It wanted to look up more, but this question reached its limit of ${limit} request${limit === 1 ? '' : 's'}. Say "Continue" to let it look further.)`, edits: parseEdits(reply), usage: out };
+        }
         onStep?.(tools.map(t => `${t[1]} ${t[2]}`.trim()));
         const results = await runTools(reply);
-        s.messages.push({ role: 'user', content: `Tool results:\n\n${results.join('\n\n---\n\n')}`, tool: true });
+        const last = usage.requests >= limit - 1;
+        s.messages.push({ role: 'user', content: `Tool results:\n\n${results.join('\n\n---\n\n')}${last ? `\n\n${LAST_ROUND}` : ''}`, tool: true });
     }
     return { text: '', edits: [] };
 }
@@ -725,7 +745,8 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
   </select></label>
   <label title="Estimated tokens of conversation and bot text per request (the instructions add about 1k)">Budget <input type="number" class="text_pole risu-as-budget" min="1000" max="1000000" step="1000"> tokens</label>
   <label title="The longest reply the model may write. Thinking models count their thinking in this too.">Reply <input type="number" class="text_pole risu-as-reply" min="256" max="200000" step="1000"> tokens</label>
-  <small>Thinking models use the reply length for their thinking too: if replies come back empty, raise it.</small>
+  <label title="Each lookup round of the assistant is a separate request. If your provider counts requests (a daily quota), use 2 or 3: it then asks for everything it needs at once.">Requests per question <select class="text_pole risu-as-maxreq">${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}">${n}${n === 8 ? ' (most thorough)' : n === 2 ? ' (saves requests)' : ''}</option>`).join('')}</select></label>
+  <small>Thinking models use the reply length for their thinking too: if replies come back empty, raise it. Each lookup is a separate request: if your provider has a daily request limit, lower "Requests per question".</small>
 </div>
 <div class="risu-as-log"></div>
 <div class="risu-as-attach" style="display:none"><i class="fa-solid fa-paperclip"></i> <span></span> <a href="javascript:void(0)" class="risu-as-unattach">remove</a></div>
@@ -767,6 +788,7 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
         else if (v.kind === 'step') div.innerHTML = `<i class="fa-solid ${v.note ? 'fa-rotate' : 'fa-magnifying-glass'}"></i> ${esc(v.text)}`;
         else if (v.kind === 'error') {
             div.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> ${esc(v.text)}`;
+            if (v.usage?.requests) div.append(usageNote(v.usage));
             if (v.raw) {
                 const d = document.createElement('details');
                 d.className = 'risu-as-note';
@@ -815,10 +837,19 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
         else if (v.kind === 'assistant') {
             div.innerHTML = formatText(v.text.replace(EDIT_RE, '').trim() || (v.edits?.length ? 'Proposed changes:' : '(no answer)'));
             for (const e of v.edits ?? []) div.append(editCard(e));
+            if (v.usage) div.append(usageNote(v.usage));
             if (s.view.at(-1) === v && s.view.length > 1) div.append(quickReplies(v));
         }
         log.append(div);
         return div;
+    };
+    const usageNote = (u) => {
+        const n = document.createElement('div');
+        n.className = 'risu-as-usage';
+        const k = u.tokens >= 1000 ? `${Math.round(u.tokens / 1000)}k` : String(u.tokens);
+        n.textContent = `${u.requests} request${u.requests === 1 ? '' : 's'} · about ${k} tokens sent`;
+        n.title = 'Requests this answer took (each lookup round is one) and the estimated tokens sent in them, not counting the reply.';
+        return n;
     };
     // one-tap follow-ups under the latest answer
     const quickReplies = (v) => {
@@ -913,7 +944,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
                 signal: controller.signal,
                 onStep: (steps, note = false) => { for (const st of steps) { const sv = { kind: 'step', text: st, note }; s.view.push(sv); log.insertBefore(renderEntry(sv), thinking); } scroll(); },
             });
-            const av = { kind: 'assistant', text: res.text, edits: res.edits };
+            const av = { kind: 'assistant', text: res.text, edits: res.edits, usage: res.usage };
             s.view.push(av);
             thinking.remove();
             renderEntry(av);
@@ -941,7 +972,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
                 : '';
             const step = `${e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : ''}${e.attempts > 1 ? `, ${e.attempts} tries` : ''}`;
             const why = e.raw ? ` What the provider sent back: ${explainRawReply(e.raw)}.` : '';
-            const ev = { kind: 'error', raw: e.raw || '', text: `The request failed${step}: ${e.message}.${why}${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
+            const ev = { kind: 'error', usage: e.usage, raw: e.raw || '', text: `The request failed${step}: ${e.message}.${why}${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
             s.view.push(ev);
             busy = false;
             renderEntry(ev);
@@ -976,6 +1007,9 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         sizeSel.value = 'custom';
         saveSettings();
     });
+    const maxReqSel = panel.querySelector('.risu-as-maxreq');
+    maxReqSel.value = String(maxRequests());
+    maxReqSel.addEventListener('change', () => { st.assistantMaxRequests = Number(maxReqSel.value); saveSettings(); });
     replyIn.addEventListener('change', () => {
         const n = Math.max(256, Math.round(Number(replyIn.value) || 8000));
         replyIn.value = n;
@@ -1113,7 +1147,7 @@ export function conversationLog(s, name = '') {
         if (v.kind === 'user') { L.push(`\n[you] ${v.text}`); if (typeof v.attached === 'string') L.push(`[inspector report]\n${v.attached}`); }
         else if (v.kind === 'step') L.push(`[looked up] ${v.text}`);
         else if (v.kind === 'error') { L.push(`[error] ${v.text}`); if (v.raw) L.push(`[provider's raw reply]\n${v.raw.slice(0, 4000)}`); }
-        else if (v.kind === 'assistant') { L.push(`\n[assistant] ${v.text}`); for (const e of v.edits ?? []) L.push(`[edit ${e.path}${e.state ? `, ${e.state}` : ''}]`); }
+        else if (v.kind === 'assistant') { L.push(`\n[assistant] ${v.text}`); for (const e of v.edits ?? []) L.push(`[edit ${e.path}${e.state ? `, ${e.state}` : ''}]`); if (v.usage) L.push(`[${v.usage.requests} request(s), about ${v.usage.tokens} tokens sent]`); }
     }
     if (s.lastRequest) {
         const total = s.lastRequest.reduce((n, m) => n + m.chars, 0);

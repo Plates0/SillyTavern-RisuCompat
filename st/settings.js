@@ -22,6 +22,7 @@ export const DEFAULTS = Object.freeze({
     translateMaxTokens: 8000,   // bot translator: max reply tokens per request
     translateBatchChars: 3500,  // bot translator: characters of text per request
     assistantMaxTokens: 8000,   // bot assistant: max reply tokens
+    assistantMaxRequests: 8,    // bot assistant: requests per question (each lookup round is one)
     assistantContextChars: 'normal', // bot assistant context budget: small | normal | large | custom
     assistantContextTokens: 10000,   // bot assistant: custom context budget (estimated tokens)
     translateConcurrency: 3,    // bot translator: requests at once

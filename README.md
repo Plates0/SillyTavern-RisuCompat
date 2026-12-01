@@ -346,6 +346,14 @@ header bar (at the bottom of the screen on phones), which says "working…"
 while a request runs and "reply ready" when it's done; tap the bar to bring
 the panel back.
 
+Each lookup the assistant makes is a separate request, so one answer can
+take several (up to 8). Under each answer it says how many requests it took
+and about how many tokens were sent. If your provider counts requests (a
+daily quota), set **Requests per question** (sliders button) to 2 or 3: the
+assistant is then told to ask for everything it needs in one go, and its
+last round is told to answer. An answer that hit the limit says so; "Continue"
+lets it look further. An empty reply can still take one extra try.
+
 The sliders button in the panel's header sets the **context budget** (how
 much conversation and bot text goes into each request: Small, Normal, Large or
 a custom number of tokens, estimated) and the **reply length** in tokens

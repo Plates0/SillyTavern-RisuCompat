@@ -560,3 +560,4 @@ body:has(#risu-compat-busy) .risu-request-pill { top: calc(var(--topBarBlockSize
 .risu-modules-win { text-align: left; }
 .risu-modules-win h3 { margin: 0 0 4px; }
 .risu-modules-win > .flex-container { margin: 6px 0; }
+.risu-as-usage { font-size: .72em; opacity: .55; margin-top: 4px; }
