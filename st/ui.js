@@ -217,6 +217,7 @@ export function featureList() {
         { id: 'lore', help: 'Shows which of the bot\'s lorebook entries were put into the last reply\'s prompt, which entries triggered which, and whether they really reached the model.', bot: true, icon: 'fa-book-open', label: 'Lorebook', menu: 'RisuAI Lorebook (last reply)', desc: 'Which lorebook entries the last reply used', needsBot: true, run: () => import('./loreview.js').then(m => m.openLoreReport()) },
         { id: 'translate', help: 'Translates the whole bot (card, lorebook, scripts, Lua text, regex) with your LLM, lets you review it side by side, check and proofread it, then saves it as a new copy. A bot that\'s already in your language (or one you translated) can be proofread instead: the model suggests fixes for typos and grammar, and you save them to the bot itself or as a copy.', bot: true, icon: 'fa-language', label: 'Translate / proofread', menu: 'RisuAI Translate / proofread bot', desc: 'Translate or proofread the whole bot with an LLM', needsBot: true, run: () => import('./translate.js').then(m => m.openTranslator()).catch(err('RisuAI translate')) },
         { id: 'assistant', help: 'A separate chat with an LLM that can read the bot\'s scripts, regex, Lua and lorebook. Ask why something doesn\'t work, or ask it to change something; changes only happen when you press Apply.', bot: true, icon: 'fa-comments', label: 'Bot assistant', menu: 'RisuAI Bot assistant', desc: 'Ask an LLM about the bot, or have it change something', needsBot: true, run: () => import('./assistant.js').then(m => m.openAssistant()).catch(err('Bot assistant')) },
+        { id: 'export', help: 'Downloads the bot as a RisuAI .charx file with everything it has here (your changes and translations included), to share it or open it in RisuAI.', bot: true, icon: 'fa-file-export', label: 'Export', menu: 'RisuAI Export bot (.charx)', desc: 'Save the bot as a .charx file to share', needsBot: true, run: () => import('./exporter.js').then(m => m.exportCurrentBot()).catch(err('RisuAI export')) },
         { id: 'inspect', help: 'Tap any button or element of the bot afterwards to see what it\'s supposed to do and why it doesn\'t work, instead of running it. From there you can run it and watch, or ask the bot assistant.', bot: true, icon: 'fa-crosshairs', label: 'Inspect', menu: 'RisuAI Inspect a button', desc: 'Tap a button of the bot to see why it does or doesn\'t work', needsBot: true, run: () => import('./inspect.js').then(m => m.startInspect()) },
         { id: 'perf', help: 'A report on what makes the current chat slow (page size, the bot\'s CSS, the extension\'s own work), to share when asking for help.', icon: 'fa-gauge-high', label: 'Performance', menu: 'RisuAI Performance', desc: 'What makes this chat slow', run: openPerformanceReport },
         { id: 'cleanup', help: 'Finds asset files and expression images that deleted RisuAI bots left behind and offers to delete them.', icon: 'fa-broom', label: 'Clean up', menu: 'RisuAI Clean up files', desc: 'Delete files that deleted bots left behind', run: () => import('./cleanup.js').then(m => m.runCleanup()).catch(err('RisuAI cleanup')) },
@@ -288,9 +289,9 @@ export async function openModules() {
     const box = document.createElement('div');
     box.className = 'risu-modules-win';
     const char = getCurrentSTCharacter();
-    box.innerHTML = `<h3>RisuAI modules</h3>
-<small><b>On</b>: untick to switch a module off everywhere. <b>All</b>: active in every chat. <b>This char</b>: active for ${char ? `<b>${esc(char.name)}</b>` : 'the open character (open a chat first)'}.</small>
-<div class="flex-container"><div class="menu_button menu_button_icon risu-modules-import"><i class="fa-solid fa-file-import"></i><span>Import a module (.risum…)</span></div></div>
+    box.innerHTML = `<div class="risu-modules-head"><h3><i class="fa-solid fa-cubes"></i> RisuAI modules</h3>
+<div class="menu_button menu_button_icon risu-modules-import"><i class="fa-solid fa-file-import"></i><span>Import</span></div></div>
+<small class="risu-modules-help">Add-ons shared between bots. <b>All chats</b> turns one on everywhere, <b>This bot</b> only for ${char ? `<b>${esc(char.name)}</b>` : 'the bot of the open chat'}. The <b>On</b> switch turns a module off everywhere at once, without opening any chat.</small>
 <div class="risu-module-host"></div>`;
     box.querySelector('.risu-modules-import').addEventListener('click', () => pickAndImport());
     renderModulesInto(box.querySelector('.risu-module-host'));
@@ -300,51 +301,133 @@ export async function openModules() {
 function renderModulesInto(host) {
     const syncOtherLists = () => { for (const h of moduleHosts()) if (h !== host) renderModulesInto(h); };
     const s = getSettings();
+    const c = ctx();
     const char = getCurrentSTCharacter();
     const charMods = new Set(getRisuData(char)?.modules ?? []);
-    if (!s.modules.length) { host.innerHTML = '<small>No modules imported yet.</small>'; return; }
-    host.innerHTML = s.modules.map(m => `
-<div class="risu-module-row${m.off ? ' risu-module-off' : ''}" data-id="${esc(m.id)}">
-  <div class="risu-module-name" title="${esc(m.description)}">${esc(m.name)}
-    <small>${[m.lorebook?.length && `${m.lorebook.length} lore`, m.regex?.length && `${m.regex.length} regex`, m.trigger?.length && `${m.trigger.length} triggers`, m.assets?.length && `${m.assets.length} assets`].filter(Boolean).join(' · ')}</small></div>
-  <label class="checkbox_label" title="Untick to switch this module off everywhere (every bot and chat) without opening a chat"><input type="checkbox" data-act="on" ${m.off ? '' : 'checked'}>On</label>
-  <label class="checkbox_label" title="Active in every chat"><input type="checkbox" data-act="global" ${s.enabledModules.includes(m.id) ? 'checked' : ''}>All</label>
-  <label class="checkbox_label" title="Active for the current character"><input type="checkbox" data-act="char" ${charMods.has(m.id) ? 'checked' : ''} ${char ? '' : 'disabled'}>This char</label>
-  <div class="menu_button fa-solid fa-pen-to-square" data-act="edit" title="Edit module"></div>
-  <div class="menu_button fa-solid fa-trash-can" data-act="delete" title="Delete module"></div>
-</div>`).join('');
+    const chatMods = new Set(c.chatMetadata?.risu_modules ?? []);
+    if (!s.modules.length) {
+        host.innerHTML = `<div class="risu-mod-empty"><i class="fa-solid fa-cubes"></i><div><b>No modules yet.</b><br><small>Modules are add-ons shared between bots: lorebooks, regex scripts, triggers, image packs. Import a .risum file (or a module .charx / .json) to add one.</small></div></div>`;
+        return;
+    }
+    const where = (m) => {
+        if (m.off) return ['off', 'Off everywhere'];
+        if (s.enabledModules.includes(m.id)) return ['on', 'On in every chat'];
+        if (charMods.has(m.id)) return ['on', 'On for this bot'];
+        if (chatMods.has(m.id)) return ['on', 'On in this chat'];
+        return ['idle', 'Not on here'];
+    };
+    const users = (id) => (c.characters ?? []).filter(ch => getRisuData(ch)?.modules?.includes(id)).length;
+    const kb = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+    const badges = (m) => [
+        m.lorebook?.length && ['fa-book', `${m.lorebook.length} lorebook`],
+        m.regex?.length && ['fa-code', `${m.regex.length} regex`],
+        m.trigger?.length && ['fa-bolt', `${m.trigger.length} trigger${m.trigger.length === 1 ? '' : 's'}${m.trigger.some(t => t?.effect?.some?.(e => e.type === 'triggerlua')) ? ' (Lua)' : ''}`],
+        m.assets?.length && ['fa-image', `${m.assets.length} image${m.assets.length === 1 ? '' : 's'}`],
+        m.backgroundEmbedding && ['fa-paint-brush', `background ${kb(m.backgroundEmbedding.length)}`],
+        m.customModuleToggle && ['fa-sliders', 'toggles'],
+        m.lowLevelAccess && ['fa-triangle-exclamation', 'low-level access'],
+    ].filter(Boolean);
+    // modules in use here first, then the rest (each group in import order)
+    const order = [...s.modules].sort((x, y) => (where(x)[0] === 'on' ? 0 : 1) - (where(y)[0] === 'on' ? 0 : 1));
+    const filter = host.__filter ?? '';
+    host.innerHTML = `${s.modules.length > 4 ? `<input type="search" class="text_pole risu-mod-filter" placeholder="Filter ${s.modules.length} modules…" value="${esc(filter)}">` : ''}
+<div class="risu-mod-list">${order.map(m => {
+        const [state, label] = where(m);
+        const u = users(m.id);
+        return `
+<div class="risu-module-row risu-mod risu-mod-${state}${m.off ? ' risu-module-off' : ''}" data-id="${esc(m.id)}" data-find="${esc(`${m.name} ${m.description ?? ''} ${m.namespace ?? ''}`.toLowerCase())}">
+  <div class="risu-mod-top">
+    <div class="risu-mod-title"><span class="risu-module-name">${esc(m.name)}</span><span class="risu-mod-status">${label}</span></div>
+    <label class="risu-mod-switch" title="${m.off ? 'Switched off everywhere: tick to allow it again' : 'Untick to switch this module off everywhere (every bot and chat), whatever the boxes below say'}"><input type="checkbox" data-act="on" ${m.off ? '' : 'checked'}><span>On</span></label>
+  </div>
+  ${m.description ? `<div class="risu-mod-desc" title="${esc(m.description)}">${esc(m.description)}</div>` : ''}
+  <div class="risu-mod-badges">${badges(m).map(([i, t]) => `<span><i class="fa-solid ${i}"></i>${esc(t)}</span>`).join('')}${u ? `<span title="Bots that have this module on"><i class="fa-solid fa-user"></i>used by ${u} bot${u === 1 ? '' : 's'}</span>` : ''}</div>
+  <div class="risu-mod-controls">
+    <label class="checkbox_label" title="Active in every chat, with every bot"><input type="checkbox" data-act="global" ${s.enabledModules.includes(m.id) ? 'checked' : ''} ${m.off ? 'disabled' : ''}><span>All chats</span></label>
+    <label class="checkbox_label" title="${char ? `Active whenever you chat with ${esc(char.name)}` : 'Open a chat to turn it on for that bot'}"><input type="checkbox" data-act="char" ${charMods.has(m.id) ? 'checked' : ''} ${char && !m.off ? '' : 'disabled'}><span>${char ? `This bot <small>(${esc(char.name)})</small>` : 'This bot'}</span></label>
+    <div class="risu-mod-actions">
+      <div class="menu_button menu_button_icon" data-act="edit" title="Edit the module (lorebook, regex, triggers, background…)"><i class="fa-solid fa-pen-to-square"></i></div>
+      <div class="menu_button menu_button_icon" data-act="export" title="Save as a .risum file to share"><i class="fa-solid fa-file-export"></i></div>
+      <div class="menu_button menu_button_icon risu-mod-del" data-act="delete" title="Delete the module"><i class="fa-solid fa-trash-can"></i></div>
+    </div>
+  </div>
+</div>`;
+    }).join('')}</div>`;
+    const applyFilter = () => {
+        const q = (host.__filter ?? '').trim().toLowerCase();
+        host.querySelectorAll('.risu-mod').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; });
+    };
+    host.querySelector('.risu-mod-filter')?.addEventListener('input', (e) => { host.__filter = e.target.value; applyFilter(); });
+    applyFilter();
+    const changed = () => { saveSettings(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground(); };
     host.querySelectorAll('.risu-module-row').forEach(row => {
         const id = row.dataset.id;
         row.querySelector('[data-act="on"]').addEventListener('change', (e) => {
             const m = getModuleById(id);
             if (!m) return;
             m.off = !e.target.checked;
-            row.classList.toggle('risu-module-off', m.off);
-            saveSettings(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
-            syncOtherLists();
+            changed();
+            renderModuleList();
         });
         row.querySelector('[data-act="global"]').addEventListener('change', (e) => {
             const set = new Set(s.enabledModules);
             e.target.checked ? set.add(id) : set.delete(id);
             s.enabledModules = [...set];
-            saveSettings(); markDirty(); refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
-            syncOtherLists();
+            changed();
+            renderModuleList();
         });
         row.querySelector('[data-act="char"]').addEventListener('change', async (e) => {
             await enableModuleForCharacter(id, e.target.checked);
-            syncOtherLists();
             refreshAssetCache(); rerenderAllSoon(30, { hard: true }); renderBackground();
+            renderModuleList();
         });
         row.querySelector('[data-act="edit"]').addEventListener('click', async () => { if (await openModuleEditor(id)) renderModuleList(); });
+        row.querySelector('[data-act="export"]').addEventListener('click', () => exportModule(id).catch(err('Module export')));
         row.querySelector('[data-act="delete"]').addEventListener('click', async () => {
-            const c = ctx();
-            const ok = await c.callGenericPopup(`Delete module “${esc(getModuleById(id)?.name)}”?`, c.POPUP_TYPE.CONFIRM);
+            const m = getModuleById(id);
+            const u = users(id);
+            const ok = await c.callGenericPopup(`<h3>Delete module “${esc(m?.name)}”?</h3>${u || s.enabledModules.includes(id) ? `<p>It's in use (${s.enabledModules.includes(id) ? 'on in every chat' : `${u} bot${u === 1 ? '' : 's'}`}); those bots lose what it adds.</p>` : ''}<p><small>Its image files stay on the server (Clean up can remove unused ones). Export it first to keep a copy.</small></p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Delete', cancelButton: 'Cancel' });
             if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return;
-            s.modules = s.modules.filter(m => m.id !== id);
+            s.modules = s.modules.filter(x => x.id !== id);
             s.enabledModules = s.enabledModules.filter(x => x !== id);
-            saveSettings(); markDirty(); renderModuleList();
+            changed();
+            renderModuleList();
         });
     });
+    void syncOtherLists;
+}
+
+/** Saves a module as a .risum file (with its images), the way RisuAI exports one. */
+async function exportModule(id) {
+    const m = getModuleById(id);
+    if (!m) return;
+    const { writeRisum } = await import('../lib/formats.js');
+    const list = m.assets ?? [];
+    const t = list.length ? globalThis.toastr?.info('Collecting images…', 'Module export', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false }) : null;
+    const bytes = [], kept = [];
+    let missing = 0;
+    for (let i = 0; i < list.length; i++) {
+        if (t && i % 25 === 0) t.find('.toast-message').text(`Collecting images ${i}/${list.length}`);
+        try {
+            const r = await fetch(list[i][1], { cache: 'force-cache' });
+            if (!r.ok) throw new Error(String(r.status));
+            bytes.push(new Uint8Array(await r.arrayBuffer()));
+            kept.push([list[i][0], '', list[i][2] ?? '']);
+        } catch { missing++; }
+    }
+    const mod = structuredClone(m);
+    delete mod.off;
+    mod.assets = kept;
+    const out = await writeRisum(mod, bytes);
+    if (t) globalThis.toastr?.clear(t);
+    const url = URL.createObjectURL(new Blob([out], { type: 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${String(m.name || 'module').replace(/[\\/:*?"<>|]/g, '_').trim() || 'module'}.risum`;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (missing) globalThis.toastr?.warning(`${missing} image(s) couldn't be read and were left out.`, 'Module export');
+    else globalThis.toastr?.success(`Saved ${a.download}`, 'Module export');
 }
 
 /* ------------------------------------------------------------------ */

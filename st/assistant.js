@@ -253,7 +253,8 @@ function readTool(path, offset = 0) {
     if (!r?.get) return `No such part: ${path}. Use the paths from the outline.`;
     const text = r.get();
     const from = Math.max(0, Number(offset) || 0);
-    const size = Math.min(READ_CHUNK, share(0.3, 3000));
+    // a bigger context budget reads more at once (fewer rounds, so fewer requests)
+    const size = Math.min(Math.max(READ_CHUNK, share(0.5, 3000)), 400000);
     let chunk = cut(text, from, from + size);
     if (r.kind === 'code') {
         const startLine = text.slice(0, from).split('\n').length;
@@ -262,6 +263,62 @@ function readTool(path, offset = 0) {
     const more = from + size < text.length ? `\n[continues: >>> read ${path} ${from + size}]` : '';
     const jsonNote = r.kind === 'json' && /(^|\.)lore\.\d+$/.test(path) ? `, JSON view: to change the entry's text, read and edit ${path}.content, which shows it as it is` : '';
     return `${path}${from ? ` from ${from}` : ''} (${text.length} chars${r.kind === 'code' ? ', line numbers added for reference, they are not part of the text' : ''}${jsonNote}${r.set ? '' : ', read only'}):\n${chunk}${more}`;
+}
+
+/** Parts the user can attach to a question: { path, label, group, size }. */
+export function pickableParts() {
+    const { char, rd } = current();
+    if (!char || !rd) return [];
+    const out = [];
+    const add = (group, path, label) => { const t = partText(path); if (t != null && t.length) out.push({ group, path, label, size: t.length }); };
+    for (const k of CARD_KEYS) add('Card', `card.${k}`, k.replace(/_/g, ' '));
+    (char.data?.alternate_greetings ?? []).forEach((g, i) => add('Card', `card.alternate_greetings.${i + 1}`, `greeting ${i + 2}`));
+    add('Bot', 'background', 'background (HTML/CSS)');
+    add('Bot', 'variables', 'default variables');
+    add('Bot', 'toggles', 'toggles');
+    const items = (src, prefix, group) => {
+        (src.regex ?? []).forEach((r, i) => add(`${group}: regex`, `${prefix}regex.${i + 1}`, `${i + 1}. ${r.comment || '(no name)'} · ${r.type}`));
+        (src.triggers ?? src.trigger ?? []).forEach((t, i) => add(`${group}: triggers`, `${prefix}trigger.${i + 1}`, `${i + 1}. ${t.comment || '(no name)'} · ${t.type}${(t.effect ?? []).some(e => e.type === 'triggerlua') ? ' · Lua' : ''}`));
+        (src.lorebook ?? []).forEach((e, i) => add(`${group}: lorebook`, `${prefix}lore.${i + 1}`, `${i + 1}. ${e.comment || String(e.key ?? '').slice(0, 40) || '(no name)'}`));
+    };
+    items(rd, '', 'Bot');
+    activeModules().forEach((m, j) => {
+        items(m, `module.${j + 1}.`, `Module ${m.name}`);
+        add(`Module ${m.name}`, `module.${j + 1}.background`, 'background');
+    });
+    return out;
+}
+
+/** The full text of a part for attaching (a trigger with its Lua code). */
+function partText(path) {
+    const r = resolvePath(path);
+    if (!r?.get) return null;
+    let t = r.get();
+    const m = /^(module\.\d+\.)?trigger\.(\d+)$/.exec(path);
+    if (m) {
+        for (let k = 1; ; k++) {
+            const lua = resolvePath(`${path}.lua${k > 1 ? '.' + k : ''}`);
+            if (!lua?.get) break;
+            t += `\n--- ${path}.lua${k > 1 ? '.' + k : ''} ---\n${lua.get()}`;
+        }
+    }
+    return t;
+}
+
+/** The attached parts as one tool-like message, cut to fit the budget. */
+export function partsBlock(paths, budget = budgetTokens()) {
+    const room = Math.floor(budget * 0.7);
+    const L = [], skipped = [];
+    let used = 0;
+    for (const p of paths) {
+        const t = partText(p);
+        if (t == null || !t.length) continue;
+        const tok = estTokens(t);
+        if (used + tok > room && L.length) { skipped.push(p); continue; }
+        used += tok;
+        L.push(`=== ${p} (${t.length} chars, full text) ===\n${t}`);
+    }
+    return `The user attached these parts of the bot to the question (full text, no need to read them again; edit them with their paths):\n\n${L.join('\n\n')}${skipped.length ? `\n\n(Too big to attach with the context budget, read them if needed: ${skipped.join(', ')})` : ''}`;
 }
 
 function allParts() {
@@ -630,7 +687,7 @@ function nudged(req) {
  * One user turn: asks the model, runs the tools it asks for (up to 8 rounds),
  * and returns the final reply with its edit proposals.
  */
-export async function ask(avatar, text, { onStep, signal, retry = false, budget = 0, maxTokens = 0 } = {}) {
+export async function ask(avatar, text, { onStep, signal, retry = false, budget = 0, maxTokens = 0, parts = [] } = {}) {
     const s = session(avatar);
     // Retrying, or a new question after a failed turn: forget what the failed
     // turn added (its question and half-done lookups).
@@ -639,6 +696,7 @@ export async function ask(avatar, text, { onStep, signal, retry = false, budget 
     curBudget = budgetTokens(budget);
     if (!s.messages.length) s.messages.push({ role: 'user', content: `Outline of the bot:\n${outline()}`, tool: true });
     s.turnStart = s.messages.length;
+    if (parts?.length) s.messages.push({ role: 'user', content: partsBlock(parts, curBudget), tool: true });
     const limit = maxRequests();
     s.messages.push({ role: 'user', content: limit === 1 ? `${text}\n\n(Only one request is allowed per question: answer from the outline and what you've already read, without lookups.)` : text });
     const usage = { requests: 0, tokens: 0 };
@@ -750,8 +808,10 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
 </div>
 <div class="risu-as-log"></div>
 <div class="risu-as-attach" style="display:none"><i class="fa-solid fa-paperclip"></i> <span></span> <a href="javascript:void(0)" class="risu-as-unattach">remove</a></div>
+<div class="risu-as-partsbar" style="display:none"><i class="fa-solid fa-layer-group"></i> <span></span> <a href="javascript:void(0)" class="risu-as-editparts">change</a> · <a href="javascript:void(0)" class="risu-as-unparts">remove</a></div>
 <div class="risu-as-input">
   <textarea class="text_pole" rows="2" placeholder="Ask about this bot, or describe a change…"></textarea>
+  <div class="menu_button menu_button_icon risu-as-pick" title="Attach parts of the bot to your question: they go in with it, so the assistant needn't spend requests reading them"><i class="fa-solid fa-layer-group"></i></div>
   <div class="menu_button menu_button_icon risu-as-send" title="Send"><i class="fa-solid fa-paper-plane"></i></div>
 </div>`;
     document.body.append(panel);
@@ -765,6 +825,66 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
     };
     showAttach();
     if (prompt) input.value = prompt;
+    // parts of the bot attached to the next question
+    let picked = [];
+    const partsBar = panel.querySelector('.risu-as-partsbar');
+    const showParts = () => {
+        partsBar.style.display = picked.length ? '' : 'none';
+        if (!picked.length) return;
+        const all = new Map(pickableParts().map(p => [p.path, p]));
+        const tok = picked.reduce((n, p) => n + Math.ceil((all.get(p)?.size ?? 0) / 3.5), 0);
+        const over = tok > budgetTokens() * 0.7;
+        partsBar.querySelector('span').textContent = `${picked.length} part${picked.length === 1 ? '' : 's'} attached (about ${tok >= 1000 ? Math.round(tok / 1000) + 'k' : tok} tokens${over ? ', more than fits your context budget: the rest is left for it to read' : ''})`;
+        partsBar.classList.toggle('risu-as-over', over);
+    };
+    const pickParts = async () => {
+        const list = pickableParts();
+        if (!list.length) return;
+        const chosen = new Set(picked);
+        const box = document.createElement('div');
+        box.className = 'risu-as-picker';
+        box.innerHTML = `<h3>Attach parts to your question</h3>
+<small>Ticked parts go in with your next question, in full. The assistant can start working on them right away instead of reading them first, which saves requests and time on big jobs (like redoing a bot's UI).</small>
+<input type="search" class="text_pole risu-as-pick-filter" placeholder="Filter (name, regex, lorebook…)">
+<div class="risu-as-pick-total"></div>
+<div class="risu-as-pick-list"></div>`;
+        const listEl = box.querySelector('.risu-as-pick-list');
+        const total = box.querySelector('.risu-as-pick-total');
+        const sum = () => {
+            const tok = list.filter(p => chosen.has(p.path)).reduce((n, p) => n + Math.ceil(p.size / 3.5), 0);
+            const room = Math.floor(budgetTokens() * 0.7);
+            total.textContent = `${chosen.size} ticked · about ${tok} tokens of the ${room} your context budget leaves for them${tok > room ? ' (too many: raise the budget, or the rest is left for it to read)' : ''}`;
+            total.classList.toggle('risu-as-over', tok > room);
+        };
+        let group = null;
+        for (const p of list) {
+            if (p.group !== group) { group = p.group; listEl.insertAdjacentHTML('beforeend', `<div class="risu-as-pick-group">${esc(group)}</div>`); }
+            const row = document.createElement('label');
+            row.className = 'checkbox_label risu-as-pick-row';
+            row.dataset.find = `${p.group} ${p.label} ${p.path}`.toLowerCase();
+            row.innerHTML = `<input type="checkbox" ${chosen.has(p.path) ? 'checked' : ''}><span>${esc(p.label)}</span><small>${p.size >= 1000 ? (p.size / 1000).toFixed(1) + 'k' : p.size} chars</small>`;
+            row.querySelector('input').addEventListener('change', (e) => { e.target.checked ? chosen.add(p.path) : chosen.delete(p.path); sum(); });
+            listEl.append(row);
+        }
+        box.querySelector('.risu-as-pick-filter').addEventListener('input', (e) => {
+            const q = e.target.value.trim().toLowerCase();
+            listEl.querySelectorAll('.risu-as-pick-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; });
+            listEl.querySelectorAll('.risu-as-pick-group').forEach(g => {
+                let n = g.nextElementSibling, any = false;
+                while (n && !n.classList.contains('risu-as-pick-group')) { if (n.style.display !== 'none') any = true; n = n.nextElementSibling; }
+                g.style.display = any ? '' : 'none';
+            });
+        });
+        sum();
+        const c = globalThis.SillyTavern.getContext();
+        const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Attach', cancelButton: 'Cancel', wide: true, allowVerticalScrolling: true });
+        if (r !== c.POPUP_RESULT.AFFIRMATIVE) return;
+        picked = list.filter(p => chosen.has(p.path)).map(p => p.path);
+        showParts();
+    };
+    panel.querySelector('.risu-as-pick').addEventListener('click', pickParts);
+    panel.querySelector('.risu-as-editparts').addEventListener('click', pickParts);
+    panel.querySelector('.risu-as-unparts').addEventListener('click', () => { picked = []; showParts(); });
 
     const scroll = () => { log.scrollTop = log.scrollHeight; };
     const renderEntry = (v) => {
@@ -772,6 +892,7 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
         div.className = `risu-as-msg risu-as-${v.kind}`;
         if (v.kind === 'user') {
             div.innerHTML = formatText(v.text);
+            if (v.parts?.length) div.insertAdjacentHTML('beforeend', `<div class="risu-as-note"><i class="fa-solid fa-layer-group"></i> attached: ${esc(v.parts.join(', '))}</div>`);
             if (v.attached) {
                 const d = document.createElement('details');
                 d.className = 'risu-as-note';
@@ -816,7 +937,7 @@ export async function openAssistant({ attach = null, prompt = '' } = {}) {
                         s.view.splice(i, s.view.indexOf(v) - i + 1);
                         log.innerHTML = '';
                         s.view.forEach(renderEntry);
-                        run(v.retry, true, budget, maxTokens);
+                        run(v.retry, true, budget, maxTokens, v.parts ?? []);
                     });
                     return b;
                 };
@@ -910,10 +1031,12 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         if (!text || busy) return;
         input.value = '';
         const full = attached ? `${text}\n\nInspector report:\n${attached}` : text;
-        const v = { kind: 'user', text, attached: attached || false };
+        const parts = picked;
+        const v = { kind: 'user', text, attached: attached || false, ...(parts.length ? { parts } : {}) };
         s.view.push(v); renderEntry(v);
         attached = null; showAttach();
-        await run(full, false);
+        picked = []; showParts();
+        await run(full, false, 0, 0, parts);
     };
     let controller = null;
     const sendBtn = panel.querySelector('.risu-as-send');
@@ -925,7 +1048,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
         // finished while minimized: show that a reply is waiting
         if (!on && panel?.classList.contains('risu-as-min')) panel.classList.add('risu-as-ready');
     };
-    async function run(full, retry, budget = 0, maxTokens = 0) {
+    async function run(full, retry, budget = 0, maxTokens = 0, parts = []) {
         busy = true;
         controller = new AbortController();
         showStop(true);
@@ -941,6 +1064,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
                 retry,
                 budget,
                 maxTokens,
+                parts,
                 signal: controller.signal,
                 onStep: (steps, note = false) => { for (const st of steps) { const sv = { kind: 'step', text: st, note }; s.view.push(sv); log.insertBefore(renderEntry(sv), thinking); } scroll(); },
             });
@@ -952,7 +1076,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
             thinking.remove();
             if (e?.stopped || controller?.signal.aborted) {
                 // stopped by you: say so, and offer to send it again
-                const ev = { kind: 'error', text: 'Stopped. Nothing from this request was kept.', retry: full, stoppedByUser: true, small: true };
+                const ev = { kind: 'error', text: 'Stopped. Nothing from this request was kept.', retry: full, parts, stoppedByUser: true, small: true };
                 s.view.push(ev);
                 busy = false;
                 renderEntry(ev);
@@ -972,7 +1096,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
                 : '';
             const step = `${e.round ? ` (after ${e.round} lookup round${e.round === 1 ? '' : 's'})` : ''}${e.attempts > 1 ? `, ${e.attempts} tries` : ''}`;
             const why = e.raw ? ` What the provider sent back: ${explainRawReply(e.raw)}.` : '';
-            const ev = { kind: 'error', usage: e.usage, raw: e.raw || '', text: `The request failed${step}: ${e.message}.${why}${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
+            const ev = { kind: 'error', parts, usage: e.usage, raw: e.raw || '', text: `The request failed${step}: ${e.message}.${why}${size}${hint}`, retry: full, chars: e.chars, tokens: e.tokens, small: budget > 0 && budget <= 1500, empty, budget, maxTokens: usedTokens };
             s.view.push(ev);
             busy = false;
             renderEntry(ev);
@@ -1144,7 +1268,7 @@ ${prep.ok ? `<div class="risu-as-diff">${diff}</div>` : `<div class="risu-as-bad
 export function conversationLog(s, name = '') {
     const L = [`Bot assistant conversation${name ? ` about "${name}"` : ''} (RisuAI Compatibility)`];
     for (const v of s.view) {
-        if (v.kind === 'user') { L.push(`\n[you] ${v.text}`); if (typeof v.attached === 'string') L.push(`[inspector report]\n${v.attached}`); }
+        if (v.kind === 'user') { L.push(`\n[you] ${v.text}`); if (v.parts?.length) L.push(`[attached parts: ${v.parts.join(', ')}]`); if (typeof v.attached === 'string') L.push(`[inspector report]\n${v.attached}`); }
         else if (v.kind === 'step') L.push(`[looked up] ${v.text}`);
         else if (v.kind === 'error') { L.push(`[error] ${v.text}`); if (v.raw) L.push(`[provider's raw reply]\n${v.raw.slice(0, 4000)}`); }
         else if (v.kind === 'assistant') { L.push(`\n[assistant] ${v.text}`); for (const e of v.edits ?? []) L.push(`[edit ${e.path}${e.state ? `, ${e.state}` : ''}]`); if (v.usage) L.push(`[${v.usage.requests} request(s), about ${v.usage.tokens} tokens sent]`); }

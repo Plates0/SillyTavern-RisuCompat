@@ -59,11 +59,17 @@ All of the extension's tools are in one place: tap the round **R** button
 that floats over the page. Drag it anywhere on the screen; it stays where you
 leave it (separately on each device). The hub has the tools for the current
 bot (Toggles, Editor, Portraits, Variables, Lorebook, Translate bot, Bot
-assistant, Inspect) and the
+assistant, Export, Inspect) and the
 general ones (Modules, RisuRealm, Import file, Performance, Clean up, Server
 log, Settings). **Modules** opens the module library in its own window (the
-same list as in the extension settings): switch each module off everywhere,
-on for all chats or for the open bot, edit or delete it, or import one. The **?** button
+same list as in the extension settings). Each module is a card that says
+whether it's on here (on in every chat, on for this bot, not on here, or off
+everywhere) and what it holds (lorebook entries, regex, triggers and Lua,
+images, background, toggles, how many bots use it). Modules in use come
+first, and a filter appears when you have more than four. From the card you
+switch it off everywhere (**On**), turn it on for **All chats** or **This
+bot**, edit it, **export** it as a .risum file (with its images) to share, or
+delete it. The **?** button
 next to the close button explains what each one does, and the screen button
 next to it switches between the desktop and phone/tablet layout for bot UI.
 
@@ -346,6 +352,14 @@ header bar (at the bottom of the screen on phones), which says "working…"
 while a request runs and "reply ready" when it's done; tap the bar to bring
 the panel back.
 
+For big jobs (redoing a bot's UI, say), the **parts button** (layers icon,
+next to Send) attaches parts of the bot to your next question: tick the
+background, the regex scripts, triggers or lorebook entries involved (there's
+a filter). They go in with the question in full, so the assistant starts on
+them right away instead of spending requests reading them; parts that don't
+fit your context budget are left for it to read. A bigger context budget also
+makes each read return more text at once (fewer rounds).
+
 Each lookup the assistant makes is a separate request, so one answer can
 take several (up to 8). Under each answer it says how many requests it took
 and about how many tokens were sent. If your provider counts requests (a
@@ -378,6 +392,18 @@ The inspector's **Copy report** also works when SillyTavern is opened over
 plain http (for example on a phone on your home network). If the browser
 still blocks copying, the report text opens under the buttons, ready to
 select.
+
+## Exporting a bot
+
+**Export** in the RisuAI hub saves the open bot as a RisuAI **.charx** file,
+with everything it has here: your edits and translations, card text and
+greetings, lorebook, regex scripts, triggers and Lua, background, default
+variables, toggles, images, emotions and extra portraits. It's laid out the
+way RisuAI exports bots (card.json, module.risum and an assets folder), so it
+opens in RisuAI and can be imported again here. Share a translated or
+modified bot this way. Modules the bot uses and chats aren't included
+(export modules from their own files). Images that can't be read any more
+are left out, and the export says which.
 
 ## Deleting bots
 
