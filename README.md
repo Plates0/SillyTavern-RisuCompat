@@ -442,6 +442,15 @@ entries. The AI rewrites the chosen instructions for the new tags (keeping
 everything else, macros included) and you compare and can edit the result;
 or tick “Add a short instruction entry” for a ready-made always-on one.
 
+**Convert in batches** (10, 25, 50 or 100 entries, or everything at once;
+25 by default): each batch is reviewed, compared and saved before the next
+one starts, so a crash or reload only loses the batch it was on, and less is
+kept in memory. Your answers to the AI's questions carry over to later
+batches. Cancelling a batch's comparison stops there; the batches before it
+stay saved, and **Find picture lists** later shows only what's left. Big
+lorebooks are saved in small pieces rather than as one huge text, and if the
+page reloads in the middle, the extension says at which step it stopped.
+
 Nothing else about the bot changes: SillyTavern formats its messages and
 runs its macros as before. **Originals are never written over:** each
 converted entry is a copy (“… (image tags)”) placed in the same lorebook with

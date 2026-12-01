@@ -425,8 +425,8 @@ export async function reviewEntry(ch, ask, signal) {
 }
 
 /** Makes names unique across all entries (the AI only sees one entry at a time). */
-function uniqueAcross(namesPerEntry) {
-    const used = new Set();
+function uniqueAcross(namesPerEntry, taken = new Set()) {
+    const used = new Set(taken);
     return namesPerEntry.map(list => list.map(n => { let v = n, k = 1; while (used.has(v)) v = `${n}_${++k}`; used.add(v); return v; }));
 }
 
@@ -606,6 +606,7 @@ let observer = null;
 export function installImageTags() {
     const chat = document.getElementById('chat');
     if (!chat || observer) return;
+    setTimeout(() => checkInterruptedConversion(), 1500);
     let pending = new Set();
     let timer = null;
     const flush = () => { timer = null; const list = [...pending]; pending = new Set(); for (const el of list) if (el.isConnected) fixImages(el); };
@@ -1009,6 +1010,7 @@ async function chooseWork(books, changes) {
     const st = getSettings();
     const per = [1, 3, 5, 8].includes(Number(st.imageTagsPerRequest)) ? Number(st.imageTagsPerRequest) : 5;
     const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
+    const batch = [0, 10, 25, 50, 100].includes(Number(st.imageTagsBatch)) ? Number(st.imageTagsBatch) : 25;
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
     box.innerHTML = `<h3>Choose what to convert</h3>
@@ -1031,6 +1033,8 @@ async function chooseWork(books, changes) {
 </select></label>
 <label>AI speed: <select class="text_pole risu-imgtags-per">${[1, 3, 5, 8].map(n => `<option value="${n}" ${n === per ? 'selected' : ''}>${n} entr${n === 1 ? 'y' : 'ies'} per request</option>`).join('')}</select>
 <select class="text_pole risu-imgtags-par">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === par ? 'selected' : ''}>${n} request${n === 1 ? '' : 's'} at once</option>`).join('')}</select></label>
+<label>Convert in batches of: <select class="text_pole risu-imgtags-batch">${[[10, '10 entries'], [25, '25 entries'], [50, '50 entries'], [100, '100 entries'], [0, 'everything at once']].map(([n, t]) => `<option value="${n}" ${n === batch ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+<small>Each batch is reviewed, compared and saved before the next one starts, so a crash or reload only loses the batch it was on, and less is kept in memory. Good for big bots and tablets.</small>
 <small>More entries per request and more requests at once finish much sooner; lower them if your provider limits requests per minute or the replies come back cut off. Stopping the review keeps what's done.</small>
 <small>Converted entries are copies: the original entry is switched off, not changed, and “Restore original lorebook” switches it back on.</small>`;
     const picked = new Set(changes.map((_, k) => k));
@@ -1072,6 +1076,7 @@ async function chooseWork(books, changes) {
         aiMode: box.querySelector('.risu-imgtags-ai').value,
         perRequest: (st.imageTagsPerRequest = Number(box.querySelector('.risu-imgtags-per').value)),
         atOnce: (st.imageTagsAtOnce = Number(box.querySelector('.risu-imgtags-par').value)),
+        batch: (st.imageTagsBatch = Number(box.querySelector('.risu-imgtags-batch').value)),
     };
 }
 
@@ -1090,6 +1095,58 @@ function copyEntry(data, uid, content, suffix = 'image tags') {
     return nid;
 }
 
+/**
+ * Saves a big lorebook without making one huge string: the body is built
+ * from small pieces (a Blob, flushed every 100 entries), so a tablet doesn't
+ * need twice the lorebook's size in memory at once. Falls back to
+ * SillyTavern's own save if anything about it is unexpected.
+ */
+export async function saveBook(name, data) {
+    const c = ctx();
+    let wi = null;
+    try { wi = await import('/scripts/world-info.js'); } catch { }
+    const small = !data?.entries || Object.keys(data.entries).length < 300;
+    if (small || !wi?.worldInfoCache || typeof Blob === 'undefined') return c.saveWorldInfo(name, data, true);
+    const chunks = [];
+    let parts = ['{"name":', JSON.stringify(name), ',"data":{'];
+    const keys = Object.keys(data);
+    keys.forEach((k, ki) => {
+        if (ki) parts.push(',');
+        parts.push(JSON.stringify(k), ':');
+        if (k !== 'entries' || !data.entries || typeof data.entries !== 'object') { parts.push(JSON.stringify(data[k]) ?? 'null'); return; }
+        parts.push('{');
+        const ek = Object.keys(data.entries);
+        ek.forEach((id, n) => {
+            const v = JSON.stringify(data.entries[id]);
+            if (v === undefined) return;
+            parts.push(n ? ',' : '', JSON.stringify(id), ':', v);
+            if (parts.length > 400) { chunks.push(new Blob(parts)); parts = []; }
+        });
+        parts.push('}');
+    });
+    parts.push('}}');
+    chunks.push(new Blob(parts));
+    parts = null;
+    const body = new Blob(chunks, { type: 'application/json' });
+    chunks.length = 0;
+    const res = await fetch('/api/worldinfo/edit', { method: 'POST', headers: c.getRequestHeaders(), body });
+    if (!res.ok) throw new Error(`Saving the lorebook failed (${res.status}).`);
+    wi.worldInfoCache.set(name, data);
+    try { await c.eventSource.emit(c.eventTypes.WORLDINFO_UPDATED, name, data); } catch { }
+}
+
+/** Where a conversion is, kept in localStorage so a page reload can say where it stopped. */
+const STEP_KEY = 'risuCompat.imageTagsStep';
+function markStep(text) { try { text ? localStorage.setItem(STEP_KEY, JSON.stringify({ text, at: Date.now() })) : localStorage.removeItem(STEP_KEY); } catch { } }
+/** After a reload: if a conversion was cut off, say where. */
+export function checkInterruptedConversion() {
+    let v = null;
+    try { v = JSON.parse(localStorage.getItem(STEP_KEY) || 'null'); localStorage.removeItem(STEP_KEY); } catch { }
+    if (!v?.text || Date.now() - v.at > 6 * 3600e3) return null;
+    toast()?.warning(`The last image tags conversion stopped while ${v.text} (the page reloaded). Batches saved before that are kept; “Find picture lists” shows what's left. Smaller batches use less memory.`, 'Image tags', { timeOut: 0, extendedTimeOut: 0, closeButton: true });
+    return v.text;
+}
+
 async function convertFlow() {
     const c = ctx();
     const books = await scanBot();
@@ -1097,22 +1154,49 @@ async function convertFlow() {
     if (!changes.length) { toast()?.info(books.length ? 'No "Tags: … / link" lists found in this bot\'s lorebooks (switched-off entries are skipped).' : 'This bot has no lorebook linked.', 'Image tags'); return; }
     const work = await chooseWork(books, changes);
     if (!work || (!work.chosen.length && !work.guides.length && !work.newGuide)) return;
-    const { chosen } = work;
+    try { (await import('./settings.js')).saveSettings(); } catch { }
+    work.memory = reviewMemory(); // answers carry over to later batches
+    const size = work.batch > 0 ? work.batch : work.chosen.length || 1;
+    const parts = [];
+    for (let k = 0; k < work.chosen.length; k += size) parts.push(work.chosen.slice(k, k + size));
+    if (!parts.length) parts.push([]); // only the instructions
+    let total = 0, pictures = 0, failedAll = 0, guidesDone = false;
+    try {
+        for (let p = 0; p < parts.length; p++) {
+            const label = parts.length > 1 ? `batch ${p + 1} of ${parts.length}` : '';
+            const r = await convertPart(parts[p], books, work, { label, first: p === 0 });
+            if (!r) break; // cancelled: what's saved stays
+            total += r.entries; pictures += r.pictures; failedAll += r.failed; guidesDone ||= r.guides;
+        }
+    } finally { markStep(null); }
+    if (!total && !guidesDone) return;
+    const msg = `Converted ${pictures} pictures in ${total} entries${guidesDone ? ', and the image instructions' : ''}${parts.length > 1 ? ` (${parts.length} batches)` : ''}. The originals are switched off, not deleted.`;
+    if (failedAll) toast()?.warning(`${msg} ${failedAll} picture(s) couldn't be downloaded and stay as links (try “Download linked pictures” later; if none download, turn on enableCorsProxy in SillyTavern's config.yaml).`, 'Image tags', { timeOut: 15000 });
+    else toast()?.success(msg, 'Image tags');
+}
+
+/** One batch: AI review, compare, save. Returns counts, or null if cancelled. */
+async function convertPart(chosen, books, work, { label = '', first = true } = {}) {
+    const c = ctx();
+    const of = label ? ` (${label})` : '';
     // AI review of the names
     const tricky = chosen.filter(ch => ch.hasSeq || ch.labeled || ch.unclear.length);
     const toReview = work.aiMode === 'all' ? chosen : work.aiMode === 'tricky' ? tricky : [];
     let reviewed = [];
-    if (toReview.length) { reviewed = await reviewAll(toReview, work); if (!reviewed) return; }
-    try { (await import('./settings.js')).saveSettings(); } catch { }
-    // names unique across entries, then the texts
-    const fixed = uniqueAcross(chosen.map(ch => ch.names));
-    const rebuild = () => chosen.forEach((ch, k) => { const b = buildEntry(ch.before, ch.pics, ch.names, ch.info); ch.images = b.images; ch.newText = b.newText; void k; });
-    chosen.forEach((ch, k) => { ch.names = fixed[k]; });
+    markStep(`the AI was reviewing names${of}`);
+    if (toReview.length) { reviewed = await reviewAll(toReview, work); if (!reviewed) return null; }
+    // names unique across entries (and earlier batches), then the texts
+    const taken = new Set((imageList()?.images ?? []).map(i => i.name));
+    const rebuild = () => {
+        const fixed = uniqueAcross(chosen.map(ch => ch.names), taken);
+        chosen.forEach((ch, k) => { ch.names = fixed[k]; const b = buildEntry(ch.before, ch.pics, ch.names, ch.info); ch.images = b.images; ch.newText = b.newText; });
+    };
     rebuild();
-    // the image instructions, rewritten by the AI
-    const example = chosen[0] ? listBlock(chosen[0].images).slice(0, 2500) : '';
+    // the image instructions, rewritten by the AI (with the first batch)
     const guides = [];
-    if (work.guides.length) {
+    if (first && work.guides.length) {
+        markStep('the AI was rewriting the image instructions');
+        const example = chosen[0] ? listBlock(chosen[0].images).slice(0, 2500) : '';
         const t = progressPill('Image tags: rewriting the image instructions…');
         try {
             for (const g of work.guides) {
@@ -1121,19 +1205,16 @@ async function convertFlow() {
             }
         } finally { t.done(); }
     }
-    if (!(await compareAndChoose(reviewed, guides))) return;
-    // the AI review choices may have changed names: unique again, rebuild
-    const fixed2 = uniqueAcross(chosen.map(ch => ch.names));
-    chosen.forEach((ch, k) => { ch.names = fixed2[k]; });
-    rebuild();
+    markStep(`the comparison was open${of}`);
+    if (!(await compareAndChoose(reviewed, guides, { title: `Compare and choose${label ? ` · ${label}` : ''}`, okButton: label ? 'Convert this batch' : 'Convert' }))) return null;
+    rebuild(); // the choices may have changed names
     const images = chosen.flatMap(ch => ch.images);
-    const t = progressPill('Image tags: working…');
+    const t = progressPill(`Image tags: saving${of}…`);
     const say = (m) => t.set(`Image tags: ${m}`);
     try {
         const list = imageList() ?? { version: 2, images: [], converted: [] };
         list.converted ??= [];
-        let failed = [];
-        say('Saving the lorebook…');
+        markStep(`copying the entries${of}`);
         const touched = new Set();
         for (const ch of chosen) {
             const b = books.find(x => x.name === ch.book);
@@ -1141,13 +1222,14 @@ async function convertFlow() {
             list.converted.push({ book: ch.book, uid: Number(ch.uid), copy });
             touched.add(b);
         }
-        for (const g of guides.filter(g => g.use && g.after)) {
+        const useGuides = guides.filter(g => g.use && g.after);
+        for (const g of useGuides) {
             const b = books.find(x => x.name === g.book);
             const copy = copyEntry(b.data, g.uid, g.after, 'image tags instructions');
             list.converted.push({ book: g.book, uid: Number(g.uid), copy });
             touched.add(b);
         }
-        if (work.newGuide && books[0]) {
+        if (first && work.newGuide && books[0]) {
             const b = books[0];
             const ids = Object.keys(b.data.entries).map(Number).filter(Number.isFinite);
             const nid = (ids.length ? Math.max(...ids) : 0) + 1;
@@ -1156,26 +1238,29 @@ async function convertFlow() {
             touched.add(b);
         }
         for (const b of touched) {
-            await c.saveWorldInfo(b.name, b.data, true);
-            try { c.reloadWorldInfoEditor?.(b.name); } catch { }
+            markStep(`saving the lorebook “${b.name}”${of}`);
+            say(`saving the lorebook${of}…`);
+            await saveBook(b.name, b.data);
         }
+        markStep(`saving the picture list${of}`);
         for (const ch of chosen) for (const i of ch.images) i.from = `${ch.book}#${ch.uid}`;
         list.images.push(...images);
         list.disabled = false;
         list.at = Date.now();
         await saveImageList(list);
+        for (const b of touched) { try { c.reloadWorldInfoEditor?.(b.name); } catch { } }
         await c.updateWorldInfoList?.();
         // the conversion is saved; now the pictures, one by one, saving as it goes
-        if (work.download && images.length) failed = await downloadAll(images, (i, n) => say(`Downloading pictures ${i}/${n} (the conversion is already saved)`), { save: () => saveImageList({ ...list }) });
+        let failed = [];
+        if (work.download && images.length) {
+            markStep(`downloading pictures${of}`);
+            failed = await downloadAll(images, (i, n) => say(`downloading pictures ${i}/${n}${of} (the conversion is already saved)`), { save: () => saveImageList({ ...list }) });
+        }
         lookupCache = null;
-        t.done();
         fixImages(document.getElementById('chat'));
-        const msg = `Converted ${images.length} pictures in ${chosen.length} entries${guides.some(g => g.use && g.after) ? ', and the image instructions' : ''}. The originals are switched off, not deleted.`;
-        if (failed.length) toast()?.warning(`${msg} ${failed.length} picture(s) couldn't be downloaded and stay as links (try “Download linked pictures” later; if none download, turn on enableCorsProxy in SillyTavern's config.yaml).`, 'Image tags', { timeOut: 15000 });
-        else toast()?.success(msg, 'Image tags');
-    } catch (e) {
+        return { entries: chosen.length, pictures: images.length, failed: failed.length, guides: useGuides.length > 0 };
+    } finally {
         t.done();
-        throw e;
     }
 }
 
@@ -1185,7 +1270,7 @@ async function convertFlow() {
  * their automatic names. Returns [{ ch, ai?, error? }], or null if stopped
  * before anything came back.
  */
-async function reviewAll(list, { perRequest = 5, atOnce = 3 } = {}) {
+async function reviewAll(list, { perRequest = 5, atOnce = 3, memory: shared = null } = {}) {
     const controller = new AbortController();
     let stopped = false;
     const t = progressPill('AI review: starting…', { onStop: () => { stopped = true; controller.abort(); }, stopLabel: 'Stop the review' });
@@ -1203,7 +1288,7 @@ async function reviewAll(list, { perRequest = 5, atOnce = 3 } = {}) {
     let doneCount = 0, running = 0, next = 0;
     const show = () => t.set(`AI review: ${doneCount}/${list.length} entries done${running ? ` · ${running} request${running === 1 ? '' : 's'} running` : ''}`);
     // one question window at a time (the memory's turn); nothing new starts meanwhile
-    const memory = reviewMemory();
+    const memory = shared ?? reviewMemory();
     const ask = async (ch, qs) => {
         t.hide();
         try { return await askQuestions(ch, qs); } finally { t.show(); show(); }
