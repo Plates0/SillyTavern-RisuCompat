@@ -655,3 +655,12 @@ body:has(#risu-compat-busy) .risu-progress-pill, body:has(#risu-request-pill) .r
 .risu-it-preview mark { background: rgba(255, 200, 0, 0.35); color: inherit; }
 .risu-it-mlist { max-height: 55vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .risu-it-mmore { display: flex; gap: 6px; justify-content: center; padding: 6px 0; }
+/* image tags: picture names and links */
+.risu-pl-list { max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.risu-pl-char { margin: 10px 0 2px; }
+.risu-pl-row { border-top: 1px solid var(--SmartThemeBorderColor, #444); padding: 4px 0; }
+.risu-pl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.risu-pl-btns { margin-left: auto; display: inline-flex; gap: 4px; }
+.risu-pl-btns .menu_button { padding: 2px 8px; font-size: 0.85em; }
+.risu-pl-link { font-size: 0.85em; overflow-wrap: anywhere; word-break: break-all; opacity: 0.85; }
+.risu-pl-prev img { max-width: min(100%, 420px); max-height: 320px; object-fit: contain; border-radius: 6px; margin-top: 4px; }

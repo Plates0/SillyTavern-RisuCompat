@@ -1389,6 +1389,76 @@ async function saveFixes(use, books, list) {
 }
 
 /* ------------------------------------------------------------------ */
+/* The picture list: every name, its link, and a preview               */
+/* ------------------------------------------------------------------ */
+async function browseFlow() {
+    const c = ctx();
+    const list = imageList();
+    if (!list?.images?.length) { toast()?.info('No picture list yet: convert the picture lists first.', 'Image tags'); return; }
+    const all = [...list.images].sort((a, b) => a.char.localeCompare(b.char) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3>Picture names and links</h3><p>${all.length} picture name${all.length === 1 ? '' : 's'} of this bot, with the link each one shows. <b>Preview</b> loads that picture (big pictures take a moment).</p>
+<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-pl-filter" placeholder="Search names, tags or links…"></div>
+<div class="risu-pl-count"><small></small></div>
+<div class="risu-pl-list"></div>`;
+    const listEl = box.querySelector('.risu-pl-list');
+    const countEl = box.querySelector('.risu-pl-count small');
+    const row = (i) => {
+        const k = all.indexOf(i);
+        const local = !/^https?:/i.test(i.url);
+        return `<div class="risu-pl-row" data-k="${k}">
+  <div class="risu-pl-head"><code class="risu-pl-name">${esc(i.name)}</code>${i.dupOf ? ` <small>(same picture as <code>${esc(i.dupOf)}</code>)</small>` : ''}${i.note ? ` <small>— ${esc(i.note)}</small>` : ''}
+    <span class="risu-pl-btns"><span class="menu_button risu-pl-peek">Preview</span><span class="menu_button risu-pl-copy" title="Copy the link">Copy</span></span></div>
+  <div class="risu-pl-link">${local ? `<small>on your server:</small> <a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.url)}</a>${i.orig && i.orig !== i.url ? `<br><small>original link:</small> <a href="${esc(i.orig)}" target="_blank" rel="noopener noreferrer">${esc(i.orig)}</a>` : ''}` : `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.url)}</a>`}</div>
+  <div class="risu-pl-prev" style="display:none"></div>
+</div>`;
+    };
+    let shown = [], limit = 200;
+    const bind = (scope) => {
+        scope.querySelectorAll('.risu-pl-peek').forEach(b => b.addEventListener('click', () => {
+            const r = b.closest('.risu-pl-row'), pv = r.querySelector('.risu-pl-prev'), i = all[Number(r.dataset.k)];
+            if (pv.style.display === 'none') { pv.innerHTML = `<img src="${esc(i.url)}" referrerpolicy="no-referrer" decoding="async" alt="${esc(i.name)}">`; pv.style.display = ''; b.textContent = 'Hide'; }
+            else { pv.querySelector('img')?.removeAttribute('src'); pv.innerHTML = ''; pv.style.display = 'none'; b.textContent = 'Preview'; }
+        }));
+        scope.querySelectorAll('.risu-pl-copy').forEach(b => b.addEventListener('click', async () => {
+            const i = all[Number(b.closest('.risu-pl-row').dataset.k)];
+            try { await navigator.clipboard.writeText(i.orig || i.url); b.textContent = 'Copied'; } catch { b.textContent = 'Couldn\'t copy'; }
+            setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+        }));
+    };
+    const more = () => {
+        listEl.querySelector('.risu-it-mmore')?.remove();
+        const left = shown.length - limit;
+        if (left <= 0) return;
+        const w = document.createElement('div');
+        w.className = 'risu-it-mmore';
+        w.innerHTML = `<div class="menu_button">Show ${Math.min(200, left)} more</div>${left > 200 ? `<div class="menu_button">Show all ${left}</div>` : ''}`;
+        const add = (n) => { const from = limit; limit = Math.min(shown.length, limit + n); const tmp = document.createElement('div'); tmp.innerHTML = rows(shown.slice(from, limit), shown[from - 1]); bind(tmp); w.replaceWith(...tmp.childNodes); more(); };
+        const [a, b] = w.querySelectorAll('.menu_button');
+        a.addEventListener('click', () => add(200));
+        b?.addEventListener('click', () => add(Infinity));
+        listEl.append(w);
+    };
+    // a heading per character
+    const rows = (items, prev = null) => items.map((i, n) => { const before = n ? items[n - 1] : prev; return `${!before || before.char !== i.char ? `<h4 class="risu-pl-char">${esc(i.char)}</h4>` : ''}${row(i)}`; }).join('');
+    const draw = () => {
+        const q = box.querySelector('.risu-pl-filter').value.trim().toLowerCase();
+        shown = q ? all.filter(i => `${i.name} ${(i.tags ?? []).join(' ')} ${i.url} ${i.orig ?? ''} ${i.note ?? ''}`.toLowerCase().includes(q)) : all;
+        limit = Math.min(shown.length, 200);
+        listEl.innerHTML = shown.length ? rows(shown.slice(0, limit)) : '<small>No picture matches.</small>';
+        countEl.textContent = `${shown.length} shown`;
+        bind(listEl);
+        more();
+    };
+    box.querySelector('.risu-pl-filter').addEventListener('input', draw);
+    draw();
+    await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true, large: true, allowVerticalScrolling: true });
+    box.querySelectorAll('img').forEach(i => i.removeAttribute('src')); // let big pictures go
+    box.replaceChildren();
+}
+
+/* ------------------------------------------------------------------ */
 /* Clean up converted entries                                          */
 /* ------------------------------------------------------------------ */
 const CLEAN_GUIDE_SYSTEM = `You check the image instructions of a roleplay bot. Pictures are shown by writing <img src="character.tags">. Each character's lorebook entry has a short list of names under a line like "Kita's images (kita.TAGS):", e.g. "happy", "shy.bedroom", and sequences written as "dancing.1-4" (meaning dancing.1, dancing.2 … dancing.4, shown in that order).
@@ -1680,6 +1750,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
 <div class="risu-imgtags-actions">
   <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
   ${list ? `<div class="menu_button menu_button_icon" data-act="again"><i class="fa-solid fa-pen-to-square"></i><span>Review converted entries</span></div>
+  <div class="menu_button menu_button_icon" data-act="browse"><i class="fa-solid fa-images"></i><span>Picture names and links</span></div>
   <div class="menu_button menu_button_icon" data-act="verify"><i class="fa-solid fa-list-check"></i><span>Check against the originals</span></div>
   <div class="menu_button menu_button_icon" data-act="aicheck"><i class="fa-solid fa-user-check"></i><span>Check with the AI</span></div>
   <div class="menu_button menu_button_icon" data-act="cleanup"><i class="fa-solid fa-broom"></i><span>Clean up converted entries</span></div>
@@ -1696,7 +1767,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
     let chosen = null;
     box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, verify: verifyFlow, aicheck: aiCheckFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, verify: verifyFlow, aicheck: aiCheckFlow, browse: browseFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
@@ -2440,7 +2511,7 @@ async function restoreFlow() {
 /* ------------------------------------------------------------------ */
 /* Packs: converted entries + picture list + pictures, to share        */
 /* ------------------------------------------------------------------ */
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), verify: () => verifyFlow(), aicheck: () => aiCheckFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), verify: () => verifyFlow(), browse: () => browseFlow(), aicheck: () => aiCheckFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();

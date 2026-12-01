@@ -544,6 +544,13 @@ automatic names) and entries it couldn't find. So to get a clean bot without
 converting again: Export pack, reinstall the bot fresh (delete the old one and
 its lorebook first), then Import pack on it.
 
+**Picture names and links** lists every picture name of the bot (a heading
+per character, 200 at a time with Show more / Show all, and a search over
+names, tags, notes and links) with the link it shows: the file on your
+server and the original link for downloaded ones, which name a merged
+duplicate shares its picture with, and its note. **Preview** loads the
+picture right there, **Copy** copies its link.
+
 **Check against the originals** compares every converted copy with its
 original: picture links of the original that aren't in the copy's list,
 picture links still left in the copy, list lines that don't match the picture
