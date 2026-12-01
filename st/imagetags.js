@@ -10,7 +10,7 @@
 // its macros. The originals are kept as a backup lorebook.
 
 import { getCurrentSTCharacter, getRisuData } from './bridge.js';
-import { uploadAsset } from './assets.js';
+import { uploadAsset, hashBytes } from './assets.js';
 import { zipStore, unzip, isZip } from '../lib/zip.js';
 import { sendRisuRequest } from './auxmodels.js';
 import { getSettings } from './settings.js';
@@ -188,14 +188,14 @@ export function composeEntry(text, pics, block) {
 }
 
 /** Turns pictures + names into images and the new entry text. */
-export function buildEntry(text, pics, names, info) {
+export function buildEntry(text, pics, names, info, hidden = null) {
     const images = pics.map((p, k) => {
         const x = info?.[k];
         const name = names[k];
         const char = name.split('.')[0];
         return { name, char, label: x?.char === char ? x.label : char, tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: p.url, orig: p.url };
     });
-    return { images, newText: composeEntry(text, pics, listBlock(images)) };
+    return { images, newText: composeEntry(text, pics, listBlock(hidden?.size ? images.filter((_, k) => !hidden.has(k)) : images)) };
 }
 
 /**
@@ -623,6 +623,224 @@ export function installImageTags() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Duplicate pictures                                                  */
+/* ------------------------------------------------------------------ */
+/** Which converted entry a picture came from. */
+const fromKey = (x) => `${x.book}#${x.uid}`;
+
+/**
+ * The list's images for one converted entry, in the entry's picture order.
+ * Uses the entry they were saved for; older lists match by link.
+ */
+function entryImages(list, x, pics) {
+    const own = list.images.filter(i => i.from === fromKey(x));
+    if (own.length === pics.length) return own;
+    const byOrig = new Map();
+    for (const i of list.images) (byOrig.get(i.orig) ?? byOrig.set(i.orig, []).get(i.orig)).push(i);
+    const used = new Set();
+    return pics.map(p => { const i = (byOrig.get(p.url) ?? []).find(v => !used.has(v)); if (i) used.add(i); return i ?? null; });
+}
+
+/** 64-bit difference hash (hex) and a small JPEG thumbnail of a picture. */
+async function pictureFingerprint(bytes) {
+    const blob = new Blob([bytes]);
+    let src = null, url = null;
+    try {
+        if (typeof createImageBitmap === 'function') src = await createImageBitmap(blob);
+        else throw new Error('no bitmap');
+    } catch {
+        url = URL.createObjectURL(blob);
+        src = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('not a picture')); im.src = url; });
+    }
+    try {
+        const w = src.width, h = src.height;
+        const cv = document.createElement('canvas');
+        cv.width = 9; cv.height = 8;
+        const g = cv.getContext('2d', { willReadFrequently: true });
+        g.drawImage(src, 0, 0, 9, 8);
+        const d = g.getImageData(0, 0, 9, 8).data;
+        const lum = (x, y) => { const k = (y * 9 + x) * 4; return d[k] * 0.299 + d[k + 1] * 0.587 + d[k + 2] * 0.114; };
+        let bits = '';
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bits += lum(x, y) > lum(x + 1, y) ? '1' : '0';
+        const dh = bits.match(/.{4}/g).map(b => parseInt(b, 2).toString(16)).join('');
+        const tw = 160, th = Math.max(1, Math.round(160 * h / (w || 1)));
+        cv.width = tw; cv.height = Math.min(th, 400);
+        cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
+        const thumb = cv.toDataURL('image/jpeg', 0.7);
+        cv.width = cv.height = 0;
+        return { dh, thumb, size: `${w}×${h}` };
+    } finally {
+        try { src.close?.(); } catch { }
+        if (url) URL.revokeObjectURL(url);
+    }
+}
+
+function hamming(a, b) {
+    let n = 0;
+    for (let k = 0; k < a.length; k++) { let x = parseInt(a[k], 16) ^ parseInt(b[k], 16); while (x) { n += x & 1; x >>= 1; } }
+    return n;
+}
+
+/** The base of a name: "kita.excited_2" or "kita.excited.2" → "kita.excited". */
+const baseName = (n) => String(n).replace(/_\d+$/, '').replace(/\.\d+$/, '');
+
+/**
+ * Groups of pictures that are the same. Exact: same link or the same file
+ * (byte hash); probable: the pictures look alike (difference hash ≤ 5 bits).
+ * `fp(img)` gives { sha, dh } (may be cached on the image).
+ */
+export async function findDuplicates(images, { fp, scope = 'quick', onProgress, signal } = {}) {
+    const live = images.filter(i => !i.dupOf);
+    const groups = [];
+    const inGroup = new Set();
+    // 1. the same link
+    const byLink = new Map();
+    for (const i of live) { const k = i.orig || i.url; (byLink.get(k) ?? byLink.set(k, []).get(k)).push(i); }
+    for (const g of byLink.values()) if (g.length > 1) { groups.push({ kind: 'link', images: g }); g.forEach(i => inGroup.add(i)); }
+    // 2. which pictures to fingerprint
+    const byChar = new Map();
+    for (const i of live) (byChar.get(i.char) ?? byChar.set(i.char, []).get(i.char)).push(i);
+    let todo = [];
+    if (scope === 'all') todo = live.filter(i => !inGroup.has(i) && (byChar.get(i.char)?.length ?? 0) > 1);
+    else {
+        const byBase = new Map();
+        for (const i of live) { const k = baseName(i.name); (byBase.get(k) ?? byBase.set(k, []).get(k)).push(i); }
+        for (const g of byBase.values()) if (g.length > 1) todo.push(...g.filter(i => !inGroup.has(i)));
+    }
+    // one representative per link is enough
+    const seenLink = new Set();
+    todo = todo.filter(i => { const k = i.orig || i.url; if (seenLink.has(k)) return false; seenLink.add(k); return true; });
+    const prints = new Map();
+    let failed = 0;
+    for (let k = 0; k < todo.length; k++) {
+        if (signal?.aborted) break;
+        try { const f = await fp(todo[k]); if (f) prints.set(todo[k], f); } catch { failed++; }
+        onProgress?.(k + 1, todo.length);
+        await new Promise(r => setTimeout(r, 0));
+    }
+    // 3. same file / looks the same, within each character
+    const fpd = [...prints.keys()];
+    const parent = new Map(fpd.map(i => [i, i]));
+    const kindOf = new Map();
+    const root = (i) => { while (parent.get(i) !== i) i = parent.get(i); return i; };
+    for (let a = 0; a < fpd.length; a++) for (let b = a + 1; b < fpd.length; b++) {
+        const A = fpd[a], B = fpd[b];
+        if (A.char !== B.char) continue;
+        const pa = prints.get(A), pb = prints.get(B);
+        const same = pa.sha && pa.sha === pb.sha;
+        const near = !same && pa.dh && pb.dh && hamming(pa.dh, pb.dh) <= 5;
+        if (!same && !near) continue;
+        const ra = root(A), rb = root(B);
+        if (ra !== rb) parent.set(rb, ra);
+        const r = root(A);
+        kindOf.set(r, same && kindOf.get(r) !== 'near' ? 'file' : 'near');
+    }
+    const clusters = new Map();
+    for (const i of fpd) { const r = root(i); (clusters.get(r) ?? clusters.set(r, []).get(r)).push(i); }
+    for (const [r, g] of clusters) if (g.length > 1) groups.push({ kind: kindOf.get(r) ?? 'near', images: g });
+    return { groups, checked: prints.size, failed, stopped: !!signal?.aborted };
+}
+
+async function dupesFlow() {
+    const c = ctx();
+    const list = imageList();
+    if (!list?.images?.length) { toast()?.info('Convert the picture lists first.', 'Image tags'); return; }
+    const live = list.images.filter(i => !i.dupOf);
+    const linkCount = live.filter(i => /^https?:/i.test(i.url)).length;
+    const q = document.createElement('div');
+    q.className = 'risu-imgtags';
+    q.innerHTML = `<h3>Find duplicate pictures</h3><p>Looks for the same picture listed more than once for a character: the same link, the same file, or the same picture saved at another size or quality. You decide for each one.</p>
+<label class="checkbox_label"><input type="radio" name="risu-dup-scope" value="quick" checked><span><b>Quick:</b> pictures with the same tags (like <code>kita.excited</code> and <code>kita.excited_2</code>)</span></label>
+<label class="checkbox_label"><input type="radio" name="risu-dup-scope" value="all"><span><b>Everything:</b> every picture against the others of its character. Slower: each picture is fetched once${linkCount ? ` (${linkCount} are still links; on a tablet, big pictures take a while)` : ''}.</span></label>
+<small>Pictures are fetched one at a time; what's checked is remembered, so a second run is quick.</small>`;
+    if (await c.callGenericPopup(q, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Look', cancelButton: 'Cancel' }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    const scope = q.querySelector('input[name="risu-dup-scope"]:checked')?.value ?? 'quick';
+    const ac = new AbortController();
+    const t = progressPill('Image tags: looking for duplicates…', { onStop: () => ac.abort(), stopLabel: 'Stop looking (shows what was found)' });
+    const thumbs = new Map();
+    const fp = async (img) => {
+        const local = /^\/user\/files\/risu_([0-9a-f]{24})\./.exec(img.url);
+        const cached = img.fp && (img.fp.dh || img.fp.sha) ? img.fp : null;
+        if (cached && thumbs.has(img.url)) return cached;
+        let bytes = local ? new Uint8Array(await (await fetch(img.url)).arrayBuffer()) : await fetchImage(img.url);
+        const sha = local ? local[1] : await hashBytes(bytes);
+        let f = { sha };
+        try { const p = await pictureFingerprint(bytes); f.dh = p.dh; thumbs.set(img.url, p); } catch { }
+        bytes = null;
+        img.fp = { sha: f.sha, dh: f.dh };
+        return img.fp;
+    };
+    let res;
+    try {
+        res = await findDuplicates(list.images, { fp, scope, signal: ac.signal, onProgress: (i, n) => t.set(`Image tags: checking pictures ${i}/${n}`) });
+    } finally { t.done(); }
+    try { await saveImageList({ ...list }); } catch { } // remember the fingerprints
+    if (!res.groups.length) { toast()?.info(`No duplicates found (${res.checked} pictures checked${res.failed ? `, ${res.failed} couldn't be fetched` : ''}).`, 'Image tags'); return; }
+    const kindText = { link: 'Same link', file: 'Same file', near: 'Probably the same (looks alike)' };
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    const keepFirst = (g) => [...g.images].sort((a, b) => (/_\d+$/.test(a.name) - /_\d+$/.test(b.name)) || a.name.length - b.name.length)[0];
+    box.innerHTML = `<h3>Duplicate pictures</h3><p>${res.groups.length} group${res.groups.length === 1 ? '' : 's'} found${res.stopped ? ' (stopped early)' : ''}. <b>Merge</b> keeps one picture in the list; the other names keep working and show the same picture, so chats that used them aren't broken. Only the “(image tags)” copies change.</p>
+${res.groups.map((g, k) => { const keep = keepFirst(g); return `<div class="risu-imgtags-review risu-it-dupe" data-k="${k}">
+  <label class="checkbox_label"><input type="checkbox" class="risu-dup-merge" ${g.kind === 'near' ? '' : 'checked'}><b>Merge</b> <small>${kindText[g.kind]}</small></label>
+  <div class="risu-it-picgrid">${g.images.map(i => { const th = thumbs.get(i.url); return `<label class="risu-it-pic"><input type="radio" name="risu-dup-keep-${k}" value="${esc(i.name)}" ${i === keep ? 'checked' : ''}>${th ? `<img src="${th.thumb}" alt="">` : ''}<div><b>${esc(i.name)}</b><br><small>${th ? th.size : ''} ${i === keep ? '' : ''}</small></div></label>`; }).join('')}</div>
+  <small>The picked one is kept.</small>
+</div>`; }).join('')}`;
+    const ok = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Merge the ticked ones', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true });
+    const merges = [];
+    if (ok === c.POPUP_RESULT.AFFIRMATIVE) {
+        res.groups.forEach((g, k) => {
+            const row = box.querySelector(`.risu-it-dupe[data-k="${k}"]`);
+            if (!row.querySelector('.risu-dup-merge').checked) return;
+            const keepName = row.querySelector(`input[name="risu-dup-keep-${k}"]:checked`)?.value;
+            const keep = g.images.find(i => i.name === keepName) ?? g.images[0];
+            for (const i of g.images) if (i !== keep) merges.push([i, keep]);
+        });
+    }
+    box.replaceChildren(); thumbs.clear();
+    if (!merges.length) return;
+    for (const [i, keep] of merges) {
+        i.dupOf = keep.name;
+        i.url = keep.url;
+        // other pictures merged into this one follow it
+        for (const o of list.images) if (o.dupOf === i.name) { o.dupOf = keep.name; o.url = keep.url; }
+    }
+    const n = await rebuildCopies(list, new Set(merges.map(([i]) => i)));
+    await saveImageList({ ...list });
+    toast()?.success(`Merged ${merges.length} duplicate${merges.length === 1 ? '' : 's'}${n ? ` in ${n} entr${n === 1 ? 'y' : 'ies'}` : ''}.`, 'Image tags');
+}
+
+/** Writes the converted copies again (without merged duplicates) for the entries holding `changed`. */
+async function rebuildCopies(list, changed) {
+    const c = ctx();
+    const books = new Map();
+    let n = 0;
+    for (const x of list.converted ?? []) {
+        if (x.uid == null) continue;
+        if (!books.has(x.book)) books.set(x.book, await c.loadWorldInfo(x.book));
+        const data = books.get(x.book);
+        const orig = data?.entries?.[x.uid], copy = data?.entries?.[x.copy];
+        if (!orig || !copy) continue;
+        const plan = planEntry(orig.content ?? '');
+        if (!plan) continue;
+        const imgs = entryImages(list, x, plan.pics);
+        if (!imgs.some(i => i && changed.has(i))) continue;
+        const names = plan.pics.map((p, k) => imgs[k]?.name ?? plan.names[k]);
+        const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
+        copy.content = buildEntry(orig.content, plan.pics, names, plan.info, hidden).newText;
+        x.dirty = true;
+        n++;
+    }
+    for (const [name, data] of books) {
+        if (!(list.converted ?? []).some(x => x.book === name && x.dirty)) continue;
+        await c.saveWorldInfo(name, data, true);
+        try { c.reloadWorldInfoEditor?.(name); } catch { }
+    }
+    for (const x of list.converted ?? []) delete x.dirty;
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
 /* Links already in the chat → image tags                              */
 /* ------------------------------------------------------------------ */
 const URL_RE = /https?:\/\/[^\s"'<>()[\]{}`]+/g;
@@ -743,6 +961,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
 <div class="risu-imgtags-actions">
   <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
   ${list ? `<div class="menu_button menu_button_icon" data-act="again"><i class="fa-solid fa-pen-to-square"></i><span>Review converted entries</span></div>
+  <div class="menu_button menu_button_icon" data-act="dupes"><i class="fa-solid fa-clone"></i><span>Find duplicates</span></div>
   <div class="menu_button menu_button_icon" data-act="chatlinks"><i class="fa-solid fa-link-slash"></i><span>Convert links in this chat</span></div>
   ${(ctx().chat ?? []).some(m => m?.extra?.risu_imgtags_orig) ? `<div class="menu_button menu_button_icon" data-act="chatundo"><i class="fa-solid fa-rotate-left"></i><span>Undo chat links</span></div>` : ''}
   <div class="menu_button menu_button_icon" data-act="download"><i class="fa-solid fa-download"></i><span>Download linked pictures</span></div>
@@ -755,7 +974,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
     let chosen = null;
     box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
@@ -940,6 +1159,7 @@ async function convertFlow() {
             await c.saveWorldInfo(b.name, b.data, true);
             try { c.reloadWorldInfoEditor?.(b.name); } catch { }
         }
+        for (const ch of chosen) for (const i of ch.images) i.from = `${ch.book}#${ch.uid}`;
         list.images.push(...images);
         list.disabled = false;
         list.at = Date.now();
@@ -1040,14 +1260,19 @@ async function askQuestions(ch, questions) {
     box.innerHTML = `<h3>The AI asks about “${esc(ch.comment || 'entry')}”</h3>
 ${questions.map((q, k) => `<p><b>${k + 1}.</b> ${explain(q)}</p><textarea class="text_pole" rows="2" data-k="${k}" placeholder="Your answer (empty: let it decide)"></textarea>`).join('')}
 <details class="risu-it-pics" ${hit.size ? 'open' : ''}><summary>The entry's ${ch.pics.length} pictures${hit.size ? ` (the ${hit.size} it asks about are highlighted)` : ''}</summary>
-<div class="risu-it-picgrid">${ch.pics.map((p, k) => `<div class="risu-it-pic${hit.has(k + 1) ? ' risu-it-hit' : ''}" data-n="${k + 1}"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(p.url)}" alt=""><div><b>#${k + 1}</b> ${esc(pictureLabel(p))}<br><small>${esc(ch.names[k])}</small></div></div>`).join('')}</div>
+<div class="risu-it-picgrid">${ch.pics.map((p, k) => { const show = hit.has(k + 1) || (!hit.size && k < 6); return `<div class="risu-it-pic${hit.has(k + 1) ? ' risu-it-hit' : ''}" data-n="${k + 1}"><img loading="lazy" decoding="async" referrerpolicy="no-referrer" ${show ? `src="${esc(p.url)}"` : `data-src="${esc(p.url)}"`} alt=""><div><b>#${k + 1}</b> ${esc(pictureLabel(p))}<br><small>${esc(ch.names[k])}</small></div></div>`; }).join('')}</div>
+${ch.pics.length > (hit.size || 6) ? `<div class="menu_button risu-it-showall">Show all ${ch.pics.length} pictures</div>` : ''}
 </details>
 <details><summary>The entry's text</summary><pre class="risu-it-entrytext">${esc(ch.before)}</pre></details>`;
     // bring the first picture it asks about into view
     setTimeout(() => box.querySelector('.risu-it-hit')?.scrollIntoView({ block: 'nearest' }), 100);
+    box.querySelector('.risu-it-showall')?.addEventListener('click', (e) => { box.querySelectorAll('img[data-src]').forEach(i => { i.src = i.dataset.src; i.removeAttribute('data-src'); }); e.currentTarget.remove(); });
     const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Answer', cancelButton: 'Let it decide', wide: true, allowVerticalScrolling: true });
-    if (r !== c.POPUP_RESULT.AFFIRMATIVE) return null;
-    return [...box.querySelectorAll('textarea')].map(x => x.value.trim());
+    const answers = [...box.querySelectorAll('textarea')].map(x => x.value.trim());
+    // big (4k) pictures: let them go right away instead of when the page feels like it
+    box.querySelectorAll('img').forEach(i => { i.removeAttribute('src'); });
+    box.replaceChildren();
+    return r === c.POPUP_RESULT.AFFIRMATIVE ? answers : null;
 }
 
 /** Asks the AI to change an entry's names the way the user says. Returns the new names. */
@@ -1077,7 +1302,7 @@ async function compareAndChoose(reviewed, guides = [], { okButton = 'Convert', t
     if (!reviewed.length && !guides.length) return true;
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
-    const block = (ch, names) => listBlock(buildEntry(ch.before, ch.pics, names, ch.info).images);
+    const block = (ch, names) => listBlock(buildEntry(ch.before, ch.pics, names, ch.info).images.filter((_, k) => !ch.hidden?.has(k)));
     const reused = reviewed.filter(x => x.ai?.applied);
     box.innerHTML = `<h3>${esc(title)}</h3><p>Nothing is saved until you press ${esc(okButton)}. Under each entry you can tell the AI what to change, as often as you like.</p>
 ${reviewed.map(({ ch, ai, error }, k) => `<div class="risu-imgtags-review" data-k="${k}">
@@ -1147,6 +1372,7 @@ ${reused.length ? `<div class="risu-imgtags-review risu-it-reused"><b>Notes: ans
         const edited = box.querySelector(`.risu-guide-text[data-k="${k}"]`)?.value;
         if (edited != null) g.after = edited.trim();
     });
+    box.replaceChildren(); // let the browser drop the big screen before saving
     return true;
 }
 
@@ -1161,7 +1387,6 @@ async function reviewAgainFlow() {
     if (!done.length) { toast()?.info('No converted picture lists yet.', 'Image tags'); return; }
     const books = new Map();
     const items = [];
-    const byOrig = new Map(list.images.map(i => [i.orig, i]));
     for (const x of done) {
         if (!books.has(x.book)) books.set(x.book, await c.loadWorldInfo(x.book));
         const data = books.get(x.book);
@@ -1169,8 +1394,10 @@ async function reviewAgainFlow() {
         if (!orig || !copy) continue;
         const plan = planEntry(orig.content ?? '');
         if (!plan) continue; // the instructions entry, or not a picture list
-        const names = plan.pics.map((p, k) => byOrig.get(p.url)?.name ?? plan.names[k]);
-        items.push({ x, ch: { ...plan, uid: x.uid, book: x.book, comment: orig.comment ?? '', before: orig.content, names, currentLabel: 'Now' } });
+        const imgs = entryImages(list, x, plan.pics);
+        const names = plan.pics.map((p, k) => imgs[k]?.name ?? plan.names[k]);
+        const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
+        items.push({ x, imgs, hidden, ch: { ...plan, hidden, uid: x.uid, book: x.book, comment: orig.comment ?? '', before: orig.content, names, currentLabel: 'Now' } });
     }
     if (!items.length) { toast()?.info('The converted entries couldn\'t be matched to their originals.', 'Image tags'); return; }
     // which ones to look at
@@ -1188,13 +1415,15 @@ async function reviewAgainFlow() {
     if (!(await compareAndChoose(reviewed, [], { okButton: 'Save', title: 'Review converted entries' }))) return;
     // write the chosen names into the copies, and into the picture list
     for (const it of chosen) {
-        const b = buildEntry(it.ch.before, it.ch.pics, it.ch.names, it.ch.info);
+        const b = buildEntry(it.ch.before, it.ch.pics, it.ch.names, it.ch.info, it.hidden);
         books.get(it.x.book).entries[it.x.copy].content = b.newText;
-        for (const img of b.images) {
-            const old = byOrig.get(img.orig);
-            if (old) Object.assign(old, { name: img.name, char: img.char, tags: img.tags, label: img.label });
-            else list.images.push(img);
-        }
+        b.images.forEach((img, k) => {
+            const old = it.imgs[k];
+            if (!old) { list.images.push({ ...img, from: fromKey(it.x) }); return; }
+            if (old.dupOf) return; // merged duplicates keep their name
+            if (old.name !== img.name) for (const o of list.images) if (o.dupOf === old.name) o.dupOf = img.name;
+            Object.assign(old, { name: img.name, char: img.char, tags: img.tags, label: img.label, from: fromKey(it.x) });
+        });
     }
     for (const [name, data] of books) {
         if (!chosen.some(it => it.x.book === name)) continue;
@@ -1284,7 +1513,7 @@ async function packBytes(onProgress) {
                 } catch { }
             }
         }
-        manifest.images.push({ name: img.name, char: img.char, tags: img.tags, orig: img.orig, file });
+        manifest.images.push({ name: img.name, char: img.char, tags: img.tags, orig: img.orig, file, ...(img.dupOf ? { dupOf: img.dupOf } : {}), ...(img.from ? { from: img.from } : {}), ...(img.fp ? { fp: img.fp } : {}) });
     }
     for (const name of await characterBooks(char)) {
         try { const d = await c.loadWorldInfo(name); if (d?.entries) manifest.books[name] = d; } catch { }
@@ -1293,7 +1522,7 @@ async function packBytes(onProgress) {
     return zipStore(files);
 }
 
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();
@@ -1356,7 +1585,7 @@ export async function applyPack(bytes) {
     const have = new Set(list.images.map(x => x.name));
     for (const img of m.images ?? []) {
         if (have.has(img.name)) continue;
-        list.images.push({ name: img.name, char: img.char, tags: img.tags ?? [], orig: img.orig, url: urls.get(img.file) ?? img.orig });
+        list.images.push({ name: img.name, char: img.char, tags: img.tags ?? [], orig: img.orig, url: urls.get(img.file) ?? img.orig, ...(img.dupOf ? { dupOf: img.dupOf } : {}), ...(img.from ? { from: img.from } : {}), ...(img.fp ? { fp: img.fp } : {}) });
     }
     list.converted = [...(list.converted ?? []), ...(m.converted ?? [])];
     list.disabled = false;

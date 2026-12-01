@@ -459,6 +459,18 @@ Progress (AI review, downloads, packing) shows in a small pill under the top
 bar, like the "waiting for the AI" one, behind any open window. Its ✕ asks
 "Stop now?" first, so a stray tap doesn't cancel the review.
 
+**Find duplicates** looks for the same picture listed twice for a
+character: the same link, the same file under another link, or (by a small
+picture fingerprint) the same picture saved at another size or quality.
+**Quick** checks pictures with the same tags (`kita.excited` and
+`kita.excited_2`, or a sequence's `.1` and `.2`); **Everything** checks every
+picture against the others of its character. Pictures are fetched one at a
+time and their fingerprints are remembered, so a second run is quick. You see
+each group as small thumbnails and choose: **Merge** keeps the one you pick in
+the entry's list (sure matches are ticked, "probably the same" ones aren't),
+and the other names keep showing the same picture, so chats that used them
+still work. Only the "(image tags)" copies change.
+
 **Convert links in this chat** swaps links to the bot's pictures that are
 already in the open chat (messages and swipes) for their image tags:
 `![](link)` and bare links become `<img src="name">`, and links inside HTML or
