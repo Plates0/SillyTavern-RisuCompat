@@ -40,11 +40,28 @@ const nextUrl = (lines, i) => {
     return u ? { j, url: u[1] } : null;
 };
 
+/** A line that is only markup, like <kita_images> or </details>. */
+const MARKUP_LINE = /^\s*<\/?[\w:.-]+(?:\s[^>]*)?\/?>\s*$/;
+/** "step 1", "stage 2", "front view": a short label, not a sentence. */
+const looksLikeLabel = (s) => { const t = String(s).trim(); return t.length <= 40 && t.split(/\s+/).length <= 4 && !/[.!?。！？]$/.test(t) && !MARKUP_LINE.test(t); };
+/** The tags of a Tags line, and a note in it: "Kita, angry (use when she's furious)" or "Kita, angry — only at night". */
+function splitTags(raw) {
+    const notes = [];
+    let t = String(raw).replace(/\(([^)]{3,})\)/g, (m, x) => { notes.push(x.trim()); return ' '; });
+    const dash = /\s[—–]\s+(.+)$/.exec(t);
+    if (dash) { notes.push(dash[1].trim()); t = t.slice(0, dash.index); }
+    return { tags: t.split(/[,，、]/).map(x => x.trim()).filter(Boolean), note: notes.join('; ') };
+}
+
 /**
  * Finds the pictures in a text: "Tags: …" lines with a link under them, and
  * the lines after one that only label the next link ("step 1", "stage 2"…),
  * or links with no line of their own: those belong to the Tags line above.
- * @returns {{start:number, end:number, tags:string[], label:string|null, url:string}[]}
+ * Notes on when to use a picture stay with it: in the Tags line ("(…)" or
+ * "— …"), on lines between the Tags line and its link, or on lines between
+ * two pictures (they belong to the picture before them, or to the next one
+ * if they end with ":").
+ * @returns {{start:number, end:number, tags:string[], label:string|null, url:string, note?:string}[]}
  */
 export function findPictures(text) {
     const lines = String(text ?? '').split('\n');
@@ -52,33 +69,71 @@ export function findPictures(text) {
     let base = null;      // tags of the last "Tags:" line
     let lastEnd = -10;    // last line of the last picture
     let headerAt = null;  // a Tags line with no link of its own, waiting for its labelled pictures
+    let headerNote = '';
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (!line.trim()) continue;
         const tag = TAG_LINE.exec(line);
         const near = (k) => { for (let x = lastEnd + 1; x < k; x++) if (lines[x].trim()) return false; return true; };
         if (tag) {
+            const { tags, note } = splitTags(tag[1]);
+            base = tags;
             const u = nextUrl(lines, i);
             if (u) {
-                base = tag[1].split(/[,，、]/).map(x => x.trim()).filter(Boolean);
-                out.push({ start: i, end: u.j, tags: base, label: null, url: u.url });
+                out.push({ start: i, end: u.j, tags: base, label: null, url: u.url, ...(note ? { note } : {}) });
                 lastEnd = u.j; i = u.j;
                 continue;
             }
+            // note lines between the Tags line and its link
+            let k = i + 1;
+            while (k < lines.length && k <= i + 2 && !lines[k].trim()) k++;
+            const notes = [];
+            let found = null;
+            for (let n = 0; n < 3 && k < lines.length; n++, k++) {
+                const l = lines[k];
+                if (!l.trim() || TAG_LINE.test(l) || URL_LINE.test(l) || MARKUP_LINE.test(l)) break;
+                if (n === 0 && looksLikeLabel(l)) break; // labelled pictures under one Tags line
+                notes.push(l.trim());
+                const u2 = nextUrl(lines, k);
+                if (u2) { found = u2; break; }
+            }
+            if (found) {
+                out.push({ start: i, end: found.j, tags: base, label: null, url: found.url, note: [note, ...notes].filter(Boolean).join(' ') });
+                lastEnd = found.j; i = found.j;
+                continue;
+            }
             // a Tags line whose pictures come as labelled lines below it
-            base = tag[1].split(/[,，、]/).map(x => x.trim()).filter(Boolean);
             lastEnd = i;
             headerAt = i;
+            headerNote = note;
             continue;
         }
         const bare = URL_LINE.exec(line);
         if (bare && base && near(i)) { out.push({ start: i, end: i, tags: base, label: null, url: bare[1] }); lastEnd = i; continue; }
-        if (!bare && base && line.trim().length <= 60 && near(i)) {
+        if (!bare && base && line.trim().length <= 200 && near(i) && !MARKUP_LINE.test(line)) {
             const u = nextUrl(lines, i);
-            if (u) { out.push({ start: headerAt ?? i, end: u.j, tags: base, label: line.trim().replace(/[:：]\s*$/, ''), url: u.url }); headerAt = null; lastEnd = u.j; i = u.j; continue; }
+            if (u) {
+                const isLabel = looksLikeLabel(line);
+                const note = [headerAt != null ? headerNote : '', isLabel ? '' : line.trim()].filter(Boolean).join(' ');
+                out.push({ start: headerAt ?? i, end: u.j, tags: base, label: isLabel ? line.trim().replace(/[:：]\s*$/, '') : null, url: u.url, ...(note ? { note } : {}) });
+                headerAt = null; headerNote = ''; lastEnd = u.j; i = u.j; continue;
+            }
         }
         base = null; // other text ends a picture list
         headerAt = null;
+        headerNote = '';
+    }
+    // lines right between two pictures (no blank line around them) are notes for one of them
+    for (let k = 0; k + 1 < out.length; k++) {
+        const a = out[k], b = out[k + 1];
+        if (b.start <= a.end + 1) continue;
+        const between = lines.slice(a.end + 1, b.start);
+        if (between.length > 3 || between.some(l => !l.trim() || MARKUP_LINE.test(l) || URL_LINE.test(l) || l.trim().length > 300)) continue;
+        const text = between.map(l => l.trim()).join(' ');
+        const toNext = /[:：]\s*$/.test(between.at(-1));
+        const p = toNext ? b : a;
+        p.note = [p.note, text.replace(/[:：]\s*$/, '')].filter(Boolean).join(toNext ? ' ' : ' ');
+        if (toNext) b.start = a.end + 1; else a.end = b.start - 1;
     }
     return out;
 }
@@ -159,27 +214,35 @@ export function listBlock(images, fmt = currentFormat()) {
     const byChar = new Map();
     for (const i of images) {
         if (!byChar.has(i.char)) byChar.set(i.char, { label: i.label ?? i.char, items: [] });
-        byChar.get(i.char).items.push(i.name.slice(i.char.length + 1));
+        byChar.get(i.char).items.push({ rest: i.name.slice(i.char.length + 1), note: i.note ?? '' });
     }
     return [...byChar].map(([char, g]) => {
         const lines = [];
         const seqs = new Map();
-        for (const rest of g.items) {
+        const seqNotes = new Map();
+        for (const { rest, note } of g.items) {
             const m = /^(.*)\.(\d+)$/.exec(rest);
             if (m) {
-                if (!seqs.has(m[1])) { seqs.set(m[1], []); lines.push({ seq: m[1] }); }
+                if (!seqs.has(m[1])) { seqs.set(m[1], []); seqNotes.set(m[1], []); lines.push({ seq: m[1] }); }
                 seqs.get(m[1]).push(Number(m[2]));
-            } else lines.push({ rest });
+                if (note && !seqNotes.get(m[1]).includes(note)) seqNotes.get(m[1]).push(note);
+            } else lines.push({ rest, note });
         }
+        // a note on when to use a picture stays next to it
+        const withNote = (s, note) => (note ? `${s} — ${note}` : s);
         const text = lines.map(l => {
-            if (l.rest) return l.rest;
+            if (l.rest) return withNote(l.rest, l.note);
+            return withNote(seqLine(l.seq), seqNotes.get(l.seq).join('; '));
+        });
+        function seqLine(seq) {
+            const l = { seq };
             const nums = seqs.get(l.seq).sort((a, b) => a - b);
             if (nums.length < 2) return `${l.seq}.${nums[0]}`;
             const run = nums.every((v, k) => k === 0 || v === nums[k - 1] + 1);
             if (!fmt.seqNote) return run ? `${l.seq}.${nums[0]}-${nums.at(-1)}` : `${l.seq}.${nums.join('/')}`;
             return run ? `${l.seq}.${nums[0]}-${nums.at(-1)} (a sequence: show ${nums[0]} to ${nums.at(-1)} in order)` : `${l.seq}.${nums.join('/')} (a sequence, in this order)`;
-        });
-        const example = g.items.find(r => !/\.\d+$/.test(r)) ?? g.items[0];
+        }
+        const example = (g.items.find(r => !/\.\d+$/.test(r.rest)) ?? g.items[0]).rest;
         const head = fmt.header ? `${g.label}'s images (show one by writing <img src="${char}.TAGS">, with the tags that fit best from this list):` : `${g.label}'s images (${char}.TAGS):`;
         return [head, ...text, ...(fmt.example ? [`Example: <img src="${char}.${example}">`] : [])].join('\n');
     }).join('\n\n');
@@ -195,7 +258,7 @@ export function composeEntry(text, pics, block, dropLines = null) {
     let placed = false;
     lines.forEach((l, k) => {
         if (drop.has(k)) { if (!placed) { out.push(block); placed = true; } return; }
-        if (gone && l.trim() && gone.has(l.trim())) return; // removed by a clean-up
+        if (gone && l.trim() && gone.has(l.trim()) && !/<\/?[\w:.-]+[^>]*>|\{\{/.test(l)) return; // removed by a clean-up (markup and macros never are)
         out.push(l);
     });
     return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -207,7 +270,7 @@ export function buildEntry(text, pics, names, info, hidden = null, dropLines = n
         const x = info?.[k];
         const name = names[k];
         const char = name.split('.')[0];
-        return { name, char, label: x?.char === char ? x.label : char, tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: p.url, orig: p.url };
+        return { name, char, label: x?.char === char ? x.label : char, tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: p.url, orig: p.url, ...(p.note ? { note: p.note } : {}) };
     });
     return { images, newText: composeEntry(text, pics, listBlock(hidden?.size ? images.filter((_, k) => !hidden.has(k)) : images), dropLines) };
 }
@@ -928,9 +991,13 @@ Check that the INSTRUCTIONS explain, briefly: how to write a picture, that names
 Reply with JSON only: {"add": "text to add, or empty", "why": "a few words"}`;
 
 const CLEAN_SYSTEM = `You tidy lorebook entries of a roleplay bot whose picture links were converted into short image lists. In each entry the list is shown as [PICTURE LIST]; it stays as it is.
-The bot's IMAGE INSTRUCTIONS (given) already explain how pictures are shown. Find lines that are no longer needed: text only about the old links or the old list (e.g. "Her pictures are below", "use these links", "copy the URL"), leftover headers or separators of the old list, or instructions that repeat the IMAGE INSTRUCTIONS.
-Never remove lore, personality, appearance, story, relationships or any other information about the character. When unsure, keep the line.
-Reply with JSON only: {"entries": {"E1": {"remove": ["the exact line", "…"], "why": "a few words"}}}. Copy each line exactly; leave out entries with nothing to remove.`;
+The bot's IMAGE INSTRUCTIONS (given) already explain how pictures are shown. Find lines that are no longer needed: text only about the old links themselves (e.g. "Her pictures are below", "use these links", "copy the URL"), or sentences that repeat the IMAGE INSTRUCTIONS word for word in meaning.
+NEVER remove:
+- XML or HTML tags and other markup (<kita>, </kita_images>, <details> …), even if they look empty; they structure the bot.
+- instructions on when, where or how to use pictures, a certain picture or a certain character's pictures (e.g. "only use the bath pictures at night"), even if they seem similar to the IMAGE INSTRUCTIONS;
+- macros like {{char}} or {{user}}, lore, personality, appearance, story, relationships or any other information.
+When unsure, keep the line. It is fine to remove nothing.
+Reply with JSON only: {"entries": {"E1": {"remove": [{"line": "the exact line", "why": "why this one can go"}]}}}. Copy each line exactly; leave out entries with nothing to remove.`;
 
 /** FNV-1a: a short fingerprint of a text (is this the same entry?). */
 export function textHash(s) {
@@ -966,7 +1033,8 @@ function removableLines(e) {
     const lines = String(e.orig.content ?? '').split('\n');
     const inPics = new Set();
     for (const p of e.plan.pics) for (let k = p.start; k <= p.end; k++) inPics.add(k);
-    return new Set(lines.map((l, k) => (inPics.has(k) ? '' : l.trim())).filter(Boolean));
+    // markup and macros are never removed, whatever the AI says
+    return new Set(lines.map((l, k) => (inPics.has(k) ? '' : l.trim())).filter(l => l && !/<\/?[\w:.-]+[^>]*>|\{\{/.test(l)));
 }
 
 async function cleanupFlow() {
@@ -1031,8 +1099,10 @@ ${dropped ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl
                                 const r = j.entries?.[`E${k + 1}`];
                                 if (!r) return;
                                 const ok = removableLines(e);
-                                const lines = [...new Set((Array.isArray(r.remove) ? r.remove : []).map(x => String(x).trim()).filter(x => ok.has(x) && !(e.x.drop ?? []).includes(x)))];
-                                if (lines.length) removals.set(e, { lines, why: String(r.why ?? '') });
+                                const seenLine = new Set();
+                                const lines = (Array.isArray(r.remove) ? r.remove : []).map(x => (typeof x === 'string' ? { text: x.trim(), why: String(r.why ?? '') } : { text: String(x?.line ?? '').trim(), why: String(x?.why ?? r.why ?? '') }))
+                                    .filter(x => ok.has(x.text) && !(e.x.drop ?? []).includes(x.text) && !seenLine.has(x.text) && seenLine.add(x.text));
+                                if (lines.length) removals.set(e, { lines });
                             });
                         } catch { }
                         done += batch.length;
@@ -1052,14 +1122,14 @@ ${dropped ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl
     box.innerHTML = `<h3>Clean up: confirm</h3>
 ${fmtChanged || putBack ? `<p>${fmtChanged ? 'The lists of all converted entries get the new look. ' : ''}${putBack ? 'Lines removed earlier come back.' : ''}</p>` : ''}
 ${guideAdds.map((a, k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-gadd" data-k="${k}" checked><b>Add to “${esc(a.g.copy.comment || 'instructions')}”</b> <small>${esc(a.why)}</small></label><textarea class="text_pole risu-cl-gtext" data-k="${k}" rows="3">${esc(a.add)}</textarea></div>`).join('')}
-${rows.length ? `<p>${rows.length} entr${rows.length === 1 ? 'y has' : 'ies have'} lines the AI would remove (struck through). Untick what should stay.</p>` : (useAi ? '<p>The AI found no lines to remove.</p>' : '')}
-${rows.map(([e, r], k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-row" data-k="${k}" checked><b>${esc(e.copy.comment || 'entry')}</b> <small>${esc(r.why)}</small></label>
-${r.lines.map((l, i) => `<label class="checkbox_label risu-cl-line"><input type="checkbox" data-k="${k}" data-i="${i}" checked><del>${esc(l)}</del></label>`).join('')}</div>`).join('')}`;
+${rows.length ? `<p>${rows.length} entr${rows.length === 1 ? 'y has' : 'ies have'} lines the AI would remove (struck through), each with its reason. Nothing is removed until you press Apply; untick what should stay. Markup like &lt;tags&gt; and {{macros}} are never removed.</p>` : (useAi ? '<p>The AI found no lines to remove.</p>' : '')}
+${rows.map(([e, r], k) => `<div class="risu-imgtags-review"><label class="checkbox_label"><input type="checkbox" class="risu-cl-row" data-k="${k}" checked><b>${esc(e.copy.comment || 'entry')}</b></label>
+${r.lines.map((l, i) => `<label class="checkbox_label risu-cl-line"><input type="checkbox" data-k="${k}" data-i="${i}" checked><span><del>${esc(l.text)}</del>${l.why ? ` <small>· ${esc(l.why)}</small>` : ''}</span></label>`).join('')}</div>`).join('')}`;
     if (await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Apply', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
     let removed = 0;
     rows.forEach(([e, r], k) => {
         if (!box.querySelector(`.risu-cl-row[data-k="${k}"]`)?.checked) return;
-        const keep = r.lines.filter((_, i) => box.querySelector(`.risu-cl-line input[data-k="${k}"][data-i="${i}"]`)?.checked);
+        const keep = r.lines.filter((_, i) => box.querySelector(`.risu-cl-line input[data-k="${k}"][data-i="${i}"]`)?.checked).map(l => l.text);
         if (!keep.length) return;
         e.x.drop = [...new Set([...(e.x.drop ?? []), ...keep])];
         removed += keep.length;

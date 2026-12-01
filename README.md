@@ -404,7 +404,13 @@ Lines like `step 1`, `stage 2` with a link under them belong to the `Tags:`
 line above them, and numbered ones become a **sequence**
 (`kita.dancing.step.1` … `.4`, listed once as `dancing.step.1-4`; the
 image instructions explain the range once instead of every list); so do links in a row
-with the same tags. When a reply contains such a tag, the extension shows
+with the same tags. **Notes on when to use a picture stay with it**: in the
+Tags line (`Tags: Kita, angry (use when she's furious)` or `… — only at
+night`), on lines between the Tags line and its link, or on lines right
+between two pictures (they go with the picture before them, or the next one
+if they end with ":"). The list then reads `angry — use when she's furious`.
+Markup around a list (`<kita_images>` … `</kita_images>`) stays where it is.
+When a reply contains such a tag, the extension shows
 the picture. The AI
 doesn't have to get it exactly right: reordered or missing tags pick the
 picture with the most tags in common, and a slightly misspelled character
@@ -512,9 +518,12 @@ its lorebook first), then Import pack on it.
 **Clean up converted entries** sets how the lists look (the sequence note,
 the full header line, the Example line) and, optionally, lets the AI find
 lines that are no longer needed: text about the old links, leftovers of the
-old list, repeats of the image instructions. It's told to keep all lore and
-character information, it only sees whole lines outside the picture list, and
-you confirm each entry (and each line) before anything changes. It also
+old list, repeats of the image instructions. It's told to keep all lore,
+character information and instructions on when to use pictures; markup
+(`<tags>`) and `{{macros}}` are never removed, whatever it says (and come back
+if an older clean-up removed them). It only sees whole lines outside the
+picture list, each suggested line comes with its reason, and you confirm
+each one before anything changes. It also
 checks that the image instructions explain what the lists no longer say (like
 what `1-4` means) and suggests an addition. Removed lines stay removed when
 entries are rebuilt later (Review converted entries, Find duplicates), and
