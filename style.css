@@ -659,7 +659,13 @@ body:has(#risu-compat-busy) .risu-progress-pill, body:has(#risu-request-pill) .r
 .risu-pl-list { max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .risu-pl-char { margin: 10px 0 2px; }
 .risu-pl-row { border-top: 1px solid var(--SmartThemeBorderColor, #444); padding: 4px 0; }
-.risu-pl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.risu-pl-list { overflow-x: hidden; }
+.risu-pl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.risu-pl-name { white-space: normal; overflow-wrap: anywhere; word-break: break-all; min-width: 0; }
+.risu-pl-row.has-thumb { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+.risu-pl-body { flex: 1 1 10em; min-width: 0; }
+.risu-pl-thumb { flex: 0 0 96px; width: 96px; height: 96px; object-fit: cover; border-radius: 6px; background: rgba(127, 127, 127, 0.15); cursor: zoom-in; }
+.risu-pl-thumb.big { flex-basis: 100%; width: 100%; height: auto; max-height: 70vh; object-fit: contain; cursor: zoom-out; }
 .risu-pl-btns { margin-left: auto; display: inline-flex; gap: 4px; }
 .risu-pl-btns .menu_button { padding: 2px 8px; font-size: 0.85em; }
 .risu-pl-link { font-size: 0.85em; overflow-wrap: anywhere; word-break: break-all; opacity: 0.85; }

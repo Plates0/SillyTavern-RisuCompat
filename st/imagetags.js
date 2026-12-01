@@ -1400,22 +1400,41 @@ async function browseFlow() {
     box.className = 'risu-imgtags';
     box.innerHTML = `<h3>Picture names and links</h3><p>${all.length} picture name${all.length === 1 ? '' : 's'} of this bot, with the link each one shows. <b>Preview</b> loads that picture (big pictures take a moment).</p>
 <div class="risu-imgtags-bar"><input type="search" class="text_pole risu-pl-filter" placeholder="Search names, tags or links…"></div>
+<label class="checkbox_label"><input type="checkbox" class="risu-pl-thumbs" ${getSettings().imageTagsPreviews === false ? '' : 'checked'}><span>Show previews (only the ones on screen are loaded; tap a preview to make it bigger)</span></label>
 <div class="risu-pl-count"><small></small></div>
 <div class="risu-pl-list"></div>`;
     const listEl = box.querySelector('.risu-pl-list');
     const countEl = box.querySelector('.risu-pl-count small');
+    const thumbs = () => box.querySelector('.risu-pl-thumbs').checked;
     const row = (i) => {
         const k = all.indexOf(i);
         const local = !/^https?:/i.test(i.url);
-        return `<div class="risu-pl-row" data-k="${k}">
-  <div class="risu-pl-head"><code class="risu-pl-name">${esc(i.name)}</code>${i.dupOf ? ` <small>(same picture as <code>${esc(i.dupOf)}</code>)</small>` : ''}${i.note ? ` <small>— ${esc(i.note)}</small>` : ''}
-    <span class="risu-pl-btns"><span class="menu_button risu-pl-peek">Preview</span><span class="menu_button risu-pl-copy" title="Copy the link">Copy</span></span></div>
+        const th = thumbs();
+        return `<div class="risu-pl-row${th ? ' has-thumb' : ''}" data-k="${k}">
+  ${th ? `<img class="risu-pl-thumb" data-src="${esc(i.url)}" referrerpolicy="no-referrer" decoding="async" alt="">` : ''}
+  <div class="risu-pl-body">
+  <div class="risu-pl-head"><code class="risu-pl-name">${esc(i.name)}</code>${i.dupOf ? ` <small>(same picture as <code class="risu-pl-name">${esc(i.dupOf)}</code>)</small>` : ''}${i.note ? ` <small>— ${esc(i.note)}</small>` : ''}
+    <span class="risu-pl-btns">${th ? '' : '<span class="menu_button risu-pl-peek">Preview</span>'}<span class="menu_button risu-pl-copy" title="Copy the link">Copy</span></span></div>
   <div class="risu-pl-link">${local ? `<small>on your server:</small> <a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.url)}</a>${i.orig && i.orig !== i.url ? `<br><small>original link:</small> <a href="${esc(i.orig)}" target="_blank" rel="noopener noreferrer">${esc(i.orig)}</a>` : ''}` : `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.url)}</a>`}</div>
   <div class="risu-pl-prev" style="display:none"></div>
+  </div>
 </div>`;
     };
+    // previews load while on screen (or near it) and are let go when scrolled far away
+    const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => {
+        for (const e of es) {
+            const img = e.target;
+            if (e.isIntersecting) { if (!img.getAttribute('src')) img.src = img.dataset.src; }
+            else if (img.getAttribute('src') && !img.classList.contains('big')) img.removeAttribute('src');
+        }
+    }, { root: listEl, rootMargin: '400px 0px' }) : null;
+    const watchThumbs = (scope) => scope.querySelectorAll('.risu-pl-thumb').forEach(img => {
+        img.addEventListener('click', () => img.classList.toggle('big'));
+        if (io) io.observe(img); else img.src = img.dataset.src;
+    });
     let shown = [], limit = 200;
     const bind = (scope) => {
+        watchThumbs(scope);
         scope.querySelectorAll('.risu-pl-peek').forEach(b => b.addEventListener('click', () => {
             const r = b.closest('.risu-pl-row'), pv = r.querySelector('.risu-pl-prev'), i = all[Number(r.dataset.k)];
             if (pv.style.display === 'none') { pv.innerHTML = `<img src="${esc(i.url)}" referrerpolicy="no-referrer" decoding="async" alt="${esc(i.name)}">`; pv.style.display = ''; b.textContent = 'Hide'; }
@@ -1443,6 +1462,7 @@ async function browseFlow() {
     // a heading per character
     const rows = (items, prev = null) => items.map((i, n) => { const before = n ? items[n - 1] : prev; return `${!before || before.char !== i.char ? `<h4 class="risu-pl-char">${esc(i.char)}</h4>` : ''}${row(i)}`; }).join('');
     const draw = () => {
+        listEl.querySelectorAll('.risu-pl-thumb').forEach(img => { io?.unobserve(img); img.removeAttribute('src'); });
         const q = box.querySelector('.risu-pl-filter').value.trim().toLowerCase();
         shown = q ? all.filter(i => `${i.name} ${(i.tags ?? []).join(' ')} ${i.url} ${i.orig ?? ''} ${i.note ?? ''}`.toLowerCase().includes(q)) : all;
         limit = Math.min(shown.length, 200);
@@ -1452,8 +1472,14 @@ async function browseFlow() {
         more();
     };
     box.querySelector('.risu-pl-filter').addEventListener('input', draw);
+    box.querySelector('.risu-pl-thumbs').addEventListener('change', async (e) => {
+        getSettings().imageTagsPreviews = e.target.checked;
+        draw();
+        try { (await import('./settings.js')).saveSettings(); } catch { }
+    });
     draw();
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true, large: true, allowVerticalScrolling: true });
+    io?.disconnect();
     box.querySelectorAll('img').forEach(i => i.removeAttribute('src')); // let big pictures go
     box.replaceChildren();
 }

@@ -548,8 +548,12 @@ its lorebook first), then Import pack on it.
 per character, 200 at a time with Show more / Show all, and a search over
 names, tags, notes and links) with the link it shows: the file on your
 server and the original link for downloaded ones, which name a merged
-duplicate shares its picture with, and its note. **Preview** loads the
-picture right there, **Copy** copies its link.
+duplicate shares its picture with, and its note. **Show previews** (on by
+default, remembered) puts a thumbnail next to every name; only the ones on
+or near the screen are loaded, and they're let go again when you scroll far
+away, so long lists of big pictures stay light. Tap one to make it bigger.
+With previews off, **Preview** loads a single one. **Copy** copies the link.
+Long names wrap, so nothing needs scrolling sideways.
 
 **Check against the originals** compares every converted copy with its
 original: picture links of the original that aren't in the copy's list,
