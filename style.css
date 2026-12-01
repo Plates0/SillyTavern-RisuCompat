@@ -602,15 +602,15 @@ body:has(#risu-compat-busy) .risu-request-pill { top: calc(var(--topBarBlockSize
 .risu-imgtags h3 { margin: 0 0 6px; }
 .risu-imgtags-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .risu-imgtags-actions .menu_button { width: auto; margin: 0; }
-.risu-imgtags-cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.risu-imgtags-cmp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .risu-imgtags-cmp pre { white-space: pre-wrap; max-height: 40vh; overflow: auto; font-size: .78em; margin: 2px 0; }
-@media (max-width: 600px) { .risu-imgtags-cmp { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .risu-imgtags-cmp { grid-template-columns: minmax(0, 1fr); } }
 img.risu-imgtag { max-width: 100%; height: auto; }
 .risu-imgtags-review { border-top: 1px solid var(--SmartThemeBorderColor, #555); padding-top: 6px; margin-top: 8px; }
-.risu-imgtags-cmp3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.risu-imgtags-cmp3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .risu-imgtags-cmp3 pre { white-space: pre-wrap; max-height: 35vh; overflow: auto; font-size: .75em; margin: 2px 0; }
 .risu-imgtags-err { color: #e6a028; }
-@media (max-width: 700px) { .risu-imgtags-cmp3 { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .risu-imgtags-cmp3 { grid-template-columns: minmax(0, 1fr); } }
 .risu-imgtags h4 { margin: 10px 0 4px; }
 .risu-imgtags-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .risu-imgtags-bar input[type="search"] { flex: 1 1 200px; margin: 0; }
@@ -636,3 +636,13 @@ body:has(#risu-compat-busy) .risu-progress-pill, body:has(#risu-request-pill) .r
 .risu-it-pic small { opacity: .6; word-break: break-all; }
 .risu-it-hit { border-color: #e6a028; background: rgba(230, 160, 40, .15); }
 .risu-it-entrytext { white-space: pre-wrap; max-height: 35vh; overflow: auto; font-size: .75em; }
+
+/* long names without spaces must wrap, never push the window sideways */
+.risu-imgtags { max-width: 100%; overflow-x: hidden; }
+.risu-imgtags pre, .risu-imgtags textarea, .risu-it-entrytext { overflow-wrap: anywhere; word-break: break-word; max-width: 100%; box-sizing: border-box; }
+.risu-imgtags-cmp > div, .risu-imgtags-cmp3 > div { min-width: 0; }
+.risu-imgtags-review textarea { width: 100%; }
+.risu-it-ask { display: flex; gap: 6px; align-items: flex-end; margin-top: 4px; }
+.risu-it-ask textarea { flex: 1; min-width: 0; margin: 0; }
+.risu-it-ask .menu_button { width: auto; margin: 0; white-space: nowrap; }
+.risu-it-asknote { font-size: .8em; opacity: .8; }

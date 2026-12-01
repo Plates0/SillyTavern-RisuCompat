@@ -550,7 +550,8 @@ export async function openImageTags() {
 ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</b> pictures${list.images.some(i => /^https?:/i.test(i.url)) ? ` (${list.images.filter(i => /^https?:/i.test(i.url)).length} still as links)` : ', all saved on your server'}${list.disabled ? ', <b>turned off</b>' : ''}.</p>` : ''}
 <div class="risu-imgtags-actions">
   <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
-  ${list ? `<div class="menu_button menu_button_icon" data-act="download"><i class="fa-solid fa-download"></i><span>Download linked pictures</span></div>
+  ${list ? `<div class="menu_button menu_button_icon" data-act="again"><i class="fa-solid fa-pen-to-square"></i><span>Review converted entries</span></div>
+  <div class="menu_button menu_button_icon" data-act="download"><i class="fa-solid fa-download"></i><span>Download linked pictures</span></div>
   <div class="menu_button menu_button_icon" data-act="export"><i class="fa-solid fa-file-export"></i><span>Export pack</span></div>
   <div class="menu_button menu_button_icon" data-act="toggle"><i class="fa-solid fa-power-off"></i><span>${list.disabled ? 'Turn on' : 'Turn off'}</span></div>
   <div class="menu_button menu_button_icon" data-act="restore"><i class="fa-solid fa-rotate-left"></i><span>Restore original lorebook</span></div>` : ''}
@@ -560,7 +561,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
     let chosen = null;
     box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
@@ -855,36 +856,95 @@ ${questions.map((q, k) => `<p><b>${k + 1}.</b> ${explain(q)}</p><textarea class=
     return [...box.querySelectorAll('textarea')].map(x => x.value.trim());
 }
 
-/** Before / automatic / AI side by side; the choice per entry goes into ch.names, the instructions get .use. */
-async function compareAndChoose(reviewed, guides = []) {
+/** Asks the AI to change an entry's names the way the user says. Returns the new names. */
+export async function reviseEntry(ch, current, request, signal) {
+    const prompt = `${entryPrompt('E1', { ...ch, names: current })}\n\nTHE USER WANTS: ${request}\nChange the names of E1 accordingly. List only the names you change. No questions.`;
+    const reply = await sendRisuRequest([{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: prompt }], 'assistant', { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal });
+    const r = readBatch(reply, ['E1']);
+    const d = r.done.get('E1') ?? { names: {}, notes: '' };
+    return { names: mergeNames(current, d.names), notes: d.notes };
+}
+
+/** Asks the AI to change its rewrite of the image instructions. */
+async function reviseGuide(before, current, request, signal) {
+    const reply = await sendRisuRequest([
+        { role: 'system', content: GUIDE_SYSTEM },
+        { role: 'user', content: `INSTRUCTIONS (original):\n${before}\n\nYOUR REWRITE SO FAR:\n${current}\n\nTHE USER WANTS: ${request}\nReply with the new instructions only.` },
+    ], 'assistant', { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal });
+    return String(reply ?? '').replace(/^```\w*\n?|```\s*$/g, '').trim();
+}
+
+/**
+ * Before / automatic / AI side by side, with "ask for changes" under each.
+ * The choice per entry goes into ch.names; the instructions get .use/.after.
+ */
+async function compareAndChoose(reviewed, guides = [], { okButton = 'Convert', title = 'Compare and choose' } = {}) {
     const c = ctx();
     if (!reviewed.length && !guides.length) return true;
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
     const block = (ch, names) => listBlock(buildEntry(ch.before, ch.pics, names, ch.info).images);
-    box.innerHTML = `<h3>Compare and choose</h3><p>Nothing is saved until you press Convert.</p>
-${reviewed.map(({ ch, ai, error }, k) => `<div class="risu-imgtags-review">
+    box.innerHTML = `<h3>${esc(title)}</h3><p>Nothing is saved until you press ${esc(okButton)}. Under each entry you can tell the AI what to change, as often as you like.</p>
+${reviewed.map(({ ch, ai, error }, k) => `<div class="risu-imgtags-review" data-k="${k}">
   <b>${esc(ch.comment || 'entry')}</b> <small>(${ch.pics.length} pictures, ${esc(ch.book)})</small>
-  ${error ? `<p class="risu-imgtags-err">The AI review failed: ${esc(error)}. The automatic names are used.</p>` : ''}
+  ${error ? `<p class="risu-imgtags-err">${esc(error)}${/stopped/i.test(error) ? '' : ' The automatic names are used.'}</p>` : ''}
   <div class="risu-imgtags-cmp3">
     <div><b>Original</b><pre>${esc(ch.before.slice(0, 1200))}${ch.before.length > 1200 ? '\n…' : ''}</pre></div>
-    <div><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="auto" ${error ? 'checked' : ''}><b>Automatic</b></label><pre>${esc(block(ch, ch.names))}</pre></div>
-    ${ai ? `<div><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="ai" checked><b>AI</b></label>${ai.notes ? `<small>${esc(ai.notes)}</small>` : ''}<pre>${esc(block(ch, ai.names))}</pre></div>` : ''}
+    <div><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="auto" ${ai ? '' : 'checked'}><b>${esc(ch.currentLabel ?? 'Automatic')}</b></label><pre>${esc(block(ch, ch.names))}</pre></div>
+    <div class="risu-it-aicol"><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="ai" ${ai ? 'checked' : 'disabled'}><b>AI</b></label><small class="risu-it-ainote">${esc(ai?.notes ?? (ai ? '' : 'Not reviewed: ask below.'))}</small><pre class="risu-it-aipre">${ai ? esc(block(ch, ai.names)) : ''}</pre></div>
   </div>
+  <div class="risu-it-ask"><textarea class="text_pole" rows="1" placeholder="Ask for changes, e.g. “the bath pictures are one sequence” or “use blush, not blushing”"></textarea><div class="menu_button risu-it-askbtn">Ask the AI</div></div>
+  <div class="risu-it-asknote"></div>
 </div>`).join('')}
 ${guides.map((g, k) => `<div class="risu-imgtags-review">
   <b>Image instructions: ${esc(g.e.comment || 'entry')}</b> <small>(${esc(g.book)})</small>
   ${g.error ? `<p class="risu-imgtags-err">The AI couldn't rewrite it: ${esc(g.error)}. It stays as it is.</p>` : `<label class="checkbox_label"><input type="checkbox" class="risu-guide-use" data-k="${k}" checked><span>Use the new version (the old entry is switched off, not changed)</span></label>`}
   <div class="risu-imgtags-cmp">
     <div><b>Before</b><pre>${esc(g.before.slice(0, 3000))}</pre></div>
-    ${g.after ? `<div><b>After</b><textarea class="text_pole risu-guide-text" data-k="${k}" rows="10">${esc(g.after)}</textarea></div>` : ''}
+    ${g.after ? `<div><b>After</b> <small>(you can edit it)</small><textarea class="text_pole risu-guide-text" data-k="${k}" rows="10">${esc(g.after)}</textarea>
+      <div class="risu-it-ask"><textarea class="text_pole risu-guide-ask" data-k="${k}" rows="1" placeholder="Ask for changes to the instructions"></textarea><div class="menu_button risu-guide-askbtn" data-k="${k}">Ask the AI</div></div><div class="risu-it-asknote risu-guide-note" data-k="${k}"></div></div>` : ''}
   </div>
 </div>`).join('')}`;
-    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Convert', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true });
+    // ask for changes: names
+    box.querySelectorAll('.risu-imgtags-review[data-k]').forEach(row => {
+        const item = reviewed[Number(row.dataset.k)];
+        const btn = row.querySelector('.risu-it-askbtn');
+        const ta = row.querySelector('.risu-it-ask textarea');
+        const note = row.querySelector('.risu-it-asknote');
+        btn.addEventListener('click', async () => {
+            const req = ta.value.trim();
+            if (!req || btn.classList.contains('disabled')) return;
+            btn.classList.add('disabled'); note.textContent = 'Asking the AI…';
+            try {
+                const r = await reviseEntry(item.ch, item.ai?.names ?? item.ch.names, req);
+                item.ai = r;
+                row.querySelector('.risu-it-aipre').textContent = block(item.ch, r.names);
+                row.querySelector('.risu-it-ainote').textContent = r.notes || 'Changed as asked.';
+                const radio = row.querySelector('input[value="ai"]');
+                radio.disabled = false; radio.checked = true;
+                note.textContent = `Done: “${req}”`; ta.value = '';
+            } catch (e) { note.textContent = `Didn't work: ${e?.message ?? e}`; }
+            finally { btn.classList.remove('disabled'); }
+        });
+    });
+    // ask for changes: instructions
+    box.querySelectorAll('.risu-guide-askbtn').forEach(btn => btn.addEventListener('click', async () => {
+        const k = Number(btn.dataset.k);
+        const ta = box.querySelector(`.risu-guide-ask[data-k="${k}"]`);
+        const out = box.querySelector(`.risu-guide-text[data-k="${k}"]`);
+        const note = box.querySelector(`.risu-guide-note[data-k="${k}"]`);
+        const req = ta.value.trim();
+        if (!req || btn.classList.contains('disabled')) return;
+        btn.classList.add('disabled'); note.textContent = 'Asking the AI…';
+        try { out.value = await reviseGuide(guides[k].before, out.value, req); note.textContent = `Done: “${req}”`; ta.value = ''; }
+        catch (e) { note.textContent = `Didn't work: ${e?.message ?? e}`; }
+        finally { btn.classList.remove('disabled'); }
+    }));
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton, cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true });
     if (r !== c.POPUP_RESULT.AFFIRMATIVE) return false;
-    reviewed.forEach(({ ch, ai }, k) => {
+    reviewed.forEach((item, k) => {
         const pick = box.querySelector(`input[name="risu-pick-${k}"]:checked`)?.value;
-        if (pick === 'ai' && ai) ch.names = ai.names;
+        if (pick === 'ai' && item.ai) item.ch.names = item.ai.names;
     });
     guides.forEach((g, k) => {
         g.use = !!box.querySelector(`.risu-guide-use[data-k="${k}"]`)?.checked;
@@ -892,6 +952,61 @@ ${guides.map((g, k) => `<div class="risu-imgtags-review">
         if (edited != null) g.after = edited.trim();
     });
     return true;
+}
+
+/**
+ * After converting: go over converted entries again (from their switched-off
+ * originals), ask the AI for changes, and write the result into their copies.
+ */
+async function reviewAgainFlow() {
+    const c = ctx();
+    const list = imageList();
+    const done = (list?.converted ?? []).filter(x => x.uid != null);
+    if (!done.length) { toast()?.info('No converted picture lists yet.', 'Image tags'); return; }
+    const books = new Map();
+    const items = [];
+    const byOrig = new Map(list.images.map(i => [i.orig, i]));
+    for (const x of done) {
+        if (!books.has(x.book)) books.set(x.book, await c.loadWorldInfo(x.book));
+        const data = books.get(x.book);
+        const orig = data?.entries?.[x.uid], copy = data?.entries?.[x.copy];
+        if (!orig || !copy) continue;
+        const plan = planEntry(orig.content ?? '');
+        if (!plan) continue; // the instructions entry, or not a picture list
+        const names = plan.pics.map((p, k) => byOrig.get(p.url)?.name ?? plan.names[k]);
+        items.push({ x, ch: { ...plan, uid: x.uid, book: x.book, comment: orig.comment ?? '', before: orig.content, names, currentLabel: 'Now' } });
+    }
+    if (!items.length) { toast()?.info('The converted entries couldn\'t be matched to their originals.', 'Image tags'); return; }
+    // which ones to look at
+    const pickBox = document.createElement('div');
+    pickBox.className = 'risu-imgtags';
+    pickBox.innerHTML = `<h3>Review converted entries</h3><p>Choose the entries to go over again. You'll see their names as they are now and can tell the AI what to change.</p>
+<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-it-filter" placeholder="Search…"></div>
+<div class="risu-it-list">${items.map((it, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${it.ch.comment} ${it.x.book}`.toLowerCase())}"><input type="checkbox"><span>${esc(it.ch.comment || '(no name)')}</span><small>${it.ch.pics.length} pictures</small></label>`).join('')}</div>`;
+    pickBox.querySelector('.risu-it-filter').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); pickBox.querySelectorAll('.risu-it-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; }); });
+    const ok = await c.callGenericPopup(pickBox, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Continue', cancelButton: 'Cancel', wide: true, allowVerticalScrolling: true });
+    if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    const chosen = [...pickBox.querySelectorAll('.risu-it-row input:checked')].map(cb => items[Number(cb.closest('.risu-it-row').dataset.k)]);
+    if (!chosen.length) return;
+    const reviewed = chosen.map(it => ({ ch: it.ch }));
+    if (!(await compareAndChoose(reviewed, [], { okButton: 'Save', title: 'Review converted entries' }))) return;
+    // write the chosen names into the copies, and into the picture list
+    for (const it of chosen) {
+        const b = buildEntry(it.ch.before, it.ch.pics, it.ch.names, it.ch.info);
+        books.get(it.x.book).entries[it.x.copy].content = b.newText;
+        for (const img of b.images) {
+            const old = byOrig.get(img.orig);
+            if (old) Object.assign(old, { name: img.name, char: img.char, tags: img.tags, label: img.label });
+            else list.images.push(img);
+        }
+    }
+    for (const [name, data] of books) {
+        if (!chosen.some(it => it.x.book === name)) continue;
+        await c.saveWorldInfo(name, data, true);
+        try { c.reloadWorldInfoEditor?.(name); } catch { }
+    }
+    await saveImageList({ ...list });
+    toast()?.success(`Saved ${chosen.length} entr${chosen.length === 1 ? 'y' : 'ies'}.`, 'Image tags');
 }
 
 async function downloadFlow() {
@@ -980,7 +1095,7 @@ async function packBytes(onProgress) {
     return zipStore(files);
 }
 
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow() };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();

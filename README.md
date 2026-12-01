@@ -414,7 +414,14 @@ name still finds that character.
 each chosen entry with its links replaced by numbers (#1, #2 …) and the
 automatic names, checks them, groups sequences, shortens tags and can ask you
 up to three questions where it's unsure. Its questions name the pictures by their tags (each #number is followed by the picture's Tags line), and the question window shows the entry's pictures as thumbnails with the ones it asks about highlighted, plus the entry's text. You're asked once per entry; if it asks again, it decides itself. You then compare the original, the
-automatic list and the AI's list for each entry and pick one. By default only
+automatic list and the AI's list for each entry and pick one. Under each
+entry there's an **Ask the AI** box: write what you want changed (“the bath
+pictures are one sequence”, “use blush, not blushing”) and the AI redoes just
+that entry; ask as many times as you like before converting. The rewritten
+image instructions have the same box. **Review converted entries** (in the
+Image tags window) goes over entries you've already converted: it shows their
+names as they are now, you can ask for changes, and **Save** writes them into
+the same copies (the switched-off originals stay as they are). By default only
 entries with sequences or doubles are reviewed, which keeps the tokens down;
 plain emotion lists convert automatically. To go faster, several entries go
 in one request (1, 3, 5 or 8) and several requests run at once (1 to 4); the
