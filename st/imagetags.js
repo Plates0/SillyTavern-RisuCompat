@@ -1,0 +1,943 @@
+// Image tags for SillyTavern bots (not RisuAI ones).
+//
+// Some bots list their pictures in lorebook entries as "Tags: …" lines each
+// followed by a link, thousands of tokens per character. The converter turns
+// each list into a short one (the character, the available tag sets, an
+// example <img src="kita.excited.happy">), keeps the pictures in an image
+// list on the card (optionally downloaded to the SillyTavern server), and
+// shows <img src="name"> tags in messages as those pictures. Nothing else
+// about the bot changes: SillyTavern still formats its messages and runs
+// its macros. The originals are kept as a backup lorebook.
+
+import { getCurrentSTCharacter, getRisuData } from './bridge.js';
+import { uploadAsset } from './assets.js';
+import { zipStore, unzip, isZip } from '../lib/zip.js';
+import { sendRisuRequest } from './auxmodels.js';
+import { getSettings } from './settings.js';
+
+const ctx = () => SillyTavern.getContext();
+const toast = () => globalThis.toastr;
+export const IMAGE_KEY = 'risu_images';
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const estTok = (s) => Math.ceil(String(s ?? '').length / 3.5);
+
+/* ------------------------------------------------------------------ */
+/* Finding "Tags: … / link" lists                                      */
+/* ------------------------------------------------------------------ */
+const TAG_LINE = /^[ \t]*(?:[-*•>][ \t]*)?tags?[ \t]*[:：][ \t]*(.*?)[ \t,]*$/i;
+const URL_LINE = /^[ \t]*(?:!\[[^\]]*\]\()?<?(https?:\/\/[^\s<>"')]+)>?\)?[ \t]*$/i;
+
+/** One word of a tag set as it goes in a name: lower case, spaces as _. */
+export function slugTag(t) {
+    return String(t ?? '').toLowerCase().trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_-]+/gu, '').replace(/_+/g, '_').replace(/^_|_$/g, '');
+}
+
+const nextUrl = (lines, i) => {
+    let j = i + 1;
+    while (j < lines.length && j <= i + 2 && !lines[j].trim()) j++;
+    const u = j < lines.length ? URL_LINE.exec(lines[j]) : null;
+    return u ? { j, url: u[1] } : null;
+};
+
+/**
+ * Finds the pictures in a text: "Tags: …" lines with a link under them, and
+ * the lines after one that only label the next link ("step 1", "stage 2"…),
+ * or links with no line of their own: those belong to the Tags line above.
+ * @returns {{start:number, end:number, tags:string[], label:string|null, url:string}[]}
+ */
+export function findPictures(text) {
+    const lines = String(text ?? '').split('\n');
+    const out = [];
+    let base = null;      // tags of the last "Tags:" line
+    let lastEnd = -10;    // last line of the last picture
+    let headerAt = null;  // a Tags line with no link of its own, waiting for its labelled pictures
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line.trim()) continue;
+        const tag = TAG_LINE.exec(line);
+        const near = (k) => { for (let x = lastEnd + 1; x < k; x++) if (lines[x].trim()) return false; return true; };
+        if (tag) {
+            const u = nextUrl(lines, i);
+            if (u) {
+                base = tag[1].split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+                out.push({ start: i, end: u.j, tags: base, label: null, url: u.url });
+                lastEnd = u.j; i = u.j;
+                continue;
+            }
+            // a Tags line whose pictures come as labelled lines below it
+            base = tag[1].split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+            lastEnd = i;
+            headerAt = i;
+            continue;
+        }
+        const bare = URL_LINE.exec(line);
+        if (bare && base && near(i)) { out.push({ start: i, end: i, tags: base, label: null, url: bare[1] }); lastEnd = i; continue; }
+        if (!bare && base && line.trim().length <= 60 && near(i)) {
+            const u = nextUrl(lines, i);
+            if (u) { out.push({ start: headerAt ?? i, end: u.j, tags: base, label: line.trim().replace(/[:：]\s*$/, ''), url: u.url }); headerAt = null; lastEnd = u.j; i = u.j; continue; }
+        }
+        base = null; // other text ends a picture list
+        headerAt = null;
+    }
+    return out;
+}
+
+/** Compatibility: the "Tags:"-only pairs. */
+export function findPairs(text) { return findPictures(text).filter(p => !p.label); }
+
+/**
+ * Names for the pictures, the RisuAI way: char.tag.tag. A run of pictures
+ * with the same tags, or numbered labels under one Tags line, is a
+ * sequence: char.tags.label.1, .2, … Same tags again elsewhere get _2 and
+ * are noted as unclear (for the AI review or a look by hand).
+ */
+export function autoNames(pics, taken = new Set()) {
+    const firsts = new Map();
+    for (const p of pics) { const f = slugTag(p.tags[0]); if (f) firsts.set(f, (firsts.get(f) ?? 0) + 1); }
+    const top = [...firsts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'image';
+    const info = pics.map((p) => {
+        const f = slugTag(p.tags[0]);
+        const isChar = f && (f === top || (firsts.get(f) ?? 0) >= 2);
+        const char = isChar ? f : top;
+        const label = isChar ? p.tags[0].trim() : top;
+        const tags = [...new Set((isChar ? p.tags.slice(1) : p.tags).map(slugTag).filter(Boolean))];
+        let seq = null, extra = [];
+        if (p.label) {
+            const m = /^(.*?)[\s#._-]*(\d+)$/.exec(p.label);
+            if (m) seq = { key: slugTag(m[1]), n: Number(m[2]) };
+            else extra = p.label.split(/[,，\s]+/).map(slugTag).filter(Boolean);
+        }
+        return { p, char, label, tags: [...tags, ...extra], seq };
+    });
+    // runs of the same tags (no label) right after each other: a sequence too
+    for (let i = 0; i < info.length;) {
+        let j = i + 1;
+        const key = (x) => `${x.char}|${x.tags.join('.')}`;
+        while (j < info.length && !info[j].seq && !info[i].seq && key(info[j]) === key(info[i]) && !info[j].p.label) j++;
+        if (j - i >= 2) for (let k = i; k < j; k++) info[k].seq = { key: '', n: k - i + 1 };
+        i = j;
+    }
+    // a Tags line followed by numbered labels: the Tags picture itself starts the sequence
+    for (let i = 0; i + 1 < info.length; i++) {
+        const a = info[i], b = info[i + 1];
+        if (!a.seq && !a.p.label && b.seq && b.p.label && b.p.tags === a.p.tags && b.seq.n === 1) a.seq = { key: b.seq.key, n: 0, lead: true };
+    }
+    const names = [];
+    const seen = new Map();
+    const unclear = [];
+    for (const x of info) {
+        const base = `${x.char}.${x.tags.join('.') || 'image'}`;
+        let name = x.seq ? `${base}${x.seq.key ? '.' + x.seq.key : ''}.${x.seq.n}` : base;
+        if (x.seq?.lead) name = base;
+        let n = 1;
+        const want = name;
+        while (taken.has(name)) name = `${want}_${++n}`;
+        if (n > 1 && !x.seq) unclear.push(`${want} appears ${n} times`);
+        taken.add(name);
+        seen.set(name, x);
+        names.push(name);
+    }
+    return { names, info, top, unclear: [...new Set(unclear)] };
+}
+
+/**
+ * The short list that replaces the pictures: per character, the tag sets,
+ * with sequences as one line ("dancing.step.1-4 (in order: 1 to 4)").
+ */
+export function listBlock(images) {
+    const byChar = new Map();
+    for (const i of images) {
+        if (!byChar.has(i.char)) byChar.set(i.char, { label: i.label ?? i.char, items: [] });
+        byChar.get(i.char).items.push(i.name.slice(i.char.length + 1));
+    }
+    return [...byChar].map(([char, g]) => {
+        const lines = [];
+        const seqs = new Map();
+        for (const rest of g.items) {
+            const m = /^(.*)\.(\d+)$/.exec(rest);
+            if (m) {
+                if (!seqs.has(m[1])) { seqs.set(m[1], []); lines.push({ seq: m[1] }); }
+                seqs.get(m[1]).push(Number(m[2]));
+            } else lines.push({ rest });
+        }
+        const text = lines.map(l => {
+            if (l.rest) return l.rest;
+            const nums = seqs.get(l.seq).sort((a, b) => a - b);
+            if (nums.length < 2) return `${l.seq}.${nums[0]}`;
+            const run = nums.every((v, k) => k === 0 || v === nums[k - 1] + 1);
+            return run ? `${l.seq}.${nums[0]}-${nums.at(-1)} (a sequence: show ${nums[0]} to ${nums.at(-1)} in order)` : `${l.seq}.${nums.join('/')} (a sequence, in this order)`;
+        });
+        const example = g.items.find(r => !/\.\d+$/.test(r)) ?? g.items[0];
+        return [`${g.label}'s images (show one by writing <img src="${char}.TAGS">, with the tags that fit best from this list):`, ...text, `Example: <img src="${char}.${example}">`].join('\n');
+    }).join('\n\n');
+}
+
+/** The entry with its picture lines replaced by `block` (where the first one was). */
+export function composeEntry(text, pics, block) {
+    const lines = String(text).split('\n');
+    const drop = new Set();
+    for (const p of pics) for (let k = p.start; k <= p.end; k++) drop.add(k);
+    const out = [];
+    let placed = false;
+    lines.forEach((l, k) => {
+        if (drop.has(k)) { if (!placed) { out.push(block); placed = true; } return; }
+        out.push(l);
+    });
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Turns pictures + names into images and the new entry text. */
+export function buildEntry(text, pics, names, info) {
+    const images = pics.map((p, k) => {
+        const x = info?.[k];
+        const name = names[k];
+        const char = name.split('.')[0];
+        return { name, char, label: x?.char === char ? x.label : char, tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: p.url, orig: p.url };
+    });
+    return { images, newText: composeEntry(text, pics, listBlock(images)) };
+}
+
+/**
+ * Plans the conversion of one entry: the image list and the new text.
+ * @param {string} text
+ * @param {Set<string>} taken names already used (made unique across the bot)
+ */
+export function planEntry(text, taken = new Set()) {
+    const pics = findPictures(text);
+    if (pics.length < 2) return null;
+    const auto = autoNames(pics, taken);
+    const built = buildEntry(text, pics, auto.names, auto.info);
+    const hasSeq = auto.info.some(x => x.seq);
+    return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq, labeled: pics.some(p => p.label) };
+}
+
+/** The lorebooks of a character: its own and its additional ones. */
+async function characterBooks(char) {
+    const names = [];
+    if (char?.data?.extensions?.world) names.push(char.data.extensions.world);
+    try {
+        const wi = await import('/scripts/world-info.js');
+        const file = String(char.avatar ?? '').replace(/\.[^/.]+$/, '');
+        const extra = wi.world_info?.charLore?.find?.(e => e.name === file)?.extraBooks ?? [];
+        for (const n of extra) if (n && !names.includes(n)) names.push(n);
+    } catch { }
+    return names;
+}
+
+/** Scans the open bot's lorebooks: what would change. */
+export async function scanBot(char = getCurrentSTCharacter()) {
+    const c = ctx();
+    const books = [];
+    const taken = new Set((imageList(char)?.images ?? []).map(i => i.name));
+    for (const name of await characterBooks(char)) {
+        let data;
+        try { data = await c.loadWorldInfo(name); } catch { data = null; }
+        if (!data?.entries) continue;
+        const changes = [];
+        for (const [uid, e] of Object.entries(data.entries)) {
+            if (e?.disable) continue; // switched off (also: originals already converted)
+            const plan = planEntry(e?.content ?? '', taken);
+            if (plan) changes.push({ uid, comment: e.comment ?? '', before: e.content, ...plan });
+        }
+        books.push({ name, data, changes });
+    }
+    return books;
+}
+
+/* ------------------------------------------------------------------ */
+/* AI review: checks and improves the automatic names                   */
+/* ------------------------------------------------------------------ */
+const AI_SYSTEM = `You help convert picture lists in a roleplay bot's lorebook entries into short image tags.
+You get one entry: its ORIGINAL text with every picture replaced by a marker [#N], and the AUTOMATIC NAMES a script gave each picture.
+Check the automatic names and improve them:
+- Every #N gets exactly one name. Names are unique and look like character.tag.tag: lower case, words inside a tag joined with _, tags joined with dots, no spaces. Keep the character name first.
+- Pictures meant to be shown one after another (stages, steps, frames of one scene) are a sequence: same name, ending in .1, .2, .3 in their order.
+- Keep tags short but telling apart; drop words every picture of that character shares; use the entry's own words (any language).
+- Never drop or invent pictures.
+If something that matters is unclear (for example whether some pictures are a sequence or separate moods), ask up to 3 short questions instead.
+Reply with JSON only, either
+{"names": {"1": "kita.excited", "2": "kita.dancing.1"}, "notes": "one short sentence: what you changed"}
+or
+{"questions": ["…", "…"]}`;
+
+/** The entry as the AI sees it: links replaced by [#N]. */
+export function markedEntry(text, pics) {
+    const lines = String(text).split('\n');
+    pics.forEach((p, k) => { lines[p.end] = lines[p.end].replace(p.url, `[#${k + 1}]`); });
+    return lines.join('\n');
+}
+
+/** Reads the AI's reply: { names } (checked) or { questions }. */
+export function readReview(reply, count) {
+    const raw = String(reply ?? '');
+    const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
+    if (a < 0 || b < a) throw new Error('The AI didn\'t answer with JSON.');
+    let j;
+    try { j = JSON.parse(raw.slice(a, b + 1)); } catch { throw new Error('The AI\'s JSON couldn\'t be read.'); }
+    if (Array.isArray(j.questions) && j.questions.length && !j.names) return { questions: j.questions.map(String).slice(0, 3) };
+    const names = [];
+    const used = new Set();
+    for (let k = 1; k <= count; k++) {
+        const v = slugName(j.names?.[k] ?? j.names?.[`#${k}`]);
+        if (!v) throw new Error(`The AI gave no name for picture #${k}.`);
+        if (used.has(v)) throw new Error(`The AI used the name ${v} twice.`);
+        used.add(v);
+        names.push(v);
+    }
+    return { names, notes: String(j.notes ?? '') };
+}
+const slugName = (v) => {
+    const parts = String(v ?? '').trim().toLowerCase().split('.').map(slugTag).filter(Boolean);
+    return parts.length >= 2 ? parts.join('.') : '';
+};
+
+/**
+ * Asks the AI about one entry. `ask(questions)` shows its questions and
+ * returns the answers (or null to let it decide). Returns { names, notes }.
+ */
+export async function reviewEntry(ch, ask, signal) {
+    const lines = ch.names.map((n, k) => `#${k + 1} ${n}`).join('\n');
+    const messages = [
+        { role: 'system', content: AI_SYSTEM },
+        { role: 'user', content: `ENTRY "${ch.comment || 'untitled'}" (${ch.pics.length} pictures):\n${markedEntry(ch.before, ch.pics)}\n\nAUTOMATIC NAMES:\n${lines}` },
+    ];
+    const opts = { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal };
+    for (let round = 0; round < 5; round++) {
+        const reply = String(await sendRisuRequest(messages, 'assistant', opts) ?? '');
+        let r;
+        try { r = readReview(reply, ch.pics.length); }
+        catch (e) {
+            if (round >= 3) throw e;
+            messages.push({ role: 'assistant', content: reply }, { role: 'user', content: `${e.message} Reply again with JSON only, a name for every picture #1 to #${ch.pics.length}.` });
+            continue;
+        }
+        if (r.names) return r;
+        const answers = await ask(r.questions);
+        messages.push({ role: 'assistant', content: reply }, { role: 'user', content: answers ? `Answers:\n${answers.map((x, k) => `${k + 1}. ${x || '(no answer: decide yourself)'}`).join('\n')}\nNow give the names.` : 'Decide yourself; give the names now.' });
+    }
+    throw new Error('The AI kept asking; using the automatic names.');
+}
+
+/** Makes names unique across all entries (the AI only sees one entry at a time). */
+function uniqueAcross(namesPerEntry) {
+    const used = new Set();
+    return namesPerEntry.map(list => list.map(n => { let v = n, k = 1; while (used.has(v)) v = `${n}_${++k}`; used.add(v); return v; }));
+}
+
+/* ------------------------------------------------------------------ */
+/* The image list on the card                                          */
+/* ------------------------------------------------------------------ */
+export function imageList(char = getCurrentSTCharacter()) {
+    const v = char?.data?.extensions?.[IMAGE_KEY];
+    return v && Array.isArray(v.images) ? v : null;
+}
+
+async function saveImageList(list) {
+    const c = ctx();
+    if (typeof c.writeExtensionField !== 'function') throw new Error('This SillyTavern can\'t save extension data on characters.');
+    await c.writeExtensionField(c.characterId, IMAGE_KEY, list);
+    lookupCache = null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Downloading the pictures                                            */
+/* ------------------------------------------------------------------ */
+async function fetchImage(url) {
+    const tryOne = async (u) => {
+        const r = await fetch(u);
+        if (!r.ok) throw new Error(String(r.status));
+        const b = new Uint8Array(await r.arrayBuffer());
+        if (!b.length) throw new Error('empty');
+        return b;
+    };
+    try { return await tryOne(url); }
+    catch { return await tryOne('/proxy/' + url); } // SillyTavern's CORS proxy, if it's on
+}
+
+/** Downloads each picture to the SillyTavern server; keeps the link of those that fail. */
+async function downloadAll(images, onProgress) {
+    const byUrl = new Map();
+    for (const i of images) if (/^https?:/i.test(i.url)) (byUrl.get(i.url) ?? byUrl.set(i.url, []).get(i.url)).push(i);
+    const urls = [...byUrl.keys()];
+    let next = 0, done = 0;
+    const failed = [];
+    const worker = async () => {
+        while (next < urls.length) {
+            const u = urls[next++];
+            try {
+                const bytes = await fetchImage(u);
+                const local = await uploadAsset(bytes, (u.split('?')[0].split('.').pop() || 'png').toLowerCase());
+                for (const i of byUrl.get(u)) i.url = local;
+            } catch { failed.push(u); }
+            onProgress?.(++done, urls.length);
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, urls.length) }, worker));
+    return failed;
+}
+
+/* ------------------------------------------------------------------ */
+/* Showing <img src="name"> as the picture                             */
+/* ------------------------------------------------------------------ */
+let lookupCache = null; // { avatar, list, byName }
+function lookup() {
+    const char = getCurrentSTCharacter();
+    const list = imageList(char);
+    if (!char || !list || list.disabled) return null;
+    if (lookupCache?.avatar === char.avatar && lookupCache.list === list) return lookupCache;
+    const byName = new Map(list.images.map(i => [i.name.toLowerCase(), i]));
+    lookupCache = { avatar: char.avatar, list, byName };
+    return lookupCache;
+}
+
+function editDistance(a, b) {
+    if (a === b) return 0;
+    const m = a.length, n = b.length;
+    if (!m || !n) return m + n;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+        const cur = [i];
+        for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = cur;
+    }
+    return prev[n];
+}
+
+/**
+ * The picture for a name the AI wrote: the exact one, else the same
+ * character's picture whose tags overlap most (the AI often reorders or
+ * drops tags), else the nearest character name.
+ */
+export function resolveImage(name, images) {
+    const want = String(name ?? '').trim().toLowerCase().replace(/\s+/g, '_');
+    if (!want) return null;
+    const exact = images.find(i => i.name.toLowerCase() === want);
+    if (exact) return exact;
+    const [c0, ...rest] = want.split('.');
+    let pool = images.filter(i => i.char === c0);
+    if (!pool.length) {
+        const chars = [...new Set(images.map(i => i.char))];
+        const near = chars.map(ch => [ch, editDistance(ch, c0)]).sort((a, b) => a[1] - b[1])[0];
+        if (near && near[1] <= Math.max(1, Math.floor(near[0].length / 4))) pool = images.filter(i => i.char === near[0]);
+        else return null;
+    }
+    const tags = new Set(rest.flatMap(t => t.split(/[_-]/).concat(t)).filter(Boolean));
+    let best = null, bestScore = -1;
+    for (const i of pool) {
+        const it = new Set(i.tags.flatMap(t => t.split(/[_-]/).concat(t)));
+        let inter = 0;
+        for (const t of tags) if (it.has(t)) inter++;
+        const score = inter / (tags.size + it.size - inter || 1);
+        if (score > bestScore) { best = i; bestScore = score; }
+    }
+    return best;
+}
+
+let mediaAllowed = null;
+async function externalAllowed() {
+    try { mediaAllowed ??= (await import('/scripts/chats.js')).isExternalMediaAllowed; } catch { mediaAllowed = () => true; }
+    try { return !!mediaAllowed(); } catch { return true; }
+}
+
+/** Swaps the image tags inside one message for their pictures. */
+export async function fixImages(root) {
+    const L = lookup();
+    if (!L || getRisuData(getCurrentSTCharacter())) return 0; // RisuAI bots show their own assets
+    let n = 0;
+    for (const img of root.querySelectorAll?.('img') ?? []) {
+        if (img.dataset.risuImg) continue;
+        const raw = img.getAttribute('src') ?? '';
+        if (!raw || /^(?:[a-z]+:|\/|\.\/|#)/i.test(raw)) continue;
+        const hit = L.byName.get(raw.toLowerCase()) ?? resolveImage(raw, L.list.images);
+        img.dataset.risuImg = raw;
+        if (!hit) { img.alt = raw; img.title = `No picture named “${raw}”`; continue; }
+        if (/^https?:/i.test(hit.url) && !(await externalAllowed())) { img.alt = raw; img.title = 'External media is blocked for this character in SillyTavern\'s settings'; continue; }
+        img.src = hit.url;
+        img.title = hit.name;
+        img.classList.add('risu-imgtag');
+        n++;
+    }
+    return n;
+}
+
+let observer = null;
+export function installImageTags() {
+    const chat = document.getElementById('chat');
+    if (!chat || observer) return;
+    let pending = new Set();
+    let timer = null;
+    const flush = () => { timer = null; const list = [...pending]; pending = new Set(); for (const el of list) if (el.isConnected) fixImages(el); };
+    observer = new MutationObserver((records) => {
+        if (!lookup()) return;
+        for (const r of records) {
+            const t = r.target?.closest?.('.mes_text') ?? (r.target?.querySelector ? r.target : null);
+            if (t) pending.add(t);
+        }
+        if (pending.size && !timer) timer = setTimeout(flush, 30);
+    });
+    observer.observe(chat, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+    const c = ctx();
+    c.eventSource.on(c.eventTypes.CHAT_CHANGED, () => { lookupCache = null; setTimeout(() => fixImages(chat), 50); });
+}
+
+/* ------------------------------------------------------------------ */
+/* The window                                                          */
+/* ------------------------------------------------------------------ */
+export async function openImageTags() {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    if (!char) { toast()?.info('Open a chat with the bot first.'); return; }
+    if (getRisuData(char)) { toast()?.info('This is a RisuAI bot: it already shows its images by name. This tool is for SillyTavern bots that list picture links in their lorebook.'); return; }
+    const list = imageList(char);
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3><i class="fa-solid fa-images"></i> Image tags for ${esc(char.name)}</h3>
+<p>For SillyTavern bots whose lorebook lists pictures as <b>Tags: …</b> lines with a link under each. Those lists are replaced by short ones the AI can use: <code>&lt;img src="kita.excited.happy"&gt;</code>, and the extension shows that tag as the picture. Nothing else about the bot changes; the original lorebook is kept as a copy.</p>
+${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</b> pictures${list.images.some(i => /^https?:/i.test(i.url)) ? ` (${list.images.filter(i => /^https?:/i.test(i.url)).length} still as links)` : ', all saved on your server'}${list.disabled ? ', <b>turned off</b>' : ''}.</p>` : ''}
+<div class="risu-imgtags-actions">
+  <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
+  ${list ? `<div class="menu_button menu_button_icon" data-act="download"><i class="fa-solid fa-download"></i><span>Download linked pictures</span></div>
+  <div class="menu_button menu_button_icon" data-act="export"><i class="fa-solid fa-file-export"></i><span>Export pack</span></div>
+  <div class="menu_button menu_button_icon" data-act="toggle"><i class="fa-solid fa-power-off"></i><span>${list.disabled ? 'Turn on' : 'Turn off'}</span></div>
+  <div class="menu_button menu_button_icon" data-act="restore"><i class="fa-solid fa-rotate-left"></i><span>Restore original lorebook</span></div>` : ''}
+  <div class="menu_button menu_button_icon" data-act="import"><i class="fa-solid fa-file-import"></i><span>Import pack</span></div>
+</div>
+<small>A pack holds the converted lorebook entries, the picture list and the pictures, so others can use the bot without converting it themselves.</small>`;
+    let chosen = null;
+    box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
+    await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
+    const run = { scan: convertFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    if (run) {
+        try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
+    }
+}
+
+const GUIDE_SYSTEM = `You rewrite the part of a roleplay bot's instructions that tells the AI how to show pictures.
+The pictures used to be links listed in lorebook entries. Now each character's entry has a short list of image names instead, like the EXAMPLE LIST below, and a picture is shown by writing <img src="character.tags"> with a name from such a list (the closest tags are fine; sequences are shown in their order).
+Rewrite the INSTRUCTIONS so they use the new way: say how to write a picture and how to choose it from the lists; remove anything about links or URLs. Keep everything else as it is (when and how often to show pictures, where to put them, the bot's rules and style, its language and its macros such as {{char}} or {{user}}).
+Reply with the new instructions only, no comments.`;
+
+const DEFAULT_GUIDE = 'To show a picture, write <img src="NAME"> with a name from the character\'s image list in the lorebook (character.tags: pick the tags that fit best). For a sequence (names ending in .1, .2 …), show its pictures in order across your replies. Never write picture links.';
+
+/** Entries that look like they tell the AI how to show pictures (for the guideline picker). */
+function looksLikeGuide(text) {
+    return /<img|!\[|https?:\/\/|\bimage|\bpicture|\bphoto|이미지|사진|画像/i.test(text) && findPictures(text).length < 2;
+}
+
+/** The AI's version of the image instructions. */
+async function rewriteGuide(text, exampleList, signal) {
+    const reply = await sendRisuRequest([
+        { role: 'system', content: GUIDE_SYSTEM },
+        { role: 'user', content: `EXAMPLE LIST:\n${exampleList}\n\nINSTRUCTIONS:\n${text}` },
+    ], 'assistant', { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal });
+    return String(reply ?? '').replace(/^```\w*\n?|```\s*$/g, '').trim();
+}
+
+/** The window for choosing what to convert: entries with pictures and the image instructions. */
+async function chooseWork(books, changes) {
+    const c = ctx();
+    const all = books.flatMap(b => Object.entries(b.data.entries).filter(([, e]) => !e?.disable).map(([uid, e]) => ({ book: b.name, uid, e })));
+    const guessGuide = all.filter(x => !changes.some(ch => ch.book === x.book && ch.uid === x.uid) && looksLikeGuide(x.e.content ?? ''));
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3>Choose what to convert</h3>
+<p>${changes.length} entr${changes.length === 1 ? 'y has' : 'ies have'} picture lists (${changes.reduce((n, ch) => n + ch.pics.length, 0)} pictures), out of ${all.length} entries.</p>
+<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-it-filter" placeholder="Search entries (name, text)…">
+  <div class="menu_button risu-it-all">Select shown</div><div class="menu_button risu-it-none">Clear shown</div></div>
+<div class="risu-it-count"></div>
+<div class="risu-it-list"></div>
+<h4>Image instructions</h4>
+<p><small>The part of the bot that tells the AI how to show pictures (usually one lorebook entry) needs to use the new tags too. Pick it here; the AI rewrites it and you compare before saving. Or add a short new instruction entry instead.</small></p>
+<input type="search" class="text_pole risu-it-gfilter" placeholder="Search all ${all.length} entries for the instructions…">
+<div class="risu-it-glist"></div>
+<label class="checkbox_label"><input type="checkbox" class="risu-it-gnew" ${guessGuide.length ? '' : 'checked'}><span>Add a short instruction entry (always on) explaining the image tags</span></label>
+<h4>Options</h4>
+<label class="checkbox_label"><input type="checkbox" class="risu-imgtags-dl" checked><span>Download the pictures to your SillyTavern server (they keep working if the links go away, and packs can carry them)</span></label>
+<label>AI review of the names: <select class="text_pole risu-imgtags-ai">
+  <option value="none">No, use the automatic names</option>
+  <option value="tricky" selected>Chosen entries with sequences or doubles</option>
+  <option value="all">All chosen entries</option>
+</select></label>
+<small>Converted entries are copies: the original entry is switched off, not changed, and “Restore original lorebook” switches it back on.</small>`;
+    const picked = new Set(changes.map((_, k) => k));
+    const listEl = box.querySelector('.risu-it-list');
+    const count = box.querySelector('.risu-it-count');
+    const shown = () => [...listEl.querySelectorAll('.risu-it-row')].filter(r => r.style.display !== 'none');
+    const sum = () => {
+        const sel = changes.filter((_, k) => picked.has(k));
+        count.textContent = `${sel.length} chosen · ${sel.reduce((n, ch) => n + ch.pics.length, 0)} pictures · about ${sel.reduce((n, ch) => n + estTok(ch.before), 0).toLocaleString()} → ${sel.reduce((n, ch) => n + estTok(ch.newText), 0).toLocaleString()} tokens`;
+    };
+    listEl.innerHTML = changes.map((ch, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${ch.comment} ${ch.book} ${ch.before.slice(0, 400)}`.toLowerCase())}"><input type="checkbox" checked><span>${esc(ch.comment || '(no name)')}</span><small>${ch.pics.length} pictures${ch.hasSeq ? ' · sequences' : ''}${ch.unclear.length ? ' · doubles' : ''}</small></label>`).join('');
+    listEl.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', () => { const k = Number(cb.closest('.risu-it-row').dataset.k); cb.checked ? picked.add(k) : picked.delete(k); sum(); }));
+    box.querySelector('.risu-it-filter').addEventListener('input', (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        listEl.querySelectorAll('.risu-it-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; });
+    });
+    const setShown = (on) => { for (const r of shown()) { const cb = r.querySelector('input'); cb.checked = on; on ? picked.add(Number(r.dataset.k)) : picked.delete(Number(r.dataset.k)); } sum(); };
+    box.querySelector('.risu-it-all').addEventListener('click', () => setShown(true));
+    box.querySelector('.risu-it-none').addEventListener('click', () => setShown(false));
+    // instructions picker: suggestions first, a search over everything
+    const gPicked = new Set();
+    const gList = box.querySelector('.risu-it-glist');
+    const gRow = (x) => `<label class="checkbox_label risu-it-row" data-id="${all.indexOf(x)}"><input type="checkbox" ${gPicked.has(String(all.indexOf(x))) ? 'checked' : ''}><span>${esc(x.e.comment || '(no name)')}</span><small>${esc(x.book)} · ${esc(String(x.e.content ?? '').slice(0, 80))}</small></label>`;
+    const drawG = (q) => {
+        const hits = q ? all.filter(x => `${x.e.comment ?? ''} ${x.e.content ?? ''}`.toLowerCase().includes(q)).slice(0, 40) : guessGuide.slice(0, 15);
+        gList.innerHTML = hits.length ? hits.map(gRow).join('') : `<small>${q ? 'No entry matches.' : 'No entry looks like image instructions; search for one, or add the short entry below.'}</small>`;
+        gList.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', () => { const id = cb.closest('.risu-it-row').dataset.id; cb.checked ? gPicked.add(id) : gPicked.delete(id); }));
+    };
+    box.querySelector('.risu-it-gfilter').addEventListener('input', (e) => drawG(e.target.value.trim().toLowerCase()));
+    drawG('');
+    sum();
+    const ok = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Continue', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true });
+    if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return null;
+    return {
+        chosen: changes.filter((_, k) => picked.has(k)),
+        guides: [...gPicked].map(id => all[Number(id)]).filter(Boolean),
+        newGuide: box.querySelector('.risu-it-gnew').checked,
+        download: box.querySelector('.risu-imgtags-dl').checked,
+        aiMode: box.querySelector('.risu-imgtags-ai').value,
+    };
+}
+
+/** A copy of an entry with new text, placed right after the original; the original is switched off. */
+function copyEntry(data, uid, content, suffix = 'image tags') {
+    const orig = data.entries[uid];
+    const ids = Object.keys(data.entries).map(Number).filter(Number.isFinite);
+    const nid = (ids.length ? Math.max(...ids) : 0) + 1;
+    const copy = structuredClone(orig);
+    copy.uid = nid;
+    copy.comment = `${orig.comment || 'entry'} (${suffix})`;
+    copy.content = content;
+    copy.disable = false;
+    data.entries[nid] = copy;
+    orig.disable = true;
+    return nid;
+}
+
+async function convertFlow() {
+    const c = ctx();
+    const books = await scanBot();
+    const changes = books.flatMap(b => b.changes.map(ch => ({ ...ch, book: b.name })));
+    if (!changes.length) { toast()?.info(books.length ? 'No "Tags: … / link" lists found in this bot\'s lorebooks (switched-off entries are skipped).' : 'This bot has no lorebook linked.', 'Image tags'); return; }
+    const work = await chooseWork(books, changes);
+    if (!work || (!work.chosen.length && !work.guides.length && !work.newGuide)) return;
+    const { chosen } = work;
+    // AI review of the names
+    const tricky = chosen.filter(ch => ch.hasSeq || ch.labeled || ch.unclear.length);
+    const toReview = work.aiMode === 'all' ? chosen : work.aiMode === 'tricky' ? tricky : [];
+    let reviewed = [];
+    if (toReview.length) { reviewed = await reviewAll(toReview); if (!reviewed) return; }
+    // names unique across entries, then the texts
+    const fixed = uniqueAcross(chosen.map(ch => ch.names));
+    const rebuild = () => chosen.forEach((ch, k) => { const b = buildEntry(ch.before, ch.pics, ch.names, ch.info); ch.images = b.images; ch.newText = b.newText; void k; });
+    chosen.forEach((ch, k) => { ch.names = fixed[k]; });
+    rebuild();
+    // the image instructions, rewritten by the AI
+    const example = chosen[0] ? listBlock(chosen[0].images).slice(0, 2500) : '';
+    const guides = [];
+    if (work.guides.length) {
+        const t = toast()?.info('Rewriting the image instructions…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+        try {
+            for (const g of work.guides) {
+                try { guides.push({ ...g, before: g.e.content ?? '', after: await rewriteGuide(g.e.content ?? '', example) }); }
+                catch (e) { guides.push({ ...g, before: g.e.content ?? '', error: e?.message ?? String(e) }); }
+            }
+        } finally { if (t) toast()?.clear(t); }
+    }
+    if (!(await compareAndChoose(reviewed, guides))) return;
+    // the AI review choices may have changed names: unique again, rebuild
+    const fixed2 = uniqueAcross(chosen.map(ch => ch.names));
+    chosen.forEach((ch, k) => { ch.names = fixed2[k]; });
+    rebuild();
+    const images = chosen.flatMap(ch => ch.images);
+    const t = toast()?.info('Working…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+    const say = (m) => t?.find?.('.toast-message').text(m);
+    try {
+        const list = imageList() ?? { version: 2, images: [], converted: [] };
+        list.converted ??= [];
+        let failed = [];
+        if (work.download && images.length) failed = await downloadAll(images, (i, n) => say(`Downloading pictures ${i}/${n}`));
+        say('Saving the lorebook…');
+        const touched = new Set();
+        for (const ch of chosen) {
+            const b = books.find(x => x.name === ch.book);
+            const copy = copyEntry(b.data, ch.uid, ch.newText);
+            list.converted.push({ book: ch.book, uid: Number(ch.uid), copy });
+            touched.add(b);
+        }
+        for (const g of guides.filter(g => g.use && g.after)) {
+            const b = books.find(x => x.name === g.book);
+            const copy = copyEntry(b.data, g.uid, g.after, 'image tags instructions');
+            list.converted.push({ book: g.book, uid: Number(g.uid), copy });
+            touched.add(b);
+        }
+        if (work.newGuide && books[0]) {
+            const b = books[0];
+            const ids = Object.keys(b.data.entries).map(Number).filter(Number.isFinite);
+            const nid = (ids.length ? Math.max(...ids) : 0) + 1;
+            b.data.entries[nid] = { uid: nid, key: [], keysecondary: [], comment: 'Image tags (how to show pictures)', content: DEFAULT_GUIDE, constant: true, selective: false, order: 100, position: 0, disable: false, displayIndex: nid, addMemo: true, depth: 4, probability: 100, useProbability: false };
+            list.converted.push({ book: b.name, uid: null, copy: nid });
+            touched.add(b);
+        }
+        for (const b of touched) {
+            await c.saveWorldInfo(b.name, b.data, true);
+            try { c.reloadWorldInfoEditor?.(b.name); } catch { }
+        }
+        list.images.push(...images);
+        list.disabled = false;
+        list.at = Date.now();
+        await saveImageList(list);
+        await c.updateWorldInfoList?.();
+        if (t) toast()?.clear(t);
+        fixImages(document.getElementById('chat'));
+        const msg = `Converted ${images.length} pictures in ${chosen.length} entries${guides.some(g => g.use && g.after) ? ', and the image instructions' : ''}. The originals are switched off, not deleted.`;
+        if (failed.length) toast()?.warning(`${msg} ${failed.length} picture(s) couldn't be downloaded and stay as links (try “Download linked pictures” later; if none download, turn on enableCorsProxy in SillyTavern's config.yaml).`, 'Image tags', { timeOut: 15000 });
+        else toast()?.success(msg, 'Image tags');
+    } catch (e) {
+        if (t) toast()?.clear(t);
+        throw e;
+    }
+}
+
+/** Runs the AI review over the entries, one at a time. Returns the reviewed ones, or null if stopped. */
+async function reviewAll(list) {
+    const c = ctx();
+    const controller = new AbortController();
+    const t = toast()?.info('Starting…', 'AI review', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false, closeButton: true, onHidden: () => controller.abort() });
+    const out = [];
+    try {
+        for (let k = 0; k < list.length; k++) {
+            if (controller.signal.aborted) return null;
+            const ch = list[k];
+            t?.find?.('.toast-message').text(`Reviewing ${k + 1}/${list.length}: ${ch.comment || 'entry'} (close this to stop)`);
+            try {
+                const r = await reviewEntry(ch, async (questions) => askQuestions(ch, questions), controller.signal);
+                out.push({ ch, ai: r });
+            } catch (e) {
+                if (controller.signal.aborted) return null;
+                out.push({ ch, error: e?.message ?? String(e) });
+            }
+        }
+    } finally {
+        if (t) toast()?.clear(t);
+    }
+    void c;
+    return out;
+}
+
+/** Shows the AI's questions about one entry; returns the answers or null. */
+async function askQuestions(ch, questions) {
+    const c = ctx();
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3>The AI asks about “${esc(ch.comment || 'entry')}”</h3>${questions.map((q, k) => `<p><b>${k + 1}.</b> ${esc(q)}</p><textarea class="text_pole" rows="2" data-k="${k}" placeholder="Your answer (empty: let it decide)"></textarea>`).join('')}`;
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Answer', cancelButton: 'Let it decide', wide: true });
+    if (r !== c.POPUP_RESULT.AFFIRMATIVE) return null;
+    return [...box.querySelectorAll('textarea')].map(x => x.value.trim());
+}
+
+/** Before / automatic / AI side by side; the choice per entry goes into ch.names, the instructions get .use. */
+async function compareAndChoose(reviewed, guides = []) {
+    const c = ctx();
+    if (!reviewed.length && !guides.length) return true;
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    const block = (ch, names) => listBlock(buildEntry(ch.before, ch.pics, names, ch.info).images);
+    box.innerHTML = `<h3>Compare and choose</h3><p>Nothing is saved until you press Convert.</p>
+${reviewed.map(({ ch, ai, error }, k) => `<div class="risu-imgtags-review">
+  <b>${esc(ch.comment || 'entry')}</b> <small>(${ch.pics.length} pictures, ${esc(ch.book)})</small>
+  ${error ? `<p class="risu-imgtags-err">The AI review failed: ${esc(error)}. The automatic names are used.</p>` : ''}
+  <div class="risu-imgtags-cmp3">
+    <div><b>Original</b><pre>${esc(ch.before.slice(0, 1200))}${ch.before.length > 1200 ? '\n…' : ''}</pre></div>
+    <div><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="auto" ${error ? 'checked' : ''}><b>Automatic</b></label><pre>${esc(block(ch, ch.names))}</pre></div>
+    ${ai ? `<div><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="ai" checked><b>AI</b></label>${ai.notes ? `<small>${esc(ai.notes)}</small>` : ''}<pre>${esc(block(ch, ai.names))}</pre></div>` : ''}
+  </div>
+</div>`).join('')}
+${guides.map((g, k) => `<div class="risu-imgtags-review">
+  <b>Image instructions: ${esc(g.e.comment || 'entry')}</b> <small>(${esc(g.book)})</small>
+  ${g.error ? `<p class="risu-imgtags-err">The AI couldn't rewrite it: ${esc(g.error)}. It stays as it is.</p>` : `<label class="checkbox_label"><input type="checkbox" class="risu-guide-use" data-k="${k}" checked><span>Use the new version (the old entry is switched off, not changed)</span></label>`}
+  <div class="risu-imgtags-cmp">
+    <div><b>Before</b><pre>${esc(g.before.slice(0, 3000))}</pre></div>
+    ${g.after ? `<div><b>After</b><textarea class="text_pole risu-guide-text" data-k="${k}" rows="10">${esc(g.after)}</textarea></div>` : ''}
+  </div>
+</div>`).join('')}`;
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Convert', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true });
+    if (r !== c.POPUP_RESULT.AFFIRMATIVE) return false;
+    reviewed.forEach(({ ch, ai }, k) => {
+        const pick = box.querySelector(`input[name="risu-pick-${k}"]:checked`)?.value;
+        if (pick === 'ai' && ai) ch.names = ai.names;
+    });
+    guides.forEach((g, k) => {
+        g.use = !!box.querySelector(`.risu-guide-use[data-k="${k}"]`)?.checked;
+        const edited = box.querySelector(`.risu-guide-text[data-k="${k}"]`)?.value;
+        if (edited != null) g.after = edited.trim();
+    });
+    return true;
+}
+
+async function downloadFlow() {
+    const list = imageList();
+    if (!list) return;
+    const t = toast()?.info('Downloading…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+    const failed = await downloadAll(list.images, (i, n) => t?.find?.('.toast-message').text(`Downloading pictures ${i}/${n}`));
+    await saveImageList({ ...list, images: list.images });
+    if (t) toast()?.clear(t);
+    lookupCache = null;
+    if (failed.length) toast()?.warning(`${failed.length} picture(s) couldn't be downloaded and stay as links.`, 'Image tags');
+    else toast()?.success('All pictures are on your server now.', 'Image tags');
+}
+
+async function toggleFlow() {
+    const list = imageList();
+    if (!list) return;
+    await saveImageList({ ...list, disabled: !list.disabled });
+    toast()?.info(list.disabled ? 'Image tags are on again.' : 'Image tags are off for this bot (the converted lorebook stays).', 'Image tags');
+    ctx().reloadCurrentChat?.();
+}
+
+async function restoreFlow() {
+    const c = ctx();
+    const list = imageList();
+    if (!list) return;
+    const ok = await c.callGenericPopup('<h3>Restore the original lorebook?</h3><p>The converted copies are removed and the original entries are switched back on. Image tags are turned off. Downloaded pictures stay on your server (Clean up can remove them later); you can convert again any time.</p>', c.POPUP_TYPE.CONFIRM, '', { okButton: 'Restore', cancelButton: 'Cancel' });
+    if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    const byBook = new Map();
+    for (const x of list.converted ?? []) (byBook.get(x.book) ?? byBook.set(x.book, []).get(x.book)).push(x);
+    for (const [name, items] of byBook) {
+        const data = await c.loadWorldInfo(name);
+        if (!data?.entries) continue;
+        for (const x of items) {
+            delete data.entries[x.copy];
+            if (x.uid != null && data.entries[x.uid]) data.entries[x.uid].disable = false;
+        }
+        await c.saveWorldInfo(name, data, true);
+        try { c.reloadWorldInfoEditor?.(name); } catch { }
+    }
+    // older conversions (before copies): a whole-book copy was kept
+    for (const [name, copy] of Object.entries(list.backups ?? {})) {
+        const data = await c.loadWorldInfo(copy);
+        if (data?.entries) await c.saveWorldInfo(name, data, true);
+    }
+    await saveImageList({ ...list, images: [], converted: [], backups: {}, disabled: true });
+    await c.updateWorldInfoList?.();
+    toast()?.success('The original entries are back.', 'Image tags');
+}
+
+/* ------------------------------------------------------------------ */
+/* Packs: converted entries + picture list + pictures, to share        */
+/* ------------------------------------------------------------------ */
+/** Builds the pack's bytes (exportPack downloads them). */
+async function packBytes(onProgress) {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    const list = imageList(char);
+    if (!list) return null;
+    const files = [];
+    const seen = new Map();
+    const manifest = { kind: 'risucompat-image-tags', version: 2, bot: char.name, images: [], books: {}, converted: list.converted ?? [] };
+    let i = 0;
+    for (const img of list.images) {
+        onProgress?.(++i, list.images.length);
+        let file = '';
+        if (!/^https?:/i.test(img.url)) {
+            file = seen.get(img.url) ?? '';
+            if (!file) {
+                try {
+                    const r = await fetch(img.url);
+                    if (r.ok) {
+                        file = `images/${seen.size + 1}.${(img.url.split('.').pop() || 'png').toLowerCase()}`;
+                        files.push([file, new Uint8Array(await r.arrayBuffer())]);
+                        seen.set(img.url, file);
+                    }
+                } catch { }
+            }
+        }
+        manifest.images.push({ name: img.name, char: img.char, tags: img.tags, orig: img.orig, file });
+    }
+    for (const name of await characterBooks(char)) {
+        try { const d = await c.loadWorldInfo(name); if (d?.entries) manifest.books[name] = d; } catch { }
+    }
+    files.unshift(['manifest.json', new TextEncoder().encode(JSON.stringify(manifest))]);
+    return zipStore(files);
+}
+
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow() };
+
+async function exportPack() {
+    const char = getCurrentSTCharacter();
+    if (!imageList(char)) return;
+    const t = toast()?.info('Packing…', 'Image tags', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+    let bytes;
+    try { bytes = await packBytes((i, n) => t?.find?.('.toast-message').text(`Packing pictures ${i}/${n}`)); }
+    finally { if (t) toast()?.clear(t); }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${String(char.name).replace(/[\\/:*?"<>|]/g, '_')} image tags.zip`;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast()?.success(`Saved ${a.download} (${(bytes.length / 1048576).toFixed(1)} MB).`, 'Image tags');
+}
+
+function pickFile() {
+    return new Promise((res) => {
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        inp.accept = '.zip,application/zip';
+        inp.onchange = () => res(inp.files?.[0] ?? null);
+        inp.click();
+    });
+}
+
+/** Applies a pack to the open bot: lorebook entries, pictures, list. */
+export async function applyPack(bytes) {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    if (!isZip(bytes)) throw new Error('That isn\'t an image tags pack (.zip).');
+    const entries = await unzip(bytes);
+    const raw = entries.get('manifest.json');
+    if (!raw) throw new Error('No manifest.json in the pack.');
+    const m = JSON.parse(new TextDecoder().decode(raw));
+    if (m.kind !== 'risucompat-image-tags') throw new Error('That isn\'t an image tags pack.');
+    const list = imageList(char) ?? { version: 1, images: [], backups: {} };
+    const names = c.getWorldInfoNames?.() ?? [];
+    // lorebooks: the bot's own ones get the converted entries (a copy of each is kept)
+    const mine = await characterBooks(char);
+    for (const [name, data] of Object.entries(m.books ?? {})) {
+        const target = mine.includes(name) ? name : (mine.length === 1 && Object.keys(m.books).length === 1 ? mine[0] : name);
+        if (names.includes(target)) {
+            const copy = `${target} (before image tags)`;
+            if (!list.backups[target] && !names.includes(copy)) { const old = await c.loadWorldInfo(target); if (old?.entries) await c.saveWorldInfo(copy, old, true); }
+            list.backups[target] ??= copy;
+        }
+        await c.saveWorldInfo(target, data, true);
+    }
+    // pictures
+    const urls = new Map();
+    let i = 0;
+    for (const img of m.images ?? []) {
+        if (img.file && entries.has(img.file) && !urls.has(img.file)) {
+            try { urls.set(img.file, await uploadAsset(entries.get(img.file), img.file.split('.').pop())); } catch { }
+        }
+        i++;
+    }
+    const have = new Set(list.images.map(x => x.name));
+    for (const img of m.images ?? []) {
+        if (have.has(img.name)) continue;
+        list.images.push({ name: img.name, char: img.char, tags: img.tags ?? [], orig: img.orig, url: urls.get(img.file) ?? img.orig });
+    }
+    list.converted = [...(list.converted ?? []), ...(m.converted ?? [])];
+    list.disabled = false;
+    list.at = Date.now();
+    await saveImageList(list);
+    await c.updateWorldInfoList?.();
+    return { images: list.images.length, books: Object.keys(m.books ?? {}).length };
+}
+
+async function importPack() {
+    const f = await pickFile();
+    if (!f) return;
+    const r = await applyPack(new Uint8Array(await f.arrayBuffer()));
+    toast()?.success(`Applied: ${r.images} pictures, ${r.books} lorebook(s).`, 'Image tags');
+    fixImages(document.getElementById('chat'));
+}

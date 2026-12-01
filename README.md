@@ -393,6 +393,54 @@ plain http (for example on a phone on your home network). If the browser
 still blocks copying, the report text opens under the buttons, ready to
 select.
 
+## Image tags for SillyTavern bots
+
+Some SillyTavern bots (not RisuAI ones) list their pictures in lorebook
+entries as `Tags: …` lines with a link under each, often thousands of tokens
+per character. **Image tags** (RisuAI hub, This bot) finds those lists in the
+bot's lorebooks and replaces each with a short one: the character, the
+available tag sets and an example such as `<img src="kita.excited.very_happy">`.
+Lines like `step 1`, `stage 2` with a link under them belong to the `Tags:`
+line above them, and numbered ones become a **sequence**
+(`kita.dancing.step.1` … `.4`, listed once as
+`dancing.step.1-4 (a sequence: show 1 to 4 in order)`); so do links in a row
+with the same tags. When a reply contains such a tag, the extension shows
+the picture. The AI
+doesn't have to get it exactly right: reordered or missing tags pick the
+picture with the most tags in common, and a slightly misspelled character
+name still finds that character.
+
+**AI review** (optional, before saving): the bot assistant's connection gets
+each chosen entry with its links replaced by numbers (#1, #2 …) and the
+automatic names, checks them, groups sequences, shortens tags and can ask you
+up to three questions where it's unsure. You then compare the original, the
+automatic list and the AI's list for each entry and pick one. By default only
+entries with sequences or doubles are reviewed, which keeps the tokens down;
+plain emotion lists convert automatically.
+
+You **choose the entries** first: a searchable list of every entry with a
+picture list (select all shown / clear shown, with the picture and token
+counts of what's chosen), so a bot with thousands of entries can be done in
+parts. The same window has an **Image instructions** picker: suggestions for
+the entry that tells the AI how to show pictures, plus a search over all
+entries. The AI rewrites the chosen instructions for the new tags (keeping
+everything else, macros included) and you compare and can edit the result;
+or tick “Add a short instruction entry” for a ready-made always-on one.
+
+Nothing else about the bot changes: SillyTavern formats its messages and
+runs its macros as before. **Originals are never written over:** each
+converted entry is a copy (“… (image tags)”) placed in the same lorebook with
+the new text, and the original entry is switched off. **Restore original
+lorebook** removes the copies and switches the originals back on. The pictures can be downloaded to your
+SillyTavern server (recommended: they keep working if the links die); if a
+site doesn't allow it, turn on `enableCorsProxy` in SillyTavern's config.yaml
+and use **Download linked pictures**. Links that stay links follow
+SillyTavern's external media setting.
+
+**Export pack** saves the converted lorebook entries, the picture list and
+the pictures in one .zip; **Import pack** applies it to the same bot on
+another SillyTavern, so only one person has to convert it.
+
 ## Exporting a bot
 
 **Export** in the RisuAI hub saves the open bot as a RisuAI **.charx** file,

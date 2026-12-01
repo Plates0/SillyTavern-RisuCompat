@@ -84,7 +84,7 @@ async function init() {
     on(E.CHARACTER_EDITED, () => { markDirty(); renderCharacterPanel(); });
     on(E.SETTINGS_UPDATED, () => markDirty());
     for (const ev of [E.CONNECTION_PROFILE_CREATED, E.CONNECTION_PROFILE_DELETED, E.CONNECTION_PROFILE_UPDATED, E.EXTENSION_SETTINGS_LOADED]) on(ev, renderAuxPanel);
-    on(E.APP_READY, () => { addImportButton(); addWandMenu(); updateToggleButton(); installStyleResets(); if (froze) setTimeout(showFreezeNotice, 500); });
+    on(E.APP_READY, () => { addImportButton(); addWandMenu(); updateToggleButton(); installStyleResets(); import('./st/imagetags.js').then(m => m.installImageTags()).catch(e => console.warn('[RisuCompat] image tags', e)); if (froze) setTimeout(showFreezeNotice, 500); });
 
     startPerfObserver();
     installRequestCounter();
