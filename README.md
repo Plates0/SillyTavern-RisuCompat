@@ -463,7 +463,9 @@ parts. Entries in a format the detection doesn't know can be added by hand
 switched-on entry with links, most picture links first, with filters for
 "only entries with links" and "only picture links", a search, **Select shown**
 / **Clear shown**, and **Show** to read an entry right there with its links
-highlighted, so you don't need the lorebook open). In a picked entry every
+highlighted, so you don't need the lorebook open; the list scrolls and shows
+200 at a time with **Show more** / **Show all**, and Select shown takes every
+match, also the ones further down). In a picked entry every
 link counts as a picture, and its tags come from the text next to it (on the
 same line, a markdown/HTML alt text, or a short line just above); the
 character name comes from the entry's name. Those entries always get the AI

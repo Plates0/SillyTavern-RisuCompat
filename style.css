@@ -618,7 +618,7 @@ img.risu-imgtag { max-width: 100%; height: auto; }
 .risu-imgtags input[type="search"] { width: 100%; box-sizing: border-box; }
 .risu-imgtags-bar input[type="search"] { width: auto; }
 .risu-it-count { font-size: .85em; opacity: .8; margin: 4px 0; }
-.risu-it-list, .risu-it-glist { max-height: 35vh; overflow-y: auto; border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 6px; padding: 2px 6px; margin-bottom: 6px; }
+.risu-it-list, .risu-it-glist, .risu-it-mlist { max-height: 35vh; overflow-y: auto; border: 1px solid var(--SmartThemeBorderColor, #555); border-radius: 6px; padding: 2px 6px; margin-bottom: 6px; }
 .risu-imgtags .risu-it-row { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; margin: 0; }
 .risu-imgtags .risu-it-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .risu-imgtags .risu-it-row small { opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
@@ -653,3 +653,5 @@ body:has(#risu-compat-busy) .risu-progress-pill, body:has(#risu-request-pill) .r
 .risu-it-preview { flex-basis: 100%; }
 .risu-it-preview pre { max-height: 240px; overflow: auto; white-space: pre-wrap; font-size: 0.85em; margin: 2px 0 6px; }
 .risu-it-preview mark { background: rgba(255, 200, 0, 0.35); color: inherit; }
+.risu-it-mlist { max-height: 55vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.risu-it-mmore { display: flex; gap: 6px; justify-content: center; padding: 6px 0; }

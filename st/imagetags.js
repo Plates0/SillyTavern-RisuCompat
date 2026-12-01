@@ -1491,7 +1491,7 @@ async function chooseWork(books, changes) {
 <details class="risu-it-more" ${changes.length ? '' : 'open'}><summary><b>Not found automatically? Pick other entries</b></summary>
 <p><small>For picture lists in another format. Every link in a picked entry counts as a picture, and the text next to it (or the short line above it) becomes its tags. These entries always get the AI review (unless it's off), and you see them in the comparison before anything is saved.</small></p>
 <div class="risu-imgtags-bar"><input type="search" class="text_pole risu-it-mfilter" placeholder="Search the other entries (name, text)…">
-  <div class="menu_button risu-it-mall">Select shown</div><div class="menu_button risu-it-mnone">Clear shown</div></div>
+  <div class="menu_button risu-it-mall" title="Every entry that matches, also the ones further down">Select shown</div><div class="menu_button risu-it-mnone">Clear shown</div></div>
 <label class="checkbox_label"><input type="checkbox" class="risu-it-monly" checked><span>Only entries with links (<span class="risu-it-mtotal"></span>)</span></label>
 <label class="checkbox_label"><input type="checkbox" class="risu-it-mpics"><span>Only picture links (a picture file ending, a picture host, or an img tag)</span></label>
 <div class="risu-it-mcount"><small></small></div>
@@ -1554,30 +1554,56 @@ async function chooseWork(books, changes) {
     // the entry's text, links marked, so you can tell without opening the lorebook
     const preview = (x) => esc(String(x.e.content ?? '').slice(0, 4000)).replace(/https?:\/\/[^\s<>"'`)\]&]+/g, (u) => `<mark>${u}</mark>`) + (String(x.e.content ?? '').length > 4000 ? '\n…' : '');
     let shownM = [];
-    const drawM = () => {
-        const q = box.querySelector('.risu-it-mfilter').value.trim().toLowerCase();
-        const onlyLinks = box.querySelector('.risu-it-monly').checked, onlyPics = box.querySelector('.risu-it-mpics').checked;
-        shownM = others.filter(x => (!onlyLinks || counts.get(x).links) && (!onlyPics || counts.get(x).pics) && (!q || `${x.e.comment ?? ''} ${x.e.content ?? ''}`.toLowerCase().includes(q)))
-            .sort((a, b) => counts.get(b).pics - counts.get(a).pics || counts.get(b).links - counts.get(a).links);
-        const cap = 300;
-        mList.innerHTML = shownM.length ? shownM.slice(0, cap).map(mRow).join('') + (shownM.length > cap ? `<small>… and ${shownM.length - cap} more: search to narrow it down.</small>` : '') : `<small>${q ? 'No entry matches.' : 'No other entry has links.'}</small>`;
-        mCount.textContent = `${shownM.length} shown · ${extra.size} picked`;
-        mList.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', () => {
+    let limit = 200; // drawn so far; "Show more" adds the next ones
+    const bindRows = (scope) => {
+        scope.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', () => {
             const id = Number(cb.closest('.risu-it-mrow').dataset.id);
             if (!pick(id, cb.checked)) { cb.checked = false; toast()?.info('No links found in that entry.', 'Image tags'); }
             mCount.textContent = `${shownM.length} shown · ${extra.size} picked`;
             sum();
         }));
-        mList.querySelectorAll('.risu-it-peek').forEach(b => b.addEventListener('click', () => {
+        scope.querySelectorAll('.risu-it-peek').forEach(b => b.addEventListener('click', () => {
             const row = b.closest('.risu-it-mrow'), pv = row.querySelector('.risu-it-preview');
             if (pv.style.display === 'none') { pv.innerHTML = `<pre>${preview(all[Number(row.dataset.id)])}</pre>`; pv.style.display = ''; b.textContent = 'Hide'; }
             else { pv.style.display = 'none'; pv.innerHTML = ''; b.textContent = 'Show'; }
         }));
     };
+    const moreButton = () => {
+        mList.querySelector('.risu-it-mmore')?.remove();
+        const left = shownM.length - limit;
+        if (left <= 0) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'risu-it-mmore';
+        wrap.innerHTML = `<div class="menu_button">Show ${Math.min(200, left)} more</div>${left > 200 ? `<div class="menu_button">Show all ${left}</div>` : ''}`;
+        const [more, everything] = wrap.querySelectorAll('.menu_button');
+        const add = (n) => {
+            const from = limit;
+            limit = Math.min(shownM.length, limit + n);
+            const tmp = document.createElement('div');
+            tmp.innerHTML = shownM.slice(from, limit).map(mRow).join('');
+            bindRows(tmp);
+            wrap.replaceWith(...tmp.childNodes);
+            moreButton();
+        };
+        more.addEventListener('click', () => add(200));
+        everything?.addEventListener('click', () => add(Infinity));
+        mList.append(wrap);
+    };
+    const drawM = () => {
+        const q = box.querySelector('.risu-it-mfilter').value.trim().toLowerCase();
+        const onlyLinks = box.querySelector('.risu-it-monly').checked, onlyPics = box.querySelector('.risu-it-mpics').checked;
+        shownM = others.filter(x => (!onlyLinks || counts.get(x).links) && (!onlyPics || counts.get(x).pics) && (!q || `${x.e.comment ?? ''} ${x.e.content ?? ''}`.toLowerCase().includes(q)))
+            .sort((a, b) => counts.get(b).pics - counts.get(a).pics || counts.get(b).links - counts.get(a).links);
+        limit = Math.min(shownM.length, Math.max(limit, 200));
+        mList.innerHTML = shownM.length ? shownM.slice(0, limit).map(mRow).join('') : `<small>${q ? 'No entry matches.' : 'No other entry has links.'}</small>`;
+        mCount.textContent = `${shownM.length} shown · ${extra.size} picked`;
+        bindRows(mList);
+        moreButton();
+    };
     box.querySelector('.risu-it-mfilter').addEventListener('input', drawM);
     box.querySelector('.risu-it-monly').addEventListener('change', drawM);
     box.querySelector('.risu-it-mpics').addEventListener('change', drawM);
-    const setShownM = (on) => { for (const x of shownM) { const id = all.indexOf(x); if (counts.get(x).links) pick(id, on); } drawM(); sum(); };
+    const setShownM = (on) => { for (const x of shownM) { const id = all.indexOf(x); if (counts.get(x).links) pick(id, on); } drawM(); sum(); }; // every match, also the ones not drawn yet
     box.querySelector('.risu-it-mall').addEventListener('click', () => setShownM(true));
     box.querySelector('.risu-it-mnone').addEventListener('click', () => setShownM(false));
     drawM();
