@@ -413,7 +413,7 @@ name still finds that character.
 **AI review** (optional, before saving): the bot assistant's connection gets
 each chosen entry with its links replaced by numbers (#1, #2 …) and the
 automatic names, checks them, groups sequences, shortens tags and can ask you
-up to three questions where it's unsure. You then compare the original, the
+up to three questions where it's unsure. Its questions name the pictures by their tags (each #number is followed by the picture's Tags line), and the question window shows the entry's pictures as thumbnails with the ones it asks about highlighted, plus the entry's text. You're asked once per entry; if it asks again, it decides itself. You then compare the original, the
 automatic list and the AI's list for each entry and pick one. By default only
 entries with sequences or doubles are reviewed, which keeps the tokens down;
 plain emotion lists convert automatically. To go faster, several entries go

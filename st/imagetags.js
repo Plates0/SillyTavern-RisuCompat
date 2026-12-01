@@ -256,7 +256,7 @@ Check the automatic names and improve them where it helps:
 - Keep tags short but telling apart; drop words every picture of that character shares; use the entry's own words (any language).
 - Never drop or invent pictures.
 To keep replies short, list ONLY the pictures whose name you change; the others keep their automatic name. An entry that is fine gets {"names": {}}.
-If something that matters is unclear (for example whether some pictures are a sequence or separate moods), you may ask up to 3 short questions in total, and still answer the entries you are sure about.
+If something that matters is unclear (for example whether some pictures are a sequence or separate moods), you may ask up to 3 short questions in total, and still answer the entries you are sure about. The user can't see the numbers: in a question, name the pictures by their tags or labels as written in the entry (e.g. "the 'Kita, dancing' pictures, step 1 to 3"), and add the #numbers in brackets.
 Reply with JSON only:
 {"entries": {"E1": {"names": {"3": "kita.dancing.1", "4": "kita.dancing.2"}, "notes": "one short sentence"}, "E2": {"names": {}}}, "questions": [{"entry": "E3", "question": "…"}]}`;
 
@@ -335,6 +335,7 @@ export async function reviewBatch(batch, ask, signal) {
     const opts = { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal };
     let pending = [...byKey.keys()];
     let badReplies = 0;
+    const askedOnce = new Set();
     for (let round = 0; round < 5 && pending.length; round++) {
         const reply = String(await sendRisuRequest(messages, 'assistant', opts) ?? '');
         let r;
@@ -353,7 +354,9 @@ export async function reviewBatch(batch, ask, signal) {
         const answers = [];
         for (const k of [...new Set(r.questions.map(q => q.key))]) {
             const qs = r.questions.filter(q => q.key === k).map(q => q.question);
-            const a = await ask(byKey.get(k), qs);
+            // the user is asked once per entry; if it asks again, it decides itself
+            const a = askedOnce.has(k) ? null : await ask(byKey.get(k), qs);
+            askedOnce.add(k);
             answers.push(`${k}:\n${qs.map((q, i) => `${i + 1}. ${q}\n   → ${a?.[i] || '(no answer: decide yourself)'}`).join('\n')}`);
         }
         messages.push({ role: 'assistant', content: reply }, { role: 'user', content: `Answers:\n${answers.join('\n\n')}\n\nNow give the names for ${pending.join(', ')} (JSON as before, no more questions).` });
@@ -818,13 +821,36 @@ async function reviewAll(list, { perRequest = 5, atOnce = 3 } = {}) {
     return list.map(ch => results.has(ch) ? { ch, ai: results.get(ch) } : { ch, error: errors.get(ch) ?? 'Not reviewed (the review was stopped).' });
 }
 
-/** Shows the AI's questions about one entry; returns the answers or null. */
+/** The picture numbers a question mentions: "#33", "#33 and #34", "#3-#7", "#3 to 7". */
+export function mentionedPictures(text, count) {
+    const out = new Set();
+    for (const m of String(text ?? '').matchAll(/#(\d+)(?:\s*(?:-|–|~|to|through)\s*#?(\d+))?/gi)) {
+        const a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+        for (let k = Math.min(a, b); k <= Math.max(a, b) && k - Math.min(a, b) < 200; k++) if (k >= 1 && k <= count) out.add(k);
+    }
+    return out;
+}
+
+/** How a picture reads in the entry: its Tags line (and label), e.g. "Kita, dancing · step 2". */
+const pictureLabel = (p) => `${p.tags.join(', ')}${p.label ? ` · ${p.label}` : ''}`;
+
+/** Shows the AI's questions about one entry, with the pictures they mean; returns the answers or null. */
 async function askQuestions(ch, questions) {
     const c = ctx();
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
-    box.innerHTML = `<h3>The AI asks about “${esc(ch.comment || 'entry')}”</h3>${questions.map((q, k) => `<p><b>${k + 1}.</b> ${esc(q)}</p><textarea class="text_pole" rows="2" data-k="${k}" placeholder="Your answer (empty: let it decide)"></textarea>`).join('')}`;
-    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Answer', cancelButton: 'Let it decide', wide: true });
+    const hit = new Set(questions.flatMap(q => [...mentionedPictures(q, ch.pics.length)]));
+    // in the question itself, "#33" also says which picture that is
+    const explain = (q) => esc(q).replace(/#(\d+)/g, (m, n) => { const p = ch.pics[Number(n) - 1]; return p ? `<mark title="${esc(ch.names[Number(n) - 1])}">${m} (${esc(pictureLabel(p))})</mark>` : m; });
+    box.innerHTML = `<h3>The AI asks about “${esc(ch.comment || 'entry')}”</h3>
+${questions.map((q, k) => `<p><b>${k + 1}.</b> ${explain(q)}</p><textarea class="text_pole" rows="2" data-k="${k}" placeholder="Your answer (empty: let it decide)"></textarea>`).join('')}
+<details class="risu-it-pics" ${hit.size ? 'open' : ''}><summary>The entry's ${ch.pics.length} pictures${hit.size ? ` (the ${hit.size} it asks about are highlighted)` : ''}</summary>
+<div class="risu-it-picgrid">${ch.pics.map((p, k) => `<div class="risu-it-pic${hit.has(k + 1) ? ' risu-it-hit' : ''}" data-n="${k + 1}"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(p.url)}" alt=""><div><b>#${k + 1}</b> ${esc(pictureLabel(p))}<br><small>${esc(ch.names[k])}</small></div></div>`).join('')}</div>
+</details>
+<details><summary>The entry's text</summary><pre class="risu-it-entrytext">${esc(ch.before)}</pre></details>`;
+    // bring the first picture it asks about into view
+    setTimeout(() => box.querySelector('.risu-it-hit')?.scrollIntoView({ block: 'nearest' }), 100);
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Answer', cancelButton: 'Let it decide', wide: true, allowVerticalScrolling: true });
     if (r !== c.POPUP_RESULT.AFFIRMATIVE) return null;
     return [...box.querySelectorAll('textarea')].map(x => x.value.trim());
 }
