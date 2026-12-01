@@ -482,7 +482,10 @@ its own regex scripts over the chat, the card's macros, macros over every
 message, and one whole prompt build (a dry run, like the one SillyTavern
 does right after a chat opens; nothing is sent). It also lists the chat's
 and card's text sizes, the events inside the build and the longest stretch
-between them. For freezes Safari can't attribute.
+between them, the slowest of SillyTavern's own regex scripts (name, whether it's
+global, the character's or the preset's, its pattern, and the message size it
+choked on) and the biggest kinds of message extras. For freezes Safari can't
+attribute.
 
 ### When the page stops responding
 

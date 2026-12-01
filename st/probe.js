@@ -31,6 +31,12 @@ export async function runProbe({ dryRun = true, onProgress = () => { } } = {}) {
     const meta = (() => { try { return JSON.stringify(c.chatMetadata ?? {}).length; } catch { return 0; } })();
     const extras = chat.reduce((n, m) => { try { return n + JSON.stringify(m?.extra ?? {}).length; } catch { return n; } }, 0);
     out.push(`Chat text: ${chat.length} messages, ${kb(sizes.reduce((a, b) => a + b, 0) * 2)} (largest ${kb(Math.max(0, ...sizes) * 2)}), swipes ${kb(swipes * 2)}, message extras ${kb(extras * 2)}, chat metadata ${kb(meta * 2)}`);
+    // what the message extras are made of (they're saved with every chat save)
+    const byKey = new Map();
+    for (const m of chat) for (const [k, v] of Object.entries(m?.extra ?? {})) { try { byKey.set(k, (byKey.get(k) ?? 0) + JSON.stringify(v ?? null).length); } catch { } }
+    for (const m of chat) for (const si of m?.swipe_info ?? []) for (const [k, v] of Object.entries(si?.extra ?? {})) { try { byKey.set(`swipe ${k}`, (byKey.get(`swipe ${k}`) ?? 0) + JSON.stringify(v ?? null).length); } catch { } }
+    const topKeys = [...byKey].sort((a, b) => b[1] - a[1]).slice(0, 6).filter(([, n]) => n > 10240);
+    if (topKeys.length) out.push(`Biggest message extras: ${topKeys.map(([k, n]) => `${k} ${kb(n * 2)}`).join(', ')}`);
     const ch = c.characters?.[c.characterId];
     const d = ch?.data ?? {};
     const card = ['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'system_prompt', 'post_history_instructions']
@@ -50,6 +56,34 @@ export async function runProbe({ dryRun = true, onProgress = () => { } } = {}) {
             chat.forEach((m, i) => engine.getRegexedString(String(m?.mes ?? ''), m?.is_user ? P.USER_INPUT : P.AI_OUTPUT, { isPrompt: true, depth: chat.length - i - 1 }));
             return scripts.length ? `${scripts.filter(s => !s.disabled).length} enabled` : 'none set up';
         }));
+    }
+    // 1b. each of those scripts on its own: which one is slow, on what
+    let perScript = [];
+    if (engine?.runRegexScript && engine?.getScriptsByType) {
+        const T = engine.SCRIPT_TYPES ?? { GLOBAL: 0, SCOPED: 1, PRESET: 2 };
+        const scope = new Map();
+        for (const [name, id] of [['global', T.GLOBAL], ['this character', T.SCOPED], ['preset', T.PRESET]]) {
+            try { for (const sc of engine.getScriptsByType(id, { allowedOnly: true }) ?? []) scope.set(sc, name); } catch { }
+        }
+        const P = engine.regex_placement ?? { USER_INPUT: 1, AI_OUTPUT: 2 };
+        onProgress('Timing each regex script…');
+        await paint();
+        for (const [sc, where] of scope) {
+            if (sc.disabled || sc.markdownOnly) continue;
+            let ms = 0, biggest = 0;
+            for (const m of chat) {
+                const placement = m?.is_user ? P.USER_INPUT : P.AI_OUTPUT;
+                if (!sc.placement?.includes?.(placement)) continue;
+                const text = String(m?.mes ?? '');
+                const t = now();
+                try { engine.runRegexScript(sc, text); } catch { }
+                const d = now() - t;
+                ms += d;
+                if (d > 50) biggest = Math.max(biggest, text.length);
+            }
+            perScript.push({ name: sc.scriptName || '(no name)', where, find: String(sc.findRegex ?? '').slice(0, 90), ms, biggest });
+        }
+        perScript.sort((a, b) => b.ms - a.ms);
     }
     // 2. the card's fields with macros filled in (SillyTavern does this for every prompt)
     if (typeof c.getCharacterCardFields === 'function') {
@@ -81,6 +115,11 @@ export async function runProbe({ dryRun = true, onProgress = () => { } } = {}) {
     }
     out.push('Timed steps (each one alone):');
     for (const s of steps) out.push(`  ${s.label}: ${secs(s.ms)}${s.note ? ` (${s.note})` : ''}`);
+    const slowScripts = perScript.filter(x => x.ms >= 100).slice(0, 6);
+    if (slowScripts.length) {
+        out.push('Slowest SillyTavern regex scripts (each over the whole chat):');
+        for (const x of slowScripts) out.push(`  ${secs(x.ms)}: "${x.name}" (${x.where}) find ${x.find}${x.biggest ? `, slow on a ${kb(x.biggest * 2)} message` : ''}`);
+    } else if (perScript.length) out.push(`Each SillyTavern regex script alone: all under 0.1 s (${perScript.length} timed)`);
     out.push(...inside);
     const worst = [...steps].sort((a, b) => b.ms - a.ms)[0];
     if (worst && worst.ms > 1000) out.push(`Slowest: ${worst.label}.`);
