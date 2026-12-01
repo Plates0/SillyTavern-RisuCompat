@@ -10,7 +10,7 @@
 // extensions or style/layout work, and lists the timings of RisuCompat's own
 // steps, so a slow bot can be diagnosed from a copy-pasted report.
 
-import { explainFreeze } from './freeze.js';
+import { explainFreeze, slowCallsSummary } from './freeze.js';
 import { perfStats, perfAdd } from '../risu/shim.js';
 import { getSettings } from './settings.js';
 
@@ -19,7 +19,7 @@ const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extens
 /** Version of the code that is actually running (catches a stale browser cache after an update). */
 export let extVersion = '?';
 fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
-export const CODE_VERSION = '0.9.17';
+export const CODE_VERSION = '0.9.18';
 
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
@@ -57,7 +57,7 @@ function startLagMonitor() {
             lag.total += late;
             lag.worst.push({ at: now - late - since, duration: late, why: late >= 1000 ? why.text : '' });
             lag.worst.sort((a, b) => b.duration - a.duration);
-            if (lag.worst.length > 6) lag.worst.length = 6;
+            if (lag.worst.length > 8) lag.worst.length = 8;
             if (late > 100) lastLongFrameEnd = Math.max(lastLongFrameEnd, now);
         }
         expected = performance.now() + 100;
@@ -161,6 +161,10 @@ export function perfReport(extra = []) {
     lines.push(`Browser: ${navigator.userAgent}`);
     for (const l of extra) lines.push(l);
     lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} ${w.at < 0 ? 'starting before the chat opened' : `at +${fmt(w.at)}`}${w.why ? ` (${w.why})` : ''}`).join(', ')}` : ''}${lag.hidden > 1000 ? ` · not counted: ${fmt(lag.hidden)} with the tab in the background` : ''}`);
+    const slow = slowCallsSummary(0);
+    lines.push(slow.length
+        ? `Slow calls since the page loaded (over 0.15 s; count · total · slowest):\n${slow.map(g => `  ${g.k}: ${g.n}× · ${fmt(g.total)} · ${fmt(g.worst)}${g.size ? ` · up to ${g.size} chars` : ''}`).join('\n')}`
+        : 'Slow calls since the page loaded: none over 0.15 s (SillyTavern events, macros, markdown, sanitizing, JSON, timers)');
     if (frames.api === 'none') {
         lines.push('Frozen-frame attribution: not supported by this browser');
     } else {

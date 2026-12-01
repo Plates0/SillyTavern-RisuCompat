@@ -64,6 +64,8 @@ const overlaps = (x, start, end) => x.start < end && (x.end ?? Infinity) > start
 
 function clues(start, end) {
     const out = [];
+    const slow = slowCallsDuring(start, end).slice(0, 3);
+    if (slow.length) out.push(`slow: ${slow.map(x => `${x.label}${x.who ? ` from ${x.who}` : ''}${x.size ? ` on ${x.size} chars` : ''} ${((x.end - x.start) / 1000).toFixed(1)} s`).join(', ')}`);
     const sync = syncReqs.filter(r => overlaps(r, start, end));
     if (sync.length) out.push(`the page was locked waiting for ${sync.map(r => `${r.url} (took ${(((r.end ?? end) - r.start) / 1000).toFixed(1)} s)`).join(', ')}, a synchronous request`);
     const ev = events.filter(e => overlaps(e, start, end) && e.start < start + 50).map(e => e.name);
@@ -73,6 +75,97 @@ function clues(start, end) {
     const before = [...events].reverse().find(e => e.start <= start);
     if (before && !ev.length) out.push(`last SillyTavern event before it: ${before.name} (${((start - before.start) / 1000).toFixed(1)} s earlier)`);
     return out.length ? '; ' + out.join('; ') : '';
+}
+
+// Slow calls: SillyTavern event handlers, its macro engine, markdown and
+// sanitizing, JSON, timers. Only calls over SLOW ms are kept, with a hint of
+// whose they were (the extension's file when it can be seen, otherwise the
+// start of the function).
+const SLOW = 150;
+const slowCalls = []; // { label, who, start, end, size }
+const listenerSrc = new WeakMap();
+const fileOf = (stack) => {
+    const lines = String(stack ?? '').split('\n');
+    for (const l of lines) {
+        const m = /(\/scripts\/extensions\/third-party\/[^/]+|\/scripts\/extensions\/[^/]+|\/scripts\/[\w.-]+\.js|\/script\.js)/.exec(l);
+        if (m && !/RisuCompat\/st\/freeze\.js/.test(l)) return m[1];
+    }
+    return '';
+};
+const snippet = (fn) => { try { return (fn.name ? `${fn.name}: ` : '') + String(fn).replace(/\s+/g, ' ').slice(0, 70); } catch { return '?'; } };
+function noteSlow(label, who, start, size) {
+    const end = performance.now();
+    if (end - start < SLOW) return;
+    keep(slowCalls, { label, who: typeof who === 'function' ? who() : who, start, end, size }, 200);
+}
+function timed(label, fn, whoOf, sizeOf) {
+    return function (...a) {
+        const t = performance.now();
+        try { return fn.apply(this, a); } finally {
+            if (performance.now() - t >= SLOW) noteSlow(label, () => whoOf?.(this, a) ?? '', t, sizeOf?.(a));
+        }
+    };
+}
+
+/** The slow calls over a time span, worst first (for the report and the freeze clues). */
+export function slowCallsDuring(start = -Infinity, end = Infinity) {
+    return slowCalls.filter(x => x.start < end && x.end > start).sort((a, b) => (b.end - b.start) - (a.end - a.start));
+}
+
+/** A short summary of the slowest kinds of call, for the Performance report. */
+export function slowCallsSummary(since = 0) {
+    const groups = new Map();
+    for (const x of slowCalls) {
+        if (x.end < since) continue;
+        const k = `${x.label}${x.who ? ` (${x.who})` : ''}`;
+        const g = groups.get(k) ?? { k, n: 0, total: 0, worst: 0, size: 0 };
+        const d = x.end - x.start;
+        g.n++; g.total += d; g.worst = Math.max(g.worst, d); g.size = Math.max(g.size, x.size ?? 0);
+        groups.set(k, g);
+    }
+    return [...groups.values()].sort((a, b) => b.worst - a.worst).slice(0, 8);
+}
+
+function watchCalls() {
+    const sz = (v) => (typeof v === 'string' ? v.length : 0);
+    // JSON
+    if (!JSON.parse.__risuWatched) {
+        const parse = JSON.parse, stringify = JSON.stringify;
+        JSON.parse = timed('JSON.parse', parse, () => fileOf(new Error().stack), (a) => sz(a[0]));
+        JSON.stringify = timed('JSON.stringify', stringify, () => fileOf(new Error().stack));
+        JSON.parse.__risuWatched = true;
+    }
+    // markdown and sanitizing (SillyTavern's message formatting)
+    const sd = globalThis.showdown?.Converter?.prototype;
+    if (sd?.makeHtml && !sd.makeHtml.__risuWatched) { sd.makeHtml = timed('SillyTavern markdown (showdown)', sd.makeHtml, () => fileOf(new Error().stack), (a) => sz(a[0])); sd.makeHtml.__risuWatched = true; }
+    const dp = globalThis.DOMPurify;
+    if (dp?.sanitize && !dp.sanitize.__risuWatched) { dp.sanitize = timed('DOMPurify sanitize', dp.sanitize, () => fileOf(new Error().stack), (a) => sz(a[0])); dp.sanitize.__risuWatched = true; }
+    // SillyTavern's macro engine: our pre/post processors bracket its work
+    try {
+        const engine = SillyTavern.getContext().macros?.engine;
+        if (engine?.addPreProcessor && !engine.__risuTimed) {
+            engine.__risuTimed = true;
+            let starts = [];
+            engine.addPreProcessor((text) => { starts.push([performance.now(), sz(text)]); return text; }, { priority: -1000, source: 'risu-compat-timer' });
+            engine.addPostProcessor((text) => { const st = starts.pop(); if (st) noteSlow('SillyTavern macros', () => fileOf(new Error().stack), st[0], st[1]); if (starts.length > 50) starts = []; return text; }, { priority: 100000, source: 'risu-compat-timer' });
+        }
+    } catch { }
+    // timers and animation frames (debounced saves and redraws run from these)
+    if (!globalThis.setTimeout.__risuWatched) {
+        const st = globalThis.setTimeout;
+        const w = function (cb, ms, ...a) {
+            if (typeof cb !== 'function') return st.call(this, cb, ms, ...a);
+            return st.call(this, function (...b) { const t = performance.now(); try { return cb.apply(this, b); } finally { if (performance.now() - t >= SLOW) noteSlow('timer', () => snippet(cb), t); } }, ms, ...a);
+        };
+        w.__risuWatched = true;
+        globalThis.setTimeout = w;
+    }
+    if (globalThis.requestAnimationFrame && !globalThis.requestAnimationFrame.__risuWatched) {
+        const raf = globalThis.requestAnimationFrame;
+        const w = function (cb) { return raf.call(this, (ts) => { const t = performance.now(); try { return cb(ts); } finally { if (performance.now() - t >= SLOW) noteSlow('animation frame', () => snippet(cb), t); } }); };
+        w.__risuWatched = true;
+        globalThis.requestAnimationFrame = w;
+    }
 }
 
 function watchRequests() {
@@ -107,18 +200,41 @@ function watchRequests() {
         if (es?.emit && !es.__risuWatched) {
             es.__risuWatched = true;
             const emit = es.emit;
+            // remember which file added each listener from now on
+            for (const k of ['on', 'makeFirst', 'makeLast']) {
+                const f = es[k];
+                if (typeof f === 'function') es[k] = function (event, listener, ...r) { if (typeof listener === 'function' && !listenerSrc.has(listener)) listenerSrc.set(listener, fileOf(new Error().stack)); return f.call(this, event, listener, ...r); };
+            }
+            const wrapped = new WeakMap();
+            const timeListener = (name, fn) => {
+                if (typeof fn !== 'function') return fn;
+                let w = wrapped.get(fn);
+                if (!w) {
+                    w = function (...a) {
+                        const t = performance.now();
+                        try { return fn.apply(this, a); } finally { if (performance.now() - t >= SLOW) noteSlow(`event ${name}`, () => listenerSrc.get(fn) || snippet(fn), t); }
+                    };
+                    wrapped.set(fn, w);
+                }
+                return w;
+            };
             es.emit = function (name, ...a) {
                 const e = keep(events, { name: String(name), start: performance.now(), end: null });
                 const done = () => { e.end = performance.now(); };
+                // emit copies the listener list right away: hand it timed copies, then put the list back
+                const list = this.events?.[name];
+                if (Array.isArray(list)) this.events[name] = list.map(fn => timeListener(name, fn));
                 let p;
-                try { p = emit.call(this, name, ...a); } catch (err) { done(); throw err; }
+                try { p = emit.call(this, name, ...a); } catch (err) { done(); throw err; } finally { if (Array.isArray(list)) this.events[name] = list; }
                 if (p && typeof p.then === 'function') p.then(done, done); else done();
                 return p;
             };
             const emitSync = es.emitAndWait;
             if (typeof emitSync === 'function') es.emitAndWait = function (name, ...a) {
                 const e = keep(events, { name: String(name), start: performance.now(), end: null });
-                try { return emitSync.call(this, name, ...a); } finally { e.end = performance.now(); }
+                const list = this.events?.[name];
+                if (Array.isArray(list)) this.events[name] = list.map(fn => timeListener(name, fn));
+                try { return emitSync.call(this, name, ...a); } finally { e.end = performance.now(); if (Array.isArray(list)) this.events[name] = list; }
             };
         }
     } catch { }
@@ -199,6 +315,7 @@ export function installFreezeRecorder() {
     if (installed) return;
     installed = true;
     try { watchRequests(); } catch (e) { console.warn('[RisuCompat] freeze clues', e); }
+    try { watchCalls(); } catch (e) { console.warn('[RisuCompat] slow calls', e); }
     const clear = () => { try { localStorage.removeItem(STAGE_KEY); } catch { } };
     addEventListener('pagehide', clear);
     addEventListener('beforeunload', clear);

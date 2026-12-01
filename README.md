@@ -477,7 +477,11 @@ another extension or the browser). Time with the tab in the background is no
 longer counted as frozen. For freezes outside RisuCompat it adds clues: a
 synchronous request the page was locked waiting for (and its address), the
 SillyTavern event being handled, requests still pending, or the last
-SillyTavern event before the freeze. The module line also lists each module's lorebook
+SillyTavern event before the freeze. The report also lists **slow calls** since
+the page loaded (anything over 0.15 s): SillyTavern event handlers (with the
+extension file that added them when it can be seen), SillyTavern's macro
+engine, its markdown and sanitizing, JSON, timers and animation frames, so a
+freeze can be pinned to the code that caused it even in Safari. The module line also lists each module's lorebook
 entries, background, assets and total size.
 
 Lorebooks with thousands of entries (often modules) are read much faster
