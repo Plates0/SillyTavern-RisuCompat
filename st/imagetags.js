@@ -1007,12 +1007,12 @@ ${res.groups.map((g, k) => { const keep = keepFirst(g); return `<div class="risu
 }
 
 /** Writes the converted copies again (without merged duplicates) for the entries holding `changed`. */
-async function rebuildCopies(list, changed) {
+async function rebuildCopies(list, changed, only = null) {
     const c = ctx();
     const books = new Map();
     let n = 0;
     for (const x of list.converted ?? []) {
-        if (x.uid == null) continue;
+        if (x.uid == null || (only && !only.has(x))) continue;
         if (!books.has(x.book)) books.set(x.book, await c.loadWorldInfo(x.book));
         const data = books.get(x.book);
         const orig = data?.entries?.[x.uid], copy = data?.entries?.[x.copy];
@@ -1021,9 +1021,15 @@ async function rebuildCopies(list, changed) {
         if (!plan) continue;
         const imgs = entryImages(list, x, plan.pics);
         if (changed && !imgs.some(i => i && changed.has(i))) continue;
-        const names = plan.pics.map((p, k) => imgs[k]?.name ?? plan.names[k]);
+        // pictures the list doesn't have yet (found by newer detection) get automatic names, unique in the bot
+        const others = new Set(list.images.filter(i => !imgs.includes(i)).map(i => i.name));
+        const names = plan.pics.map((p, k) => imgs[k]?.name ?? null);
+        const fresh = uniqueAcross([plan.pics.map((p, k) => names[k] ?? plan.names[k])], new Set([...others].filter(n => !names.includes(n))))[0];
+        plan.pics.forEach((p, k) => { if (!names[k]) names[k] = fresh[k]; });
         const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
-        copy.content = buildEntry(orig.content, plan.pics, names, plan.info, hidden, x.drop).newText;
+        const b = buildEntry(orig.content, plan.pics, names, plan.info, hidden, x.drop);
+        copy.content = b.newText;
+        b.images.forEach((img, k) => { if (!imgs[k]) list.images.push({ ...img, from: fromKey(x) }); });
         x.dirty = true;
         n++;
     }
@@ -1034,6 +1040,87 @@ async function rebuildCopies(list, changed) {
     }
     for (const x of list.converted ?? []) delete x.dirty;
     return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* Check: is anything missing compared with the originals?             */
+/* ------------------------------------------------------------------ */
+const pictureLinks = (text) => {
+    const out = new Set();
+    for (const line of String(text ?? '').split('\n')) for (const u of line.match(ANY_LINK) ?? []) { const v = u.replace(/[.,;:!?]+$/, ''); if (looksLikePicture(v, line)) out.add(v); }
+    return out;
+};
+
+/**
+ * Compares each converted copy with its original: picture links of the
+ * original that aren't in the copy's list, links still left in the copy,
+ * list lines that don't match the picture list, and entries with pictures
+ * that weren't converted at all.
+ */
+export async function checkConverted(list) {
+    const c = ctx();
+    const { books, entries } = await loadConverted(list);
+    const rows = [];
+    for (const e of entries) {
+        const key = fromKey(e.x);
+        const mine = list.images.filter(i => i.from === key);
+        const have = new Set((mine.length ? mine : entryImages(list, e.x, e.plan.pics).filter(Boolean)).map(i => i.orig));
+        const missing = [...pictureLinks(e.orig.content)].filter(u => !have.has(u));
+        const leftLinks = [...pictureLinks(e.copy.content)];
+        const imgs = entryImages(list, e.x, e.plan.pics);
+        const shown = imgs.filter(i => i && !i.dupOf);
+        const expected = shown.length ? listBlock(shown).split('\n').filter(l => l && !/^Example:/.test(l)) : [];
+        const copyLines = new Set(String(e.copy.content ?? '').split('\n').map(l => l.trim()));
+        const offList = expected.filter(l => !copyLines.has(l.trim()));
+        if (missing.length || leftLinks.length || offList.length) rows.push({ e, missing, leftLinks, offList, pics: e.plan.pics.length, listed: shown.length });
+    }
+    // entries with pictures that weren't converted
+    const done = new Set((list.converted ?? []).map(x => `${x.book}#${x.uid}`));
+    const notConverted = [];
+    for (const [name, data] of books) {
+        for (const [uid, en] of Object.entries(data?.entries ?? {})) {
+            if (en?.disable || done.has(`${name}#${uid}`) || (list.converted ?? []).some(x => x.book === name && String(x.copy) === String(uid))) continue;
+            const n = pictureLinks(en.content).size;
+            if (n >= 2) notConverted.push({ book: name, uid, comment: en.comment ?? '', n });
+        }
+    }
+    void c;
+    return { checked: entries.length, rows, notConverted };
+}
+
+async function verifyFlow() {
+    const c = ctx();
+    const list = imageList();
+    if (!list?.converted?.length) { toast()?.info('Convert the picture lists first.', 'Image tags'); return; }
+    const t = progressPill('Image tags: comparing with the originals…');
+    let r;
+    try { r = await checkConverted(list); } finally { t.done(); }
+    const fixable = r.rows.filter(x => x.missing.length || x.offList.length);
+    const short = (u) => esc(u.length > 70 ? `…${u.slice(-60)}` : u);
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3>Check against the originals</h3>
+<p>${r.checked} converted entr${r.checked === 1 ? 'y' : 'ies'} compared with ${r.checked === 1 ? 'its original' : 'their originals'}.${!r.rows.length && !r.notConverted.length ? ' <b>Nothing is missing.</b>' : ''}</p>
+${r.rows.map(x => `<div class="risu-imgtags-review"><b>${esc(x.e.copy.comment || 'entry')}</b> <small>${x.listed} of the original's pictures listed</small>
+${x.missing.length ? `<p class="risu-imgtags-err">${x.missing.length} picture link${x.missing.length === 1 ? '' : 's'} of the original ${x.missing.length === 1 ? 'is' : 'are'} not in the list:</p><ul>${x.missing.slice(0, 12).map(u => `<li><code>${short(u)}</code></li>`).join('')}${x.missing.length > 12 ? `<li>… and ${x.missing.length - 12} more</li>` : ''}</ul>` : ''}
+${x.leftLinks.length ? `<p>${x.leftLinks.length} picture link${x.leftLinks.length === 1 ? ' is' : 's are'} still in the converted entry as ${x.leftLinks.length === 1 ? 'a link' : 'links'}.</p>` : ''}
+${x.offList.length ? `<p>${x.offList.length} line${x.offList.length === 1 ? '' : 's'} of the picture list ${x.offList.length === 1 ? 'is' : 'are'} not in the entry (edited by hand, or an older version): <code>${esc(x.offList.slice(0, 3).join(' · '))}</code></p>` : ''}
+</div>`).join('')}
+${r.notConverted.length ? `<div class="risu-imgtags-review"><b>Not converted</b> <small>switched-on entries with picture links</small><ul>${r.notConverted.slice(0, 30).map(x => `<li>${esc(x.comment || '(no name)')} <small>(${x.n} links)</small></li>`).join('')}${r.notConverted.length > 30 ? `<li>… and ${r.notConverted.length - 30} more</li>` : ''}</ul><small>“Look for more lists” converts them.</small></div>` : ''}
+${fixable.length ? `<p><b>Rebuild</b> makes the ${fixable.length} entr${fixable.length === 1 ? 'y' : 'ies'} above again from ${fixable.length === 1 ? 'its original' : 'their originals'} with the current detection: the names you have stay, missing pictures are added with automatic names (Review converted entries can rename them). Clean-ups stay.</p>` : ''}`;
+    const res = await c.callGenericPopup(box, fixable.length ? c.POPUP_TYPE.CONFIRM : c.POPUP_TYPE.TEXT, '', fixable.length ? { okButton: `Rebuild ${fixable.length} entr${fixable.length === 1 ? 'y' : 'ies'}`, cancelButton: 'Close', wide: true, allowVerticalScrolling: true } : { okButton: 'Close', wide: true, allowVerticalScrolling: true });
+    box.replaceChildren();
+    if (!fixable.length || res !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    const t2 = progressPill('Image tags: rebuilding…');
+    let n = 0, added = 0;
+    try {
+        const before = list.images.length;
+        n = await rebuildCopies(list, null, new Set(fixable.map(x => x.e.x)));
+        added = list.images.length - before;
+        await saveImageList({ ...list });
+    } finally { t2.done(); }
+    lookupCache = null;
+    toast()?.success(`Rebuilt ${n} entr${n === 1 ? 'y' : 'ies'}${added ? `; ${added} picture${added === 1 ? '' : 's'} added` : ''}.`, 'Image tags');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1327,6 +1414,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
 <div class="risu-imgtags-actions">
   <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
   ${list ? `<div class="menu_button menu_button_icon" data-act="again"><i class="fa-solid fa-pen-to-square"></i><span>Review converted entries</span></div>
+  <div class="menu_button menu_button_icon" data-act="verify"><i class="fa-solid fa-list-check"></i><span>Check against the originals</span></div>
   <div class="menu_button menu_button_icon" data-act="cleanup"><i class="fa-solid fa-broom"></i><span>Clean up converted entries</span></div>
   <div class="menu_button menu_button_icon" data-act="dupes"><i class="fa-solid fa-clone"></i><span>Find duplicates</span></div>
   <div class="menu_button menu_button_icon" data-act="chatlinks"><i class="fa-solid fa-link-slash"></i><span>Convert links in this chat</span></div>
@@ -1341,7 +1429,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
     let chosen = null;
     box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, verify: verifyFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
@@ -1964,7 +2052,7 @@ async function restoreFlow() {
 /* ------------------------------------------------------------------ */
 /* Packs: converted entries + picture list + pictures, to share        */
 /* ------------------------------------------------------------------ */
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), verify: () => verifyFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();

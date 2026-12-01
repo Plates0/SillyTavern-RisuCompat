@@ -523,6 +523,14 @@ automatic names) and entries it couldn't find. So to get a clean bot without
 converting again: Export pack, reinstall the bot fresh (delete the old one and
 its lorebook first), then Import pack on it.
 
+**Check against the originals** compares every converted copy with its
+original: picture links of the original that aren't in the copy's list,
+picture links still left in the copy, list lines that don't match the picture
+list, and switched-on entries with picture links that weren't converted.
+**Rebuild** then makes the affected copies again from their originals with
+the current detection: your names stay, missing pictures are added with
+automatic names, clean-ups stay.
+
 **Clean up converted entries** sets how the lists look (the sequence note,
 the full header line, the Example line) and, optionally, lets the AI find
 lines that are no longer needed: text about the old links, leftovers of the
