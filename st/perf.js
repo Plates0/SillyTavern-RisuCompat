@@ -19,7 +19,7 @@ const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extens
 /** Version of the code that is actually running (catches a stale browser cache after an update). */
 export let extVersion = '?';
 fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
-export const CODE_VERSION = '0.9.18';
+export const CODE_VERSION = '0.9.19';
 
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
@@ -92,6 +92,11 @@ function scriptOwner(url) {
     return 'SillyTavern';
 }
 
+/** A script address without the site part: /scripts/foo.js, /lib/bar.js… */
+function shortScript(url) {
+    try { const u = new URL(url, location.href); return u.origin === location.origin ? u.pathname : `${u.host}${u.pathname}`; } catch { return String(url || 'unknown').slice(0, 80); }
+}
+
 function addOwner(owner, ms) {
     frames.byScript.set(owner, (frames.byScript.get(owner) ?? 0) + ms);
 }
@@ -99,7 +104,7 @@ function addOwner(owner, ms) {
 function recordWorst(entry) {
     frames.worst.push(entry);
     frames.worst.sort((a, b) => b.duration - a.duration);
-    if (frames.worst.length > 5) frames.worst.length = 5;
+    if (frames.worst.length > 8) frames.worst.length = 8;
 }
 
 let perfObserver = null;
@@ -128,7 +133,13 @@ export function startPerfObserver() {
                         scripted += s.duration;
                     }
                     const top = [...owners].sort((a, b) => b[1] - a[1])[0];
-                    recordWorst({ at: e.startTime - since, duration: e.duration, main: top ? `${top[0]} ${Math.round(top[1])} ms` : 'no script', styleLayout: sl, other: Math.max(0, e.duration - scripted - sl) });
+                    // the scripts that ran longest in this frame: which function, from where, started how
+                    const detail = e.duration > 300 ? [...(e.scripts ?? [])].sort((a, b) => b.duration - a.duration).slice(0, 3).filter(x => x.duration > 50).map(x => {
+                        const file = shortScript(x.sourceURL);
+                        const forced = x.forcedStyleAndLayoutDuration > 20 ? `, of which forced style/layout ${Math.round(x.forcedStyleAndLayoutDuration)} ms` : '';
+                        return `${Math.round(x.duration)} ms in ${x.sourceFunctionName || '(anonymous function)'} (${file}${x.sourceCharPosition >= 0 ? ` at char ${x.sourceCharPosition}` : ''}), started by ${x.invoker || x.invokerType || '?'}${forced}`;
+                    }) : [];
+                    recordWorst({ at: e.startTime - since, duration: e.duration, main: top ? `${top[0]} ${Math.round(top[1])} ms` : 'no script', styleLayout: sl, other: Math.max(0, e.duration - scripted - sl), detail });
                 }
             });
             perfObserver.observe({ type: 'long-animation-frame', buffered: false });
@@ -177,7 +188,10 @@ export function perfReport(extra = []) {
         }
         if (frames.worst.length) {
             lines.push('  Worst frames:');
-            for (const w of frames.worst) lines.push(`    ${fmt(w.duration)} at +${fmt(w.at)} — ${w.main}${w.styleLayout ? `, style/layout ${fmt(w.styleLayout)}` : ''}`);
+            for (const w of frames.worst) {
+                lines.push(`    ${fmt(w.duration)} ${w.at < 0 ? 'starting before the chat opened' : `at +${fmt(w.at)}`} — ${w.main}${w.styleLayout ? `, style/layout ${fmt(w.styleLayout)}` : ''}`);
+                for (const d of w.detail ?? []) lines.push(`      ${d}`);
+            }
         }
     }
     const steps = [...perfStats].sort((a, b) => b[1].total - a[1].total);

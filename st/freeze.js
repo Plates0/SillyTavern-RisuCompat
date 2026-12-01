@@ -150,8 +150,12 @@ function watchCalls() {
             engine.addPostProcessor((text) => { const st = starts.pop(); if (st) noteSlow('SillyTavern macros', () => fileOf(new Error().stack), st[0], st[1]); if (starts.length > 50) starts = []; return text; }, { priority: 100000, source: 'risu-compat-timer' });
         }
     } catch { }
-    // timers and animation frames (debounced saves and redraws run from these)
-    if (!globalThis.setTimeout.__risuWatched) {
+    // timers and animation frames (debounced saves and redraws run from these).
+    // Not where the browser attributes frozen frames itself (Chrome, Edge,
+    // Opera): there a wrapper would be named as the script instead of the
+    // real callback.
+    const attributes = (PerformanceObserver?.supportedEntryTypes ?? []).includes('long-animation-frame');
+    if (!attributes && !globalThis.setTimeout.__risuWatched) {
         const st = globalThis.setTimeout;
         const w = function (cb, ms, ...a) {
             if (typeof cb !== 'function') return st.call(this, cb, ms, ...a);
@@ -160,7 +164,7 @@ function watchCalls() {
         w.__risuWatched = true;
         globalThis.setTimeout = w;
     }
-    if (globalThis.requestAnimationFrame && !globalThis.requestAnimationFrame.__risuWatched) {
+    if (!attributes && globalThis.requestAnimationFrame && !globalThis.requestAnimationFrame.__risuWatched) {
         const raf = globalThis.requestAnimationFrame;
         const w = function (cb) { return raf.call(this, (ts) => { const t = performance.now(); try { return cb(ts); } finally { if (performance.now() - t >= SLOW) noteSlow('animation frame', () => snippet(cb), t); } }); };
         w.__risuWatched = true;
