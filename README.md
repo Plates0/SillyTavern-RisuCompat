@@ -554,6 +554,19 @@ converted.
 the current detection: your names stay, missing pictures are added with
 automatic names, clean-ups stay.
 
+**Check with the AI** goes further: the AI reads each converted entry next to
+its original (and the link behind every name) and looks for anything lost,
+broken or misnamed: instructions or notes, `{{macros}}`, markup, videos,
+pictures missing from the list, names that don't fit their picture. Pick the
+entries (search, select shown, or only the ones the automatic check flagged),
+optionally tell it what to look out for, and it works in batches. For each
+entry that needs it you see what it found, the entry now, and its fix (which
+you can edit), and choose which fixes to save. Renamed and added pictures go
+into the picture list. Entries it fixed are marked, so later automatic
+rebuilds (Clean up, Find duplicates, Rebuild) leave them as they are; Review
+converted entries only swaps renamed names in them; packs carry them as they
+are.
+
 **Clean up converted entries** sets how the lists look (the sequence note,
 the full header line, the Example line) and, optionally, lets the AI find
 lines that are no longer needed: text about the old links, leftovers of the

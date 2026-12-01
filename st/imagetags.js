@@ -1067,7 +1067,7 @@ async function rebuildCopies(list, changed, only = null) {
     const books = new Map();
     let n = 0;
     for (const x of list.converted ?? []) {
-        if (x.uid == null || (only && !only.has(x))) continue;
+        if (x.uid == null || (only && !only.has(x)) || x.pinned) continue; // fixed by the AI check: left as it is
         if (!books.has(x.book)) books.set(x.book, await c.loadWorldInfo(x.book));
         const data = books.get(x.book);
         const orig = data?.entries?.[x.uid], copy = data?.entries?.[x.copy];
@@ -1194,6 +1194,198 @@ ${fixable.length ? `<p><b>Rebuild</b> makes the ${fixable.length} entr${fixable.
     } finally { t2.done(); markStep(null); }
     lookupCache = null;
     toast()?.success(`Rebuilt ${n} entr${n === 1 ? 'y' : 'ies'}${added ? `; ${added} picture${added === 1 ? '' : 's'} added` : ''}.`, 'Image tags');
+}
+
+/* ------------------------------------------------------------------ */
+/* Check with the AI: original vs converted, entry by entry            */
+/* ------------------------------------------------------------------ */
+const AICHECK_SYSTEM = `You check converted lorebook entries of a roleplay bot against their originals.
+In the conversion, picture links were replaced by a short image list: a header like "Kita's images (kita.TAGS):" (or a longer one), then one name per line without the character prefix ("happy", "shy.bedroom", "dancing.1-4" = dancing.1 … dancing.4 in order), optionally followed by " — a note on when to use it", and maybe an "Example: <img src=…>" line. The bot shows a picture when the AI writes <img src="kita.happy">. PICTURES lists each name with the link it stands for.
+That replacement is expected. Find anything ELSE that differs from the original and matters:
+- text, instructions or notes that were lost or moved away from what they belong to (e.g. when to use a certain picture or video);
+- {{macros}}, XML/HTML tags or other structure that is missing, changed or broken, or pictures moved out of the block (like {{#if}} … {{/if}}) they were in;
+- video links or other non-picture links that were removed or turned into pictures (they must stay exactly as in the original);
+- pictures of the original that are missing from the list;
+- names that don't fit their picture (compare with the Tags lines, labels and notes of the original): they must describe the picture well enough to pick it from the story.
+If the entry is fine, say so. Otherwise write the whole corrected converted entry: keep the image-list format, keep every name that is fine, restore everything else exactly as in the original. A name you change goes in "rename"; a picture that was missing goes in "add" with its link (and its name in the list).
+Reply with JSON only: {"entries": {"E1": {"ok": true}, "E2": {"issues": ["short description", "…"], "text": "the whole corrected entry", "rename": {"kita.old": "kita.new"}, "add": [{"name": "kita.new_picture", "link": "https://…"}]}}}`;
+
+/** Renames a picture inside an entry's text: its list line, and any <img src="…">. */
+function renameInText(text, oldName, newName) {
+    const oc = oldName.split('.')[0], nc = newName.split('.')[0];
+    const oldRest = oldName.slice(oc.length + 1), newRest = newName.slice(nc.length + 1);
+    const esc2 = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return String(text)
+        .replace(new RegExp(`(<img[^>]*src=["']?)${esc2(oldName)}(?=["'\\s>])`, 'g'), `$1${newName}`)
+        .replace(new RegExp(`^(\\s*)${esc2(oldRest)}(\\s+—\\s.*)?$`, 'gm'), (m, sp, note) => `${sp}${newRest}${note ?? ''}`);
+}
+
+async function aiCheckFlow() {
+    const c = ctx();
+    const list = imageList();
+    if (!list?.converted?.length) { toast()?.info('Convert the picture lists first.', 'Image tags'); return; }
+    const t0 = progressPill('Image tags: loading the converted entries…');
+    let loaded, auto;
+    try { loaded = await loadConverted(list); auto = await checkConverted(list); } finally { t0.done(); }
+    const { books, entries } = loaded;
+    if (!entries.length) { toast()?.info('The converted entries couldn\'t be matched to their originals.', 'Image tags'); return; }
+    const flagged = new Set(auto.rows.map(r => r.e.x));
+    const st = getSettings();
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3>Check with the AI</h3><p>The AI reads each converted entry next to its original and looks for anything lost, broken or misnamed: instructions, macros, markup, videos, missing pictures, names that don't fit. You see what it found and its fix for each entry before anything is saved.</p>
+<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-ac-filter" placeholder="Search…">
+  <div class="menu_button risu-ac-all">Select shown</div><div class="menu_button risu-ac-none">Clear shown</div></div>
+<label class="checkbox_label"><input type="checkbox" class="risu-ac-flag"><span>Only entries the automatic check flagged (${flagged.size})</span></label>
+<div class="risu-ac-count"><small></small></div>
+<div class="risu-it-list risu-ac-list">${entries.map((e, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${e.copy.comment ?? ''}`.toLowerCase())}"><input type="checkbox"><span>${esc(e.orig.comment || '(no name)')}</span><small>${e.plan.pics.length} pictures${flagged.has(e.x) ? ' · flagged' : ''}${e.x.pinned ? ' · fixed by the AI check before' : ''}</small></label>`).join('')}</div>
+<label><input type="number" class="text_pole risu-ac-per" min="1" max="20" step="1" value="${Math.min(20, Math.max(1, Math.round(Number(st.imageTagsCheckPer) || 2)))}" style="width:5em"> entries per request <small>(the AI writes whole entries back, so keep this small)</small></label>
+<label>In batches of: <select class="text_pole risu-ac-batch">${[[10, '10 entries'], [25, '25 entries'], [50, '50 entries'], [0, 'everything at once']].map(([n, t]) => `<option value="${n}" ${n === 25 ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+<label>Anything it should look out for (optional):<textarea class="text_pole risu-ac-wish" rows="2" placeholder="e.g. the videos have instructions under them; every CG has a scene name">${esc(st.imageTagsCheckWish ?? '')}</textarea></label>`;
+    const rows = [...box.querySelectorAll('.risu-ac-list .risu-it-row')];
+    const countEl = box.querySelector('.risu-ac-count small');
+    const recount = () => { countEl.textContent = `${rows.filter(r => r.querySelector('input').checked).length} chosen`; };
+    const filter = () => {
+        const q = box.querySelector('.risu-ac-filter').value.trim().toLowerCase(), only = box.querySelector('.risu-ac-flag').checked;
+        rows.forEach(r => { const e = entries[Number(r.dataset.k)]; r.style.display = (!q || r.dataset.find.includes(q)) && (!only || flagged.has(e.x)) ? '' : 'none'; });
+    };
+    rows.forEach(r => r.querySelector('input').addEventListener('change', recount));
+    box.querySelector('.risu-ac-filter').addEventListener('input', filter);
+    box.querySelector('.risu-ac-flag').addEventListener('change', filter);
+    const setShown = (on) => { rows.forEach(r => { if (r.style.display !== 'none') r.querySelector('input').checked = on; }); recount(); };
+    box.querySelector('.risu-ac-all').addEventListener('click', () => setShown(true));
+    box.querySelector('.risu-ac-none').addEventListener('click', () => setShown(false));
+    recount();
+    if (await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Check', cancelButton: 'Cancel', wide: true, allowVerticalScrolling: true }) !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    const chosen = rows.filter(r => r.querySelector('input').checked).map(r => entries[Number(r.dataset.k)]);
+    if (!chosen.length) return;
+    const per = Math.min(20, Math.max(1, Math.round(Number(box.querySelector('.risu-ac-per').value) || 2)));
+    const batch = Number(box.querySelector('.risu-ac-batch').value);
+    st.imageTagsCheckPer = per;
+    st.imageTagsCheckWish = box.querySelector('.risu-ac-wish').value.trim();
+    try { (await import('./settings.js')).saveSettings(); } catch { }
+    const wish = st.imageTagsCheckWish;
+    const step = batch > 0 ? batch : chosen.length;
+    const parts = [];
+    for (let k = 0; k < chosen.length; k += step) parts.push(chosen.slice(k, k + step));
+    let fixedCount = 0, okCount = 0;
+    try {
+        for (let n = 0; n < parts.length; n++) {
+            const of = parts.length > 1 ? ` (batch ${n + 1} of ${parts.length})` : '';
+            markStep(`the AI was checking entries${of}`);
+            const found = await aiCheckPart(parts[n], list, { per, wish, label: of });
+            if (!found) break;
+            okCount += found.ok;
+            if (!found.fixes.length) continue;
+            markStep(`the AI check's results were open${of}`);
+            const use = await confirmFixes(found.fixes, of, n + 1 < parts.length);
+            if (!use) break;
+            if (!use.length) continue;
+            markStep(`saving the fixes${of}`);
+            await saveFixes(use, books, list);
+            fixedCount += use.length;
+        }
+    } finally { markStep(null); }
+    toast()?.success(`AI check: ${fixedCount} entr${fixedCount === 1 ? 'y' : 'ies'} fixed, ${okCount} found fine.`, 'Image tags');
+}
+
+/** Asks the AI about some entries. Returns { fixes: [{ e, issues, text, rename, add }], ok } or null if stopped. */
+async function aiCheckPart(part, list, { per, wish, label }) {
+    const ac = new AbortController();
+    const t = progressPill(`Image tags: the AI is checking${label}…`, { onStop: () => ac.abort(), stopLabel: 'Stop (keeps what\'s checked)' });
+    const st = getSettings();
+    const opts = { maxTokens: Number(st.assistantMaxTokens) || 8000, signal: ac.signal };
+    const sys = wish ? `${AICHECK_SYSTEM}\n\nTHE USER SAYS (keep it in mind): ${wish}` : AICHECK_SYSTEM;
+    const groups = [];
+    for (let k = 0; k < part.length; k += per) groups.push(part.slice(k, k + per));
+    const fixes = [];
+    let ok = 0, done = 0, next = 0;
+    const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
+    const worker = async () => {
+        while (next < groups.length && !ac.signal.aborted) {
+            const g = groups[next++];
+            const text = g.map((e, k) => {
+                const imgs = entryImages(list, e.x, e.plan.pics);
+                const pics = e.plan.pics.map((p, i) => `${imgs[i]?.name ?? '(none)'} = ${p.url}${imgs[i]?.dupOf ? ` (merged into ${imgs[i].dupOf})` : ''}`).join('\n');
+                return `E${k + 1}: "${e.orig.comment || 'entry'}"\nORIGINAL:\n${e.orig.content ?? ''}\n\nCONVERTED:\n${e.copy.content ?? ''}\n\nPICTURES:\n${pics}`;
+            }).join('\n\n=====\n\n');
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    const reply = String(await sendRisuRequest([{ role: 'system', content: sys }, { role: 'user', content: text }], 'assistant', opts) ?? '');
+                    const j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
+                    g.forEach((e, k) => {
+                        const r = j.entries?.[`E${k + 1}`];
+                        if (!r || r.ok || !String(r.text ?? '').trim()) { if (r) ok++; return; }
+                        fixes.push({ e, issues: (Array.isArray(r.issues) ? r.issues : []).map(String), text: String(r.text).trim(), rename: r.rename && typeof r.rename === 'object' ? r.rename : {}, add: Array.isArray(r.add) ? r.add.filter(a => a?.name && /^https?:/.test(a?.link ?? '')) : [] });
+                    });
+                    break;
+                } catch (err) { if (ac.signal.aborted) break; }
+            }
+            done += g.length;
+            t.set(`Image tags: the AI is checking${label} ${done}/${part.length}`);
+        }
+    };
+    try { await Promise.all(Array.from({ length: Math.max(1, Math.min(par, groups.length)) }, worker)); } finally { t.done(); }
+    return { fixes, ok };
+}
+
+/** Shows the AI's fixes; returns the ones to use ([] = none in this batch), or null to stop. */
+async function confirmFixes(fixes, of, more) {
+    const c = ctx();
+    const macros = (t) => (String(t ?? '').match(/\{\{[\s\S]*?\}\}/g) ?? []).sort().join('\n');
+    const box = document.createElement('div');
+    box.className = 'risu-imgtags';
+    box.innerHTML = `<h3>AI check${esc(of)}</h3><p>${fixes.length} entr${fixes.length === 1 ? 'y needs' : 'ies need'} a fix. Untick what you don't want; you can edit a fix before saving. Fixed entries are marked, so later automatic rebuilds leave them as they are.</p>
+${fixes.map((f, k) => {
+        const warn = [];
+        if (macros(f.text) !== macros(f.e.orig.content)) warn.push('its macros differ from the original’s');
+        const links = [...pictureLinks(f.e.orig.content)].filter(u => f.text.includes(u));
+        if (links.length) warn.push(`${links.length} picture link${links.length === 1 ? ' is' : 's are'} still in it`);
+        return `<div class="risu-imgtags-review" data-k="${k}"><label class="checkbox_label"><input type="checkbox" class="risu-ac-use" checked><b>${esc(f.e.orig.comment || 'entry')}</b></label>
+<ul>${f.issues.map(i => `<li>${esc(i)}</li>`).join('')}${Object.keys(f.rename).length ? `<li>renames: ${esc(Object.entries(f.rename).map(([a, b]) => `${a} → ${b}`).join(', '))}</li>` : ''}${f.add.length ? `<li>adds: ${esc(f.add.map(a => a.name).join(', '))}</li>` : ''}</ul>
+${warn.length ? `<p class="risu-imgtags-err">Careful: ${esc(warn.join('; '))}.</p>` : ''}
+<div class="risu-imgtags-cmp"><div><b>Converted now</b><pre>${esc(f.e.copy.content ?? '')}</pre></div><div><b>The AI's fix</b> <small>(you can edit it)</small><textarea class="text_pole risu-ac-text" rows="12">${esc(f.text)}</textarea></div></div>
+<details><summary>Original</summary><pre>${esc(f.e.orig.content ?? '')}</pre></details></div>`;
+    }).join('')}`;
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Save the ticked fixes', cancelButton: more ? 'Stop' : 'Cancel', wide: true, large: true, allowVerticalScrolling: true });
+    if (r !== c.POPUP_RESULT.AFFIRMATIVE) { box.replaceChildren(); return null; }
+    const use = fixes.filter((f, k) => { const row = box.querySelector(`.risu-imgtags-review[data-k="${k}"]`); f.text = row.querySelector('.risu-ac-text').value.trim(); return row.querySelector('.risu-ac-use').checked && f.text; });
+    box.replaceChildren();
+    return use;
+}
+
+async function saveFixes(use, books, list) {
+    const c = ctx();
+    for (const f of use) {
+        const key = fromKey(f.e.x);
+        let text = f.text;
+        // renames: the picture list follows (and merged duplicates point to the new name)
+        for (const [from, to] of Object.entries(f.rename)) {
+            const img = list.images.find(i => i.name === from && i.from === key) ?? list.images.find(i => i.name === from);
+            if (!img || !/^[^.\s]+\.\S+$/.test(String(to))) continue;
+            const taken = new Set(list.images.filter(i => i !== img).map(i => i.name));
+            const name = uniqueAcross([[String(to)]], taken)[0][0];
+            if (name !== to) text = renameInText(text, String(to), name);
+            for (const o of list.images) if (o.dupOf === img.name) o.dupOf = name;
+            img.name = name; img.char = name.split('.')[0];
+            img.tags = name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean);
+        }
+        for (const a of f.add) {
+            if (list.images.some(i => i.from === key && i.orig === a.link)) continue;
+            const name = String(a.name);
+            list.images.push({ name, char: name.split('.')[0], label: name.split('.')[0], tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: a.link, orig: a.link, from: key });
+        }
+        books.get(f.e.x.book).entries[f.e.x.copy].content = text;
+        f.e.copy.content = text;
+        f.e.x.pinned = true; // rebuilds leave it as it is now
+    }
+    for (const [name, data] of books) {
+        if (!use.some(f => f.e.x.book === name)) continue;
+        await saveBook(name, data);
+        try { c.reloadWorldInfoEditor?.(name); } catch { }
+    }
+    await saveImageList({ ...list });
+    lookupCache = null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1489,6 +1681,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
   <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
   ${list ? `<div class="menu_button menu_button_icon" data-act="again"><i class="fa-solid fa-pen-to-square"></i><span>Review converted entries</span></div>
   <div class="menu_button menu_button_icon" data-act="verify"><i class="fa-solid fa-list-check"></i><span>Check against the originals</span></div>
+  <div class="menu_button menu_button_icon" data-act="aicheck"><i class="fa-solid fa-user-check"></i><span>Check with the AI</span></div>
   <div class="menu_button menu_button_icon" data-act="cleanup"><i class="fa-solid fa-broom"></i><span>Clean up converted entries</span></div>
   <div class="menu_button menu_button_icon" data-act="dupes"><i class="fa-solid fa-clone"></i><span>Find duplicates</span></div>
   <div class="menu_button menu_button_icon" data-act="chatlinks"><i class="fa-solid fa-link-slash"></i><span>Convert links in this chat</span></div>
@@ -1503,7 +1696,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
     let chosen = null;
     box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, verify: verifyFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, dupes: dupesFlow, cleanup: cleanupFlow, verify: verifyFlow, aicheck: aiCheckFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
@@ -2168,7 +2361,13 @@ async function saveReviewed(chosen, books, list, of = '') {
         const others = new Set(list.images.filter(i => !it.imgs.includes(i)).map(i => i.name));
         it.ch.names = uniqueAcross([it.ch.names], others)[0];
         const b = buildEntry(it.ch.before, it.ch.pics, it.ch.names, it.ch.info, it.hidden, it.x.drop);
-        books.get(it.x.book).entries[it.x.copy].content = b.newText;
+        const copyEntry_ = books.get(it.x.book).entries[it.x.copy];
+        if (it.x.pinned) {
+            // fixed by the AI check: keep its text, only swap the renamed names
+            let t = copyEntry_.content ?? '';
+            b.images.forEach((img, k) => { const old = it.imgs[k]; if (old && !old.dupOf && old.name !== img.name) t = renameInText(t, old.name, img.name); });
+            copyEntry_.content = t;
+        } else copyEntry_.content = b.newText;
         b.images.forEach((img, k) => {
             const old = it.imgs[k];
             if (!old) { list.images.push({ ...img, from: fromKey(it.x) }); return; }
@@ -2241,7 +2440,7 @@ async function restoreFlow() {
 /* ------------------------------------------------------------------ */
 /* Packs: converted entries + picture list + pictures, to share        */
 /* ------------------------------------------------------------------ */
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), verify: () => verifyFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), dupes: () => dupesFlow(), cleanup: () => cleanupFlow(), verify: () => verifyFlow(), aicheck: () => aiCheckFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();
@@ -2298,7 +2497,7 @@ async function packBytes(onProgress) {
         manifest.images.push({ name: img.name, char: img.char, label: img.label, tags: img.tags, orig: img.orig, file, ...(img.dupOf ? { dupOf: img.dupOf } : {}), ...(img.from ? { from: img.from } : {}), ...(img.fp ? { fp: img.fp } : {}) });
     }
     const { entries, guides } = await loadConverted(list);
-    for (const e of entries) manifest.converted.push({ book: e.x.book, uid: e.x.uid, comment: e.orig.comment ?? '', hash: textHash(e.orig.content), ...(e.x.loose ? { loose: true } : {}), ...(e.x.drop?.length ? { drop: e.x.drop } : {}) });
+    for (const e of entries) manifest.converted.push({ book: e.x.book, uid: e.x.uid, comment: e.orig.comment ?? '', hash: textHash(e.orig.content), ...(e.x.loose ? { loose: true } : {}), ...(e.x.drop?.length ? { drop: e.x.drop } : {}), ...(e.x.pinned ? { pinned: true, text: e.copy.content ?? '' } : {}) });
     for (const g of guides) manifest.guides.push({ book: g.x.book, uid: g.x.uid, comment: g.orig?.comment ?? '', hash: g.orig ? textHash(g.orig.content) : null, entry: g.copy });
     files.unshift(['manifest.json', new TextEncoder().encode(JSON.stringify(manifest))]);
     return zipStore(files);
@@ -2375,13 +2574,16 @@ export async function applyPack(bytes) {
             const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
             const b = buildEntry(orig.content, plan.pics, names, plan.info, hidden, r.drop);
             const uid = Object.entries(data.entries).find(([, e]) => e === orig)[0];
-            const copy = copyEntry(data, uid, b.newText);
-            list.converted.push({ book: name, uid: Number(uid), copy, ...(r.loose ? { loose: true } : {}), ...(r.drop?.length ? { drop: r.drop } : {}) });
+            // an entry fixed by the AI check keeps its text, if the original is the same one
+            const keepText = r.pinned && r.text && r.hash && textHash(orig.content) === r.hash;
+            const copy = copyEntry(data, uid, keepText ? r.text : b.newText);
+            list.converted.push({ book: name, uid: Number(uid), copy, ...(r.loose ? { loose: true } : {}), ...(r.drop?.length ? { drop: r.drop } : {}), ...(keepText ? { pinned: true } : {}) });
             const from = `${name}#${uid}`;
             b.images.forEach((img, k) => {
                 const p = imgs[k];
                 list.images.push({ ...img, ...(p ? { label: p.label ?? img.label, url: urlOf(p), ...(p.dupOf ? { dupOf: p.dupOf } : {}), ...(p.fp ? { fp: p.fp } : {}) } : {}), from });
             });
+            if (keepText) for (const p of packList.images.filter(i => i.from === `${r.book}#${r.uid}` && !imgs.includes(i))) list.images.push({ name: p.name, char: p.char, label: p.label, tags: p.tags ?? [], orig: p.orig, url: urlOf(p), from });
             if (r.hash && textHash(orig.content) !== r.hash) report.changed.push(r.comment || orig.comment);
             report.applied.push(r.comment || orig.comment);
             data.__touched = true;
