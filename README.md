@@ -467,6 +467,15 @@ opens after updating it may still be slow once on that device; after that
 it's small. The Performance report shows how big it is. Turn this off in
 the settings to keep everything.
 
+SillyTavern's **token count cache** lives in the same browser storage, covers
+every chat and never shrinks; it's read when the page loads and rewritten on
+every save, which can also take minutes in Safari once it's big. **Clear
+browser caches…** in the Performance window removes both (token cache and
+all chats' itemization) and reloads the page; chats, characters and settings
+are on the server and stay. Long freezes in the report now also name the
+SillyTavern events right after them (and RisuCompat's own steps), so you can
+tell which part of SillyTavern's work the freeze was in.
+
 ### When the page stops responding
 
 A page that froze can't show a report, so the extension notes each step

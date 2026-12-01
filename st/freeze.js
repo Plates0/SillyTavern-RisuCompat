@@ -31,7 +31,7 @@ export function noteDraw(label) {
  * times): a RisuCompat step, the browser drawing what RisuCompat just put on
  * the page, the tab being in the background, or none of those.
  */
-export function explainFreeze(start, end) {
+export function explainFreeze(start, end, { after = false } = {}) {
     if (hiddenSpans.some(h => h.start < end && (h.end ?? Infinity) > start)) return { kind: 'hidden', text: 'the tab was in the background (not a real freeze)' };
     const steps = timeline.filter(t => t.start < end && (t.end ?? Infinity) > start);
     const running = steps.some(t => t.end == null || t.end >= end - 5);
@@ -49,7 +49,7 @@ export function explainFreeze(start, end) {
         if (covered < (end - start) / 2) return { kind: 'other', text: `while RisuCompat was ${top.label}, but its own work took little of that time: most likely SillyTavern, another extension or the browser` };
         return { kind: 'step', text: `while RisuCompat was ${top.label}` };
     }
-    return { kind: 'other', text: 'outside RisuCompat steps (SillyTavern, another extension or the browser)' + clues(start, end) };
+    return { kind: 'other', text: 'outside RisuCompat steps (SillyTavern, another extension or the browser)' + clues(start, end, after) };
 }
 
 // Clues for freezes that weren't RisuCompat's: requests the page was waiting
@@ -58,22 +58,25 @@ export function explainFreeze(start, end) {
 const syncReqs = [];  // { url, start, end }
 const fetches = [];   // { url, start, end }
 const events = [];    // { name, start, end }
-const keep = (list, item, max = 300) => { list.push(item); if (list.length > max) list.splice(0, list.length - max); return item; };
+const keep = (list, item, max = 2000) => { list.push(item); if (list.length > max) list.splice(0, list.length - max); return item; };
 const shortUrl = (u) => { try { const x = new URL(String(u), location.href); return (x.origin === location.origin ? '' : x.host) + x.pathname; } catch { return String(u).slice(0, 80); } };
 const overlaps = (x, start, end) => x.start < end && (x.end ?? Infinity) > start;
 
-function clues(start, end) {
+function clues(start, end, after = false) {
     const out = [];
     const slow = slowCallsDuring(start, end).slice(0, 3);
     if (slow.length) out.push(`slow: ${slow.map(x => `${x.label}${x.who ? ` from ${x.who}` : ''}${x.size ? ` on ${x.size} chars` : ''} ${((x.end - x.start) / 1000).toFixed(1)} s`).join(', ')}`);
     const sync = syncReqs.filter(r => overlaps(r, start, end));
     if (sync.length) out.push(`the page was locked waiting for ${sync.map(r => `${r.url} (took ${(((r.end ?? end) - r.start) / 1000).toFixed(1)} s)`).join(', ')}, a synchronous request`);
-    const ev = events.filter(e => overlaps(e, start, end) && e.start < start + 50).map(e => e.name);
+    const ev = events.filter(e => !e.ours && overlaps(e, start, end) && e.start < start + 50).map(e => e.name);
     if (ev.length) out.push(`SillyTavern was handling ${[...new Set(ev)].slice(0, 4).join(', ')}`);
     const f = fetches.filter(r => overlaps(r, start, end)).map(r => r.url);
     if (f.length) out.push(`requests pending: ${[...new Set(f)].slice(0, 4).join(', ')}`);
     const before = [...events].reverse().find(e => e.start <= start);
     if (before && !ev.length) out.push(`last SillyTavern event before it: ${before.name} (${((start - before.start) / 1000).toFixed(1)} s earlier)`);
+    // and the first ones after it: the freeze was in the code between them
+    const next = after ? events.filter(e => e.start >= end - 5).slice(0, 3) : [];
+    if (next.length) out.push(`next SillyTavern events: ${next.map(e => `${e.name} (${((e.start - end) / 1000).toFixed(1)} s after)`).join(', ')}`);
     return out.length ? '; ' + out.join('; ') : '';
 }
 
@@ -262,6 +265,8 @@ function store() {
 export function stageStart(label, who = {}) {
     const mark = { label, start: performance.now(), end: null };
     timeline.push(mark);
+    // also in the event list, so a freeze can be placed between SillyTavern's events and ours
+    if (typeof keep === 'function') keep(events, { name: `(RisuCompat ${label})`, start: mark.start, end: null, ours: true });
     if (timeline.length > 200) timeline.splice(0, timeline.length - 200);
     stack.push(label);
     if (stack.length === 1) current = { step: '', at: Date.now(), ...who };

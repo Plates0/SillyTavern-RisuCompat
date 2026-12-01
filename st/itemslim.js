@@ -105,3 +105,31 @@ export async function itemizationLines() {
         return [`Prompt Itemization stored for this chat: ${z.entries} replies, about ${mb} MB of text${z.slim ? ` (${z.slim} older ones slimmed)` : ''}${s.slimItemization === false ? ' · slimming is off' : ''}`];
     } catch { return []; }
 }
+
+/**
+ * Clears what SillyTavern keeps in this browser for speed only: its token
+ * count cache and the Prompt Itemization of every chat. Both are rebuilt as
+ * you chat; chats, characters and settings are on the server and untouched.
+ * The page reloads right away, before SillyTavern writes its copies back.
+ */
+export async function clearBrowserCaches() {
+    const c = ctx();
+    let usage = '';
+    try { const e = await navigator.storage?.estimate?.(); if (e?.usage) usage = ` This browser holds about ${(e.usage / 1048576).toFixed(0)} MB for SillyTavern right now.`; } catch { }
+    const ok = await c.callGenericPopup(`<h3>Clear SillyTavern's browser caches?</h3>
+<p>Removes the token count cache and the Prompt Itemization of every chat that this browser keeps. SillyTavern reads and rewrites them on every chat open and save; when they grow big, that alone can take minutes in Safari (iPhone, iPad, Mac).${usage}</p>
+<p>Your chats, characters and settings are on the server and stay as they are. Old replies lose their itemization popup; token counts are recounted as needed. The page reloads.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Clear and reload', cancelButton: 'Cancel' });
+    if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return false;
+    // the stores SillyTavern uses (localforage databases)
+    const names = ['SillyTavern_ChatCompletions', 'SillyTavern_Prompts'];
+    let lf = null;
+    try { lf = (await import('/lib.js')).localforage; } catch { }
+    for (const name of names) {
+        try {
+            if (lf?.createInstance) await lf.createInstance({ name }).clear();
+            else await new Promise((res) => { const q = indexedDB.deleteDatabase(name); q.onsuccess = q.onerror = q.onblocked = () => res(); });
+        } catch (e) { console.warn('[RisuCompat] clearing', name, e); }
+    }
+    location.reload();
+    return true;
+}

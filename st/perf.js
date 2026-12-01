@@ -19,7 +19,7 @@ const EXT_DIR = new URL('..', import.meta.url).pathname; // e.g. /scripts/extens
 /** Version of the code that is actually running (catches a stale browser cache after an update). */
 export let extVersion = '?';
 fetch(new URL('../manifest.json', import.meta.url), { cache: 'no-store' }).then(r => r.json()).then(m => { extVersion = m.version ?? '?'; }).catch(() => { });
-export const CODE_VERSION = '0.9.20';
+export const CODE_VERSION = '0.9.21';
 
 /* ------------------------------------------------------------------ */
 /* Timings                                                             */
@@ -55,7 +55,7 @@ function startLagMonitor() {
             if (why.kind === 'hidden') { lag.hidden += late; expected = performance.now() + 100; lagTimer = setTimeout(tick, 100); return; }
             lag.count++;
             lag.total += late;
-            lag.worst.push({ at: now - late - since, duration: late, why: late >= 1000 ? why.text : '' });
+            lag.worst.push({ at: now - late - since, duration: late, why: late >= 1000 ? why.text : '', start: expected, end: now });
             lag.worst.sort((a, b) => b.duration - a.duration);
             if (lag.worst.length > 8) lag.worst.length = 8;
             if (late > 100) lastLongFrameEnd = Math.max(lastLongFrameEnd, now);
@@ -171,7 +171,7 @@ export function perfReport(extra = []) {
     lines.push(`Measured since ${sinceLabel}, ${fmt(elapsed)} ago`);
     lines.push(`Browser: ${navigator.userAgent}`);
     for (const l of extra) lines.push(l);
-    lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} ${w.at < 0 ? 'starting before the chat opened' : `at +${fmt(w.at)}`}${w.why ? ` (${w.why})` : ''}`).join(', ')}` : ''}${lag.hidden > 1000 ? ` · not counted: ${fmt(lag.hidden)} with the tab in the background` : ''}`);
+    lines.push(`Page frozen (timer check): ${lag.count}×, total ${fmt(lag.total)}${lag.worst.length ? `, worst ${lag.worst.map(w => `${fmt(w.duration)} ${w.at < 0 ? 'starting before the chat opened' : `at +${fmt(w.at)}`}${w.duration >= 1000 ? ` (${explainFreeze(w.start, w.end, { after: true }).text})` : ''}`).join(', ')}` : ''}${lag.hidden > 1000 ? ` · not counted: ${fmt(lag.hidden)} with the tab in the background` : ''}`);
     const slow = slowCallsSummary(0);
     lines.push(slow.length
         ? `Slow calls since the page loaded (over 0.15 s; count · total · slowest):\n${slow.map(g => `  ${g.k}: ${g.n}× · ${fmt(g.total)} · ${fmt(g.worst)}${g.size ? ` · up to ${g.size} chars` : ''}`).join('\n')}`
