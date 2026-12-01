@@ -412,10 +412,15 @@ marked "guessed" in the list of entries and the comparison, and always go to
 the AI review to be checked. Links that don't look like pictures (no picture
 ending, not a picture host, not in an img tag) are left as they are and
 counted. Entries found only by guessing aren't ticked to start with.
-**Macros and videos are never touched**: a line with a `{{macro}}` in it
-(also a `{{random::link::link}}`) and video links (`.mp4`, `.webm`, YouTube
-…, `<video>`/`<iframe>`) stay exactly as they are, with the lines around
-them. Pictures inside `{{#if}} … {{/if}}` or another block keep their place:
+**Macros and videos stay**: a line with a `{{macro}}` in it keeps its macro
+exactly; only picture links inside it become names, so
+`{{random::link::link::link}}` becomes `{{random::kita.happy::kita.happy_2::kita.happy_3}}`
+(also inside `<img src="{{random::…}}">`). Their tags come from the text on
+the same line or the nearest Tags line above, they're marked "guessed" so the
+AI review names them (it sees each one as `[#N]` inside the macro), and they
+go into the picture list but not into the written list, since the macro
+already picks one. Video links (`.mp4`, `.webm`, YouTube …,
+`<video>`/`<iframe>`) stay exactly as they are, with the lines around them. Pictures inside `{{#if}} … {{/if}}` or another block keep their place:
 a macro or markup line between pictures starts a separate list there.
 **Notes on when to use a picture stay with it**: in the
 Tags line (`Tags: Kita, angry (use when she's furious)` or `… — only at

@@ -34,7 +34,27 @@ const IMG_HOST = /^https?:\/\/(?:[^/]*\.)?(?:imgchest\.com|imgur\.com|catbox\.mo
 const VIDEO_EXT = /\.(?:mp4|webm|mov|m4v|mkv|ogv|avi|gifv|m3u8)(?:[?#]|$)/i;
 const VIDEO_HOST = /^https?:\/\/(?:[^/]*\.)?(?:youtube\.com|youtu\.be|vimeo\.com|streamable\.com|twitch\.tv|tiktok\.com|bilibili\.com|nicovideo\.jp|dailymotion\.com)\//i;
 export const isVideo = (url, line = '') => VIDEO_EXT.test(url) || VIDEO_HOST.test(url) || /<\s*(?:video|source|iframe|audio|embed)\b/i.test(line);
-/** A line with a {{macro}} in it is never changed. */
+/** A link that points to a picture by itself (its ending or its host), video or not. */
+export const isPictureLink = (url) => !isVideo(url) && (IMG_EXT.test(url) || IMG_HOST.test(url));
+const MACRO = /\{\{[\s\S]*?\}\}/g;
+/** The parts of a macro: "{{random::a::b}}" → ["{{random", "a", "b}}"] (also the old "a, b" form). */
+const macroParts = (seg) => seg.split(/::|,(?=\s*https?:\/\/)|\|(?=\s*https?:\/\/)/);
+const PART_LINK = /https?:\/\/[^\s<>"'`(){}[\]|]+/;
+/** The picture links inside a line's macros. */
+export function macroLinks(line) {
+    const out = [];
+    for (const seg of String(line ?? '').match(MACRO) ?? []) for (const part of macroParts(seg)) { const u = PART_LINK.exec(part)?.[0]; if (u && isPictureLink(u) && !out.includes(u)) out.push(u); }
+    return out;
+}
+/** Swaps links for names inside a line's macros, and nothing else of the line. */
+export function swapInMacros(line, names) {
+    return String(line).replace(MACRO, (seg) => {
+        const parts = seg.split(/(::|,(?=\s*https?:\/\/)|\|(?=\s*https?:\/\/))/);
+        return parts.map(part => part.replace(PART_LINK, (u) => names.get(u) ?? u)).join('');
+    });
+}
+
+/** A line with a {{macro}} in it is never changed (except picture links inside its macros, which become names). */
 export const hasMacro = (line) => /\{\{|\}\}/.test(String(line ?? ''));
 export const looksLikePicture = (url, line = '') => !isVideo(url, line) && !hasMacro(line) && (IMG_EXT.test(url) || IMG_HOST.test(url) || /<?\s*i?m?g\b[^>]*s?r?c\s*=/i.test(line));
 
@@ -278,7 +298,7 @@ export function listBlock(images, fmt = currentFormat()) {
 }
 
 /** The entry with its picture lines replaced by `block` (where the first one was). */
-export function composeEntry(text, pics, block, dropLines = null) {
+export function composeEntry(text, pics, block, dropLines = null, swaps = null) {
     const lines = String(text).split('\n');
     const drop = new Set();
     for (const p of pics) for (let k = p.start; k <= p.end; k++) drop.add(k);
@@ -294,7 +314,7 @@ export function composeEntry(text, pics, block, dropLines = null) {
             return;
         }
         if (gone && l.trim() && gone.has(l.trim()) && !/<\/?[\w:.-]+[^>]*>|\{\{/.test(l)) return; // removed by a clean-up (markup and macros never are)
-        out.push(l);
+        out.push(swaps?.size && hasMacro(l) ? swapInMacros(l, swaps) : l); // picture links inside macros become names
     });
     return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -307,11 +327,15 @@ export function buildEntry(text, pics, names, info, hidden = null, dropLines = n
         const char = name.split('.')[0];
         return { name, char, label: x?.char === char ? x.label : char, tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: p.url, orig: p.url, ...(p.note ? { note: p.note } : {}) };
     });
-    const parts = splitAtStructure(text, pics);
-    const visible = (k) => !hidden?.has(k);
-    if (parts.length === 1) return { images, newText: composeEntry(text, pics, listBlock(images.filter((_, k) => visible(k))), dropLines) };
+    const swaps = new Map(pics.map((p, k) => [p.url, names[k]]));
+    const listed = pics.map((p, k) => k).filter(k => !pics[k].inMacro);
+    const lp = listed.map(k => pics[k]);
+    const visible = (k) => !hidden?.has(k) && !pics[k].inMacro;
+    if (!listed.length) return { images, newText: composeEntry(text, [], '', dropLines, swaps) };
+    const parts = splitAtStructure(text, lp).map(ks => ks.map(n => listed[n]));
+    if (parts.length === 1) return { images, newText: composeEntry(text, lp, listBlock(listed.filter(visible).map(k => images[k])), dropLines, swaps) };
     const blocks = parts.map(ks => ({ at: Math.min(...ks.map(k => pics[k].start)), text: listBlock(ks.filter(visible).map(k => images[k])) }));
-    return { images, newText: composeEntry(text, pics, blocks, dropLines) };
+    return { images, newText: composeEntry(text, lp, blocks, dropLines, swaps) };
 }
 
 /**
@@ -342,12 +366,65 @@ function splitAtStructure(text, pics) {
 export function planEntry(text, taken = new Set()) {
     const found = findPictures(text);
     const { guessed, otherLinks } = guessMissed(text, found);
-    const pics = guessed.length ? [...found, ...guessed].sort((a, b) => a.start - b.start || a.end - b.end) : found;
+    const inMacros = macroPictures(text, [...found, ...guessed]);
+    const pics = guessed.length || inMacros.length ? [...found, ...guessed, ...inMacros].sort((a, b) => a.start - b.start || a.end - b.end) : found;
     if (pics.length < 2) return null;
-    const auto = autoNames(pics, taken);
+    const auto = inMacros.length ? namesWithMacros(pics, taken) : autoNames(pics, taken);
     const built = buildEntry(text, pics, auto.names, auto.info);
     const hasSeq = auto.info.some(x => x.seq);
-    return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq, labeled: pics.some(p => p.label), guessed: guessed.length, sure: found.length, otherLinks };
+    return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq, labeled: pics.some(p => p.label), guessed: guessed.length + inMacros.length, inMacros: inMacros.length, sure: found.length, otherLinks };
+}
+
+/**
+ * Names when some pictures are inside macros: the others are named as usual;
+ * each macro picture on its own (variants get _2, _3, not a sequence), with
+ * the bot's main character in front when its tags came from loose text.
+ */
+function namesWithMacros(pics, taken) {
+    const normalIdx = pics.map((p, k) => k).filter(k => !pics[k].inMacro);
+    const a = normalIdx.length ? autoNames(normalIdx.map(k => pics[k]), taken) : { names: [], info: [], unclear: [] };
+    const names = new Array(pics.length), info = new Array(pics.length);
+    normalIdx.forEach((k, n) => { names[k] = a.names[n]; info[k] = a.info[n]; });
+    const counts = new Map();
+    for (const n of a.names) { const ch = n.split('.')[0]; counts.set(ch, (counts.get(ch) ?? 0) + 1); }
+    const main = [...counts].sort((x, y) => y[1] - x[1])[0]?.[0];
+    const mainLabel = a.info.find(x => x?.char === main)?.label ?? main;
+    const used = new Set([...taken, ...a.names]);
+    pics.forEach((p, k) => {
+        if (!p.inMacro) return;
+        let tags = p.tags;
+        if (main && slugTag(tags[0]) !== main && !pics.some(q => !q.inMacro && slugTag(q.tags[0]) === slugTag(tags[0]))) tags = [mainLabel, ...tags];
+        const one = autoNames([{ ...p, tags }], new Set());
+        let name = one.names[0];
+        const base = name;
+        for (let n = 2; used.has(name); n++) name = `${base}_${n}`;
+        used.add(name);
+        names[k] = name; info[k] = one.info[0];
+    });
+    return { names, info, unclear: a.unclear ?? [] };
+}
+
+/**
+ * Picture links inside macros ({{random::link::link}}): the macro stays, only
+ * each link becomes a name. Their tags come from the text on the same line
+ * (outside the macro) or the nearest Tags line above; they're marked guessed
+ * so the AI review names them. They aren't written into the list (the macro
+ * already shows one), but they're in the picture list so they show.
+ */
+function macroPictures(text, already) {
+    const lines = String(text ?? '').split('\n');
+    const have = new Set(already.map(p => p.url));
+    const out = [];
+    lines.forEach((line, i) => {
+        if (!hasMacro(line)) return;
+        const urls = macroLinks(line).filter(u => !have.has(u));
+        if (!urls.length) return;
+        const outside = line.replace(MACRO, ' ').replace(/<[^>]*>/g, ' ').replace(/[[\]()*_`|>#"'“”:：=]+/g, ' ').replace(/\s+/g, ' ').trim();
+        let tags = outside && outside.length <= 80 ? splitTags(outside.replace(/^tags?\s+/i, '')).tags : [];
+        for (let k = i - 1; !tags.length && k >= Math.max(0, i - 3); k--) { const t = TAG_LINE.exec(lines[k]); if (t) tags = splitTags(t[1].replace(ANY_LINK, ' ')).tags; }
+        for (const url of urls) { have.add(url); out.push({ start: i, end: i, tags: tags.length ? tags : ['picture'], label: null, url, guessed: true, inMacro: true }); }
+    });
+    return out;
 }
 
 /**
@@ -490,7 +567,7 @@ Check the automatic names and improve them where it helps:
 - The tags are how the AI playing the bot picks a picture from the story, so each name must describe its picture well enough to choose it without seeing it: the expression or mood, what the character is doing, outfit or state of dress, the place, and who else is in it, whenever the entry says so. Keep every telling word of the entry's Tags line, label and notes; never make a name vaguer or shorter than the automatic one, except to drop an exact repeat or the character's own name. 2 to 6 tags is normal; more is fine when the entry gives them. Use the entry's own words (any language).
 - Two pictures must never end up with names that only differ by _2 when the entry says how they differ: put that difference in the tags instead.
 - Never drop or invent pictures.
-- Names marked (guessed) come from links in an unusual format (a broken <img> tag, for example): give them a fitting name from the text and Tags lines around them.
+- Names marked (guessed) come from links in an unusual format (a broken <img> tag, or a link inside a macro like {{random::[#5]::[#6]}}): give them a fitting name from the text and Tags lines around them. Pictures inside one {{random}} are variants of the same moment: give them the same tags plus what tells them apart (or _2, _3 if nothing does).
 To keep the reply small, list ONLY the pictures whose name you change; the others keep their automatic name. An entry that is fine gets {"names": {}}.
 If something that matters is unclear (for example whether some pictures are a sequence or separate moods), you may ask up to 3 short questions in total, and still answer the entries you are sure about. The user can't see the numbers: in a question, name the pictures by their tags or labels as written in the entry (e.g. "the 'Kita, dancing' pictures, step 1 to 3"), and add the #numbers in brackets.
 You may also get ANSWERS THE USER ALREADY GAVE about other entries (often the same bot's other characters). Where one of them settles the same kind of situation in an entry, apply it and don't ask again; put which answer you used in that entry's "applied" (a few words). Only ask when the earlier answers really don't settle it.
@@ -514,7 +591,7 @@ function aiSystem(extra = '') {
 /** The entry as the AI sees it: links replaced by [#N]. */
 export function markedEntry(text, pics) {
     const lines = String(text).split('\n');
-    pics.forEach((p, k) => { lines[p.end] = lines[p.end].replace(p.url, `[#${k + 1}]`); });
+    pics.forEach((p, k) => { lines[p.end] = p.inMacro ? swapInMacros(lines[p.end], new Map([[p.url, `[#${k + 1}]`]])) : lines[p.end].replace(p.url, `[#${k + 1}]`); });
     return lines.join('\n');
 }
 
@@ -1124,9 +1201,9 @@ export async function checkConverted(list) {
         const mine = list.images.filter(i => i.from === key);
         const have = new Set((mine.length ? mine : entryImages(list, e.x, e.plan.pics).filter(Boolean)).map(i => i.orig));
         const missing = [...pictureLinks(e.orig.content)].filter(u => !have.has(u));
-        const leftLinks = [...pictureLinks(e.copy.content)];
+        const leftLinks = [...pictureLinks(e.copy.content), ...String(e.copy.content ?? '').split('\n').flatMap(macroLinks)];
         const imgs = entryImages(list, e.x, e.plan.pics);
-        const shown = imgs.filter(i => i && !i.dupOf);
+        const shown = imgs.filter((i, k) => i && !i.dupOf && !e.plan.pics[k]?.inMacro); // macro pictures aren't in the written list
         const expected = shown.length ? listBlock(shown).split('\n').filter(l => l && !/^Example:/.test(l)) : [];
         const copyText = String(e.copy.content ?? '');
         const copyLines = new Set(copyText.split('\n').map(l => l.trim()));
@@ -1137,7 +1214,9 @@ export async function checkConverted(list) {
         const dropped = new Set((e.x.drop ?? []).map(l => String(l).trim()));
         const lostLines = String(e.orig.content ?? '').split('\n').map((l, k) => (inPics.has(k) ? '' : l.trim())).filter(l => l && !copyLines.has(l) && (!dropped.has(l) || hasMacro(l) || MARKUP_LINE.test(l)));
         const macrosIn = (t) => { const m = new Map(); for (const x of String(t ?? '').match(/\{\{[\s\S]*?\}\}/g) ?? []) m.set(x, (m.get(x) ?? 0) + 1); return m; };
-        const mo = macrosIn(e.orig.content), mc = macrosIn(copyText);
+        // macros: the original's, with its picture links as the names they became
+        const swapMap = new Map(e.plan.pics.map((p, k) => [p.url, imgs[k]?.name]).filter(([, n]) => n));
+        const mo = macrosIn(String(e.orig.content ?? '').split('\n').map(l => (hasMacro(l) ? swapInMacros(l, swapMap) : l)).join('\n')), mc = macrosIn(copyText);
         const lostMacros = [...mo].filter(([x, n]) => (mc.get(x) ?? 0) < n).map(([x]) => x);
         const lostVideos = [...new Set((String(e.orig.content ?? '').match(ANY_LINK) ?? []).filter(u => isVideo(u) || /<\s*(?:video|source|iframe)\b[^>]*$/i.test(String(e.orig.content).slice(0, String(e.orig.content).indexOf(u)).split('\n').pop())))].filter(u => !copyText.includes(u));
         if (missing.length || leftLinks.length || offList.length || lostLines.length || lostMacros.length || lostVideos.length) rows.push({ e, missing, leftLinks, offList, lostLines, lostMacros, lostVideos, pics: e.plan.pics.length, listed: shown.length });
@@ -1216,6 +1295,7 @@ function renameInText(text, oldName, newName) {
     const oldRest = oldName.slice(oc.length + 1), newRest = newName.slice(nc.length + 1);
     const esc2 = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return String(text)
+        .replace(MACRO, (seg) => seg.split(/(::)/).map(p => (p.trim() === oldName ? p.replace(oldName, newName) : p.replace(new RegExp(`^(\\{\\{[^:]*:)?${esc2(oldName)}(\\}\\})?$`), (m, a = '', b = '') => `${a}${newName}${b}`))).join(''))
         .replace(new RegExp(`(<img[^>]*src=["']?)${esc2(oldName)}(?=["'\\s>])`, 'g'), `$1${newName}`)
         .replace(new RegExp(`^(\\s*)${esc2(oldRest)}(\\s+—\\s.*)?$`, 'gm'), (m, sp, note) => `${sp}${newRest}${note ?? ''}`);
 }
@@ -1529,7 +1609,7 @@ async function loadConverted(list) {
 }
 
 /** What's left of an entry besides its picture list, as the AI sees it. */
-const leftText = (e) => composeEntry(e.orig.content ?? '', e.plan.pics, '[PICTURE LIST]', e.x.drop);
+const leftText = (e) => composeEntry(e.orig.content ?? '', e.plan.pics.filter(p => !p.inMacro), '[PICTURE LIST]', e.x.drop);
 
 /** The lines a clean-up may remove: whole text lines of the original, outside the pictures. */
 function removableLines(e) {
