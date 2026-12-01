@@ -1490,7 +1490,11 @@ async function chooseWork(books, changes) {
 <div class="risu-it-list"></div>
 <details class="risu-it-more" ${changes.length ? '' : 'open'}><summary><b>Not found automatically? Pick other entries</b></summary>
 <p><small>For picture lists in another format. Every link in a picked entry counts as a picture, and the text next to it (or the short line above it) becomes its tags. These entries always get the AI review (unless it's off), and you see them in the comparison before anything is saved.</small></p>
-<input type="search" class="text_pole risu-it-mfilter" placeholder="Search the other entries (name, text)…">
+<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-it-mfilter" placeholder="Search the other entries (name, text)…">
+  <div class="menu_button risu-it-mall">Select shown</div><div class="menu_button risu-it-mnone">Clear shown</div></div>
+<label class="checkbox_label"><input type="checkbox" class="risu-it-monly" checked><span>Only entries with links (<span class="risu-it-mtotal"></span>)</span></label>
+<label class="checkbox_label"><input type="checkbox" class="risu-it-mpics"><span>Only picture links (a picture file ending, a picture host, or an img tag)</span></label>
+<div class="risu-it-mcount"><small></small></div>
 <div class="risu-it-mlist"></div>
 </details>
 <h4>Image instructions</h4>
@@ -1529,26 +1533,54 @@ async function chooseWork(books, changes) {
         listEl.querySelectorAll('.risu-it-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; });
     });
     const extra = new Map(); // all-index → plan
-    const others = all.filter(x => !changes.some(ch => ch.book === x.book && String(ch.uid) === String(x.uid)));
-    const linkCount = (x) => (String(x.e.content ?? '').match(/https?:\/\//g) ?? []).length;
+    // every other switched-on entry (not one of the converted copies)
+    const others = all.filter(x => !changes.some(ch => ch.book === x.book && String(ch.uid) === String(x.uid)) && !/ \(image tags(?: instructions)?\)$/.test(x.e.comment ?? ''));
+    const counts = new Map(others.map(x => { const t = String(x.e.content ?? ''); return [x, { links: (t.match(ANY_LINK) ?? []).length, pics: pictureLinks(t).size }]; }));
     const mList = box.querySelector('.risu-it-mlist');
-    const mRow = (x) => { const id = all.indexOf(x); const n = linkCount(x); return `<label class="checkbox_label risu-it-row" data-id="${id}"><input type="checkbox" ${extra.has(id) ? 'checked' : ''} ${n ? '' : 'disabled'}><span>${esc(x.e.comment || '(no name)')}</span><small>${n ? `${n} link${n === 1 ? '' : 's'}` : 'no links'} · ${esc(x.book)}</small></label>`; };
-    const drawM = (q) => {
-        const hits = q ? others.filter(x => `${x.e.comment ?? ''} ${x.e.content ?? ''}`.toLowerCase().includes(q)).slice(0, 60)
-            : others.filter(x => linkCount(x) >= 1).sort((a, b) => linkCount(b) - linkCount(a)).slice(0, 25);
-        mList.innerHTML = hits.length ? hits.map(mRow).join('') : `<small>${q ? 'No entry matches.' : 'No other entry has links. Search to find one.'}</small>`;
+    const mCount = box.querySelector('.risu-it-mcount small');
+    box.querySelector('.risu-it-mtotal').textContent = `${others.filter(x => counts.get(x).links).length} of ${others.length}`;
+    const pick = (id, on) => {
+        if (!on) { extra.delete(id); return true; }
+        const x = all[id];
+        const plan = planLoose(x.e.content ?? '', x.e.comment ?? '');
+        if (!plan) return false;
+        extra.set(id, { uid: x.uid, book: x.book, comment: x.e.comment ?? '', before: x.e.content ?? '', ...plan });
+        return true;
+    };
+    const mRow = (x) => {
+        const id = all.indexOf(x), n = counts.get(x);
+        return `<div class="risu-it-mrow" data-id="${id}"><label class="checkbox_label risu-it-row"><input type="checkbox" ${extra.has(id) ? 'checked' : ''} ${n.links ? '' : 'disabled'}><span>${esc(x.e.comment || '(no name)')}</span><small>${n.links ? `${n.links} link${n.links === 1 ? '' : 's'}${n.pics !== n.links ? `, ${n.pics} to pictures` : ''}` : 'no links'} · ${esc(x.book)}</small></label><div class="menu_button risu-it-peek" title="Show the entry">Show</div><div class="risu-it-preview" style="display:none"></div></div>`;
+    };
+    // the entry's text, links marked, so you can tell without opening the lorebook
+    const preview = (x) => esc(String(x.e.content ?? '').slice(0, 4000)).replace(/https?:\/\/[^\s<>"'`)\]&]+/g, (u) => `<mark>${u}</mark>`) + (String(x.e.content ?? '').length > 4000 ? '\n…' : '');
+    let shownM = [];
+    const drawM = () => {
+        const q = box.querySelector('.risu-it-mfilter').value.trim().toLowerCase();
+        const onlyLinks = box.querySelector('.risu-it-monly').checked, onlyPics = box.querySelector('.risu-it-mpics').checked;
+        shownM = others.filter(x => (!onlyLinks || counts.get(x).links) && (!onlyPics || counts.get(x).pics) && (!q || `${x.e.comment ?? ''} ${x.e.content ?? ''}`.toLowerCase().includes(q)))
+            .sort((a, b) => counts.get(b).pics - counts.get(a).pics || counts.get(b).links - counts.get(a).links);
+        const cap = 300;
+        mList.innerHTML = shownM.length ? shownM.slice(0, cap).map(mRow).join('') + (shownM.length > cap ? `<small>… and ${shownM.length - cap} more: search to narrow it down.</small>` : '') : `<small>${q ? 'No entry matches.' : 'No other entry has links.'}</small>`;
+        mCount.textContent = `${shownM.length} shown · ${extra.size} picked`;
         mList.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', () => {
-            const id = Number(cb.closest('.risu-it-row').dataset.id);
-            if (!cb.checked) { extra.delete(id); sum(); return; }
-            const x = all[id];
-            const plan = planLoose(x.e.content ?? '', x.e.comment ?? '');
-            if (!plan) { cb.checked = false; toast()?.info('No links found in that entry.', 'Image tags'); return; }
-            extra.set(id, { uid: x.uid, book: x.book, comment: x.e.comment ?? '', before: x.e.content ?? '', ...plan });
+            const id = Number(cb.closest('.risu-it-mrow').dataset.id);
+            if (!pick(id, cb.checked)) { cb.checked = false; toast()?.info('No links found in that entry.', 'Image tags'); }
+            mCount.textContent = `${shownM.length} shown · ${extra.size} picked`;
             sum();
         }));
+        mList.querySelectorAll('.risu-it-peek').forEach(b => b.addEventListener('click', () => {
+            const row = b.closest('.risu-it-mrow'), pv = row.querySelector('.risu-it-preview');
+            if (pv.style.display === 'none') { pv.innerHTML = `<pre>${preview(all[Number(row.dataset.id)])}</pre>`; pv.style.display = ''; b.textContent = 'Hide'; }
+            else { pv.style.display = 'none'; pv.innerHTML = ''; b.textContent = 'Show'; }
+        }));
     };
-    box.querySelector('.risu-it-mfilter').addEventListener('input', (e) => drawM(e.target.value.trim().toLowerCase()));
-    drawM('');
+    box.querySelector('.risu-it-mfilter').addEventListener('input', drawM);
+    box.querySelector('.risu-it-monly').addEventListener('change', drawM);
+    box.querySelector('.risu-it-mpics').addEventListener('change', drawM);
+    const setShownM = (on) => { for (const x of shownM) { const id = all.indexOf(x); if (counts.get(x).links) pick(id, on); } drawM(); sum(); };
+    box.querySelector('.risu-it-mall').addEventListener('click', () => setShownM(true));
+    box.querySelector('.risu-it-mnone').addEventListener('click', () => setShownM(false));
+    drawM();
     const setShown = (on) => { for (const r of shown()) { const cb = r.querySelector('input'); cb.checked = on; on ? picked.add(Number(r.dataset.k)) : picked.delete(Number(r.dataset.k)); } sum(); };
     box.querySelector('.risu-it-all').addEventListener('click', () => setShown(true));
     box.querySelector('.risu-it-none').addEventListener('click', () => setShown(false));

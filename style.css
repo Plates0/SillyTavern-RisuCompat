@@ -646,3 +646,10 @@ body:has(#risu-compat-busy) .risu-progress-pill, body:has(#risu-request-pill) .r
 .risu-it-ask textarea { flex: 1; min-width: 0; margin: 0; }
 .risu-it-ask .menu_button { width: auto; margin: 0; white-space: nowrap; }
 .risu-it-asknote { font-size: .8em; opacity: .8; }
+/* image tags: other entries, with a preview */
+.risu-it-mrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.risu-it-mrow > .risu-it-row { flex: 1 1 12em; min-width: 0; }
+.risu-it-mrow > .risu-it-peek { flex: 0 0 auto; padding: 2px 8px; font-size: 0.85em; }
+.risu-it-preview { flex-basis: 100%; }
+.risu-it-preview pre { max-height: 240px; overflow: auto; white-space: pre-wrap; font-size: 0.85em; margin: 2px 0 6px; }
+.risu-it-preview mark { background: rgba(255, 200, 0, 0.35); color: inherit; }

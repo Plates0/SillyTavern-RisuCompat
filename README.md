@@ -459,8 +459,11 @@ You **choose the entries** first: a searchable list of every entry with a
 picture list (select all shown / clear shown, with the picture and token
 counts of what's chosen), so a bot with thousands of entries can be done in
 parts. Entries in a format the detection doesn't know can be added by hand
-(**Not found automatically? Pick other entries**: suggestions are the other
-entries with links, plus a search over all of them). In a picked entry every
+(**Not found automatically? Pick other entries**: it lists every other
+switched-on entry with links, most picture links first, with filters for
+"only entries with links" and "only picture links", a search, **Select shown**
+/ **Clear shown**, and **Show** to read an entry right there with its links
+highlighted, so you don't need the lorebook open). In a picked entry every
 link counts as a picture, and its tags come from the text next to it (on the
 same line, a markdown/HTML alt text, or a short line just above); the
 character name comes from the entry's name. Those entries always get the AI
