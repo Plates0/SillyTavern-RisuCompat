@@ -442,19 +442,26 @@ export async function scanBot(char = getCurrentSTCharacter()) {
 /* ------------------------------------------------------------------ */
 /* AI review: checks and improves the automatic names                   */
 /* ------------------------------------------------------------------ */
-const AI_SYSTEM = `You help convert picture lists in a roleplay bot's lorebook entries into short image tags.
+const AI_SYSTEM = `You help convert picture lists in a roleplay bot's lorebook entries into image tags.
 You get one or more ENTRIES. For each: its text with every picture replaced by a marker [#N], and the AUTOMATIC NAMES a script gave each picture.
 Check the automatic names and improve them where it helps:
 - Names are unique within an entry and look like character.tag.tag: lower case, words inside a tag joined with _, tags joined with dots, no spaces. Keep the character name first.
 - Pictures meant to be shown one after another (stages, steps, frames of one scene) are a sequence: same name, ending in .1, .2, .3 in their order.
-- Keep tags short but telling apart; drop words every picture of that character shares; use the entry's own words (any language).
+- The tags are how the AI playing the bot picks a picture from the story, so each name must describe its picture well enough to choose it without seeing it: the expression or mood, what the character is doing, outfit or state of dress, the place, and who else is in it, whenever the entry says so. Keep every telling word of the entry's Tags line, label and notes; never make a name vaguer or shorter than the automatic one, except to drop an exact repeat or the character's own name. 2 to 6 tags is normal; more is fine when the entry gives them. Use the entry's own words (any language).
+- Two pictures must never end up with names that only differ by _2 when the entry says how they differ: put that difference in the tags instead.
 - Never drop or invent pictures.
 - Names marked (guessed) come from links in an unusual format (a broken <img> tag, for example): give them a fitting name from the text and Tags lines around them.
-To keep replies short, list ONLY the pictures whose name you change; the others keep their automatic name. An entry that is fine gets {"names": {}}.
+To keep the reply small, list ONLY the pictures whose name you change; the others keep their automatic name. An entry that is fine gets {"names": {}}.
 If something that matters is unclear (for example whether some pictures are a sequence or separate moods), you may ask up to 3 short questions in total, and still answer the entries you are sure about. The user can't see the numbers: in a question, name the pictures by their tags or labels as written in the entry (e.g. "the 'Kita, dancing' pictures, step 1 to 3"), and add the #numbers in brackets.
 You may also get ANSWERS THE USER ALREADY GAVE about other entries (often the same bot's other characters). Where one of them settles the same kind of situation in an entry, apply it and don't ask again; put which answer you used in that entry's "applied" (a few words). Only ask when the earlier answers really don't settle it.
 Reply with JSON only:
 {"entries": {"E1": {"names": {"3": "kita.dancing.1", "4": "kita.dancing.2"}, "notes": "one short sentence", "applied": "bath pictures are a sequence"}, "E2": {"names": {}}}, "questions": [{"entry": "E3", "question": "…"}]}`;
+
+/** The review prompt, with the user's own wishes for the names (they come first). */
+function aiSystem(extra = '') {
+    const w = [String(getSettings().imageTagsWish ?? '').trim(), String(extra ?? '').trim()].filter(Boolean).join('\n');
+    return w ? `${AI_SYSTEM}\n\nTHE USER'S WISHES FOR THE NAMES (follow them; they come before the rules above):\n${w}` : AI_SYSTEM;
+}
 
 /** The entry as the AI sees it: links replaced by [#N]. */
 export function markedEntry(text, pics) {
@@ -567,7 +574,7 @@ export async function reviewBatch(batch, ask, signal, memory = reviewMemory()) {
         if (!messages) {
             known = memory.answers.length;
             const earlier = memory.block();
-            messages = [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: `${earlier ? `${earlier}\n\n---\n\n` : ''}${entriesText}` }];
+            messages = [{ role: 'system', content: aiSystem(memory.wish) }, { role: 'user', content: `${earlier ? `${earlier}\n\n---\n\n` : ''}${entriesText}` }];
         }
         const reply = String(await sendRisuRequest(messages, 'assistant', opts) ?? '');
         let r;
@@ -1490,6 +1497,7 @@ async function chooseWork(books, changes) {
   <option value="tricky" selected>Chosen entries with sequences or doubles</option>
   <option value="all">All chosen entries</option>
 </select></label>
+<label>Your wishes for the names (optional, kept for next time):<textarea class="text_pole risu-imgtags-wish" rows="2" placeholder="e.g. always say the outfit and the place; use Korean tags; name CGs after the scene">${esc(st.imageTagsWish ?? '')}</textarea></label>
 <label>AI speed: <select class="text_pole risu-imgtags-per">${[1, 3, 5, 8].map(n => `<option value="${n}" ${n === per ? 'selected' : ''}>${n} entr${n === 1 ? 'y' : 'ies'} per request</option>`).join('')}</select>
 <select class="text_pole risu-imgtags-par">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === par ? 'selected' : ''}>${n} request${n === 1 ? '' : 's'} at once</option>`).join('')}</select></label>
 <label>Convert in batches of: <select class="text_pole risu-imgtags-batch">${[[10, '10 entries'], [25, '25 entries'], [50, '50 entries'], [100, '100 entries'], [0, 'everything at once']].map(([n, t]) => `<option value="${n}" ${n === batch ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
@@ -1557,6 +1565,7 @@ async function chooseWork(books, changes) {
         perRequest: (st.imageTagsPerRequest = Number(box.querySelector('.risu-imgtags-per').value)),
         atOnce: (st.imageTagsAtOnce = Number(box.querySelector('.risu-imgtags-par').value)),
         batch: (st.imageTagsBatch = Number(box.querySelector('.risu-imgtags-batch').value)),
+        wish: (st.imageTagsWish = box.querySelector('.risu-imgtags-wish').value.trim()),
     };
 }
 
@@ -1843,7 +1852,7 @@ ${ch.pics.length > (hit.size || 6) ? `<div class="menu_button risu-it-showall">S
 /** Asks the AI to change an entry's names the way the user says. Returns the new names. */
 export async function reviseEntry(ch, current, request, signal) {
     const prompt = `${entryPrompt('E1', { ...ch, names: current })}\n\nTHE USER WANTS: ${request}\nChange the names of E1 accordingly. List only the names you change. No questions.`;
-    const reply = await sendRisuRequest([{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: prompt }], 'assistant', { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal });
+    const reply = await sendRisuRequest([{ role: 'system', content: aiSystem() }, { role: 'user', content: prompt }], 'assistant', { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal });
     const r = readBatch(reply, ['E1']);
     const d = r.done.get('E1') ?? { names: {}, notes: '' };
     return { names: mergeNames(current, d.names), notes: d.notes };
@@ -1968,18 +1977,41 @@ async function reviewAgainFlow() {
     // which ones to look at
     const pickBox = document.createElement('div');
     pickBox.className = 'risu-imgtags';
-    pickBox.innerHTML = `<h3>Review converted entries</h3><p>Choose the entries to go over again. You'll see their names as they are now and can tell the AI what to change.</p>
-<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-it-filter" placeholder="Search…"></div>
+    const st = getSettings();
+    pickBox.innerHTML = `<h3>Review converted entries</h3><p>Choose the entries to go over again. You'll see their names as they are now next to the AI's, and can still ask for changes per entry before saving.</p>
+<div class="risu-imgtags-bar"><input type="search" class="text_pole risu-it-filter" placeholder="Search…">
+  <div class="menu_button risu-it-all">Select shown</div><div class="menu_button risu-it-none">Clear shown</div></div>
+<div class="risu-it-count"><small>0 chosen</small></div>
+<label class="checkbox_label"><input type="checkbox" class="risu-ra-ai" checked><span><b>Let the AI redo the names of all chosen entries first</b> (in batches, like the conversion; your answers to its questions are reused)</span></label>
+<label>What the AI should do (optional; also saved as your wishes for the names):<textarea class="text_pole risu-ra-wish" rows="2" placeholder="e.g. make the tags more descriptive: expression, outfit, place, who else is there">${esc(st.imageTagsWish ?? '')}</textarea></label>
 <div class="risu-it-list">${items.map((it, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${it.ch.comment} ${it.x.book}`.toLowerCase())}"><input type="checkbox"><span>${esc(it.ch.comment || '(no name)')}</span><small>${it.ch.pics.length} pictures</small></label>`).join('')}</div>`;
     pickBox.querySelector('.risu-it-filter').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); pickBox.querySelectorAll('.risu-it-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; }); });
+    const countEl = pickBox.querySelector('.risu-it-count');
+    const recount = () => { const sel = [...pickBox.querySelectorAll('.risu-it-row input:checked')].map(cb => items[Number(cb.closest('.risu-it-row').dataset.k)]); countEl.innerHTML = `<small>${sel.length} chosen · ${sel.reduce((n, it) => n + it.ch.pics.length, 0)} pictures</small>`; };
+    pickBox.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', recount));
+    const setShown = (on) => { pickBox.querySelectorAll('.risu-it-row').forEach(r => { if (r.style.display !== 'none') r.querySelector('input').checked = on; }); recount(); };
+    pickBox.querySelector('.risu-it-all').addEventListener('click', () => setShown(true));
+    pickBox.querySelector('.risu-it-none').addEventListener('click', () => setShown(false));
     const ok = await c.callGenericPopup(pickBox, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Continue', cancelButton: 'Cancel', wide: true, allowVerticalScrolling: true });
     if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return;
     const chosen = [...pickBox.querySelectorAll('.risu-it-row input:checked')].map(cb => items[Number(cb.closest('.risu-it-row').dataset.k)]);
     if (!chosen.length) return;
-    const reviewed = chosen.map(it => ({ ch: it.ch }));
+    const redo = pickBox.querySelector('.risu-ra-ai').checked;
+    st.imageTagsWish = pickBox.querySelector('.risu-ra-wish').value.trim();
+    try { (await import('./settings.js')).saveSettings(); } catch { }
+    let reviewed = chosen.map(it => ({ ch: it.ch }));
+    if (redo) {
+        const per = [1, 3, 5, 8].includes(Number(st.imageTagsPerRequest)) ? Number(st.imageTagsPerRequest) : 5;
+        const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
+        const r = await reviewAll(chosen.map(it => it.ch), { perRequest: per, atOnce: par });
+        if (!r) return;
+        reviewed = r;
+    }
     if (!(await compareAndChoose(reviewed, [], { okButton: 'Save', title: 'Review converted entries' }))) return;
-    // write the chosen names into the copies, and into the picture list
+    // write the chosen names into the copies, and into the picture list (names stay unique in the bot)
     for (const it of chosen) {
+        const others = new Set(list.images.filter(i => !it.imgs.includes(i)).map(i => i.name));
+        it.ch.names = uniqueAcross([it.ch.names], others)[0];
         const b = buildEntry(it.ch.before, it.ch.pics, it.ch.names, it.ch.info, it.hidden, it.x.drop);
         books.get(it.x.book).entries[it.x.copy].content = b.newText;
         b.images.forEach((img, k) => {
@@ -1992,7 +2024,7 @@ async function reviewAgainFlow() {
     }
     for (const [name, data] of books) {
         if (!chosen.some(it => it.x.book === name)) continue;
-        await c.saveWorldInfo(name, data, true);
+        await saveBook(name, data);
         try { c.reloadWorldInfoEditor?.(name); } catch { }
     }
     await saveImageList({ ...list });
