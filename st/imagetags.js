@@ -1512,18 +1512,20 @@ export function textHash(s) {
 async function loadConverted(list) {
     const c = ctx();
     const books = new Map();
-    const entries = [], guides = [];
+    const entries = [], guides = [], orphans = [];
     for (const x of list.converted ?? []) {
         if (!books.has(x.book)) books.set(x.book, await c.loadWorldInfo(x.book));
         const data = books.get(x.book);
         const copy = data?.entries?.[x.copy];
-        if (!copy) continue;
+        if (!copy) continue; // the copy was deleted: that entry isn't converted anymore
         const orig = x.uid != null ? data.entries[x.uid] : null;
         const plan = orig ? replan(x, orig) : null;
+        const isGuide = x.uid == null || / \(image tags instructions\)$/.test(copy.comment ?? '');
         if (plan) entries.push({ x, orig, copy, plan });
-        else guides.push({ x, copy, orig });
+        else if (isGuide) guides.push({ x, copy, orig });
+        else orphans.push({ x, copy }); // a converted copy whose original was deleted
     }
-    return { books, entries, guides };
+    return { books, entries, guides, orphans };
 }
 
 /** What's left of an entry besides its picture list, as the AI sees it. */
@@ -2593,7 +2595,8 @@ async function packBytes(onProgress) {
         }
         manifest.images.push({ name: img.name, char: img.char, label: img.label, tags: img.tags, orig: img.orig, file, ...(img.dupOf ? { dupOf: img.dupOf } : {}), ...(img.from ? { from: img.from } : {}), ...(img.fp ? { fp: img.fp } : {}) });
     }
-    const { entries, guides } = await loadConverted(list);
+    const { entries, guides, orphans } = await loadConverted(list);
+    for (const o of orphans) manifest.converted.push({ book: o.x.book, uid: o.x.uid, comment: String(o.copy.comment ?? '').replace(/ \(image tags\)$/, ''), hash: null, pinned: true, text: o.copy.content ?? '', ...(o.x.loose ? { loose: true } : {}) });
     for (const e of entries) manifest.converted.push({ book: e.x.book, uid: e.x.uid, comment: e.orig.comment ?? '', hash: textHash(e.orig.content), ...(e.x.loose ? { loose: true } : {}), ...(e.x.drop?.length ? { drop: e.x.drop } : {}), ...(e.x.pinned ? { pinned: true, text: e.copy.content ?? '' } : {}) });
     for (const g of guides) manifest.guides.push({ book: g.x.book, uid: g.x.uid, comment: g.orig?.comment ?? '', hash: g.orig ? textHash(g.orig.content) : null, entry: g.copy });
     files.unshift(['manifest.json', new TextEncoder().encode(JSON.stringify(manifest))]);
@@ -2605,6 +2608,7 @@ function findOriginal(data, r) {
     const E = data?.entries ?? {};
     const byUid = r.uid != null ? E[r.uid] : null;
     if (byUid && (textHash(byUid.content) === r.hash || (byUid.comment ?? '') === r.comment)) return byUid;
+    if (!r.hash && !r.comment) return null; // nothing to tell it by
     const all = Object.values(E);
     return all.find(e => r.hash && textHash(e.content) === r.hash) ?? (r.comment ? all.filter(e => (e.comment ?? '') === r.comment).sort((a, b) => !!a.disable - !!b.disable)[0] : null) ?? null;
 }
@@ -2672,7 +2676,7 @@ export async function applyPack(bytes) {
             const b = buildEntry(orig.content, plan.pics, names, plan.info, hidden, r.drop);
             const uid = Object.entries(data.entries).find(([, e]) => e === orig)[0];
             // an entry fixed by the AI check keeps its text, if the original is the same one
-            const keepText = r.pinned && r.text && r.hash && textHash(orig.content) === r.hash;
+            const keepText = r.pinned && r.text && (r.hash ? textHash(orig.content) === r.hash : true);
             const copy = copyEntry(data, uid, keepText ? r.text : b.newText);
             list.converted.push({ book: name, uid: Number(uid), copy, ...(r.loose ? { loose: true } : {}), ...(r.drop?.length ? { drop: r.drop } : {}), ...(keepText ? { pinned: true } : {}) });
             const from = `${name}#${uid}`;
