@@ -416,7 +416,10 @@ automatic names, checks them, groups sequences, shortens tags and can ask you
 up to three questions where it's unsure. You then compare the original, the
 automatic list and the AI's list for each entry and pick one. By default only
 entries with sequences or doubles are reviewed, which keeps the tokens down;
-plain emotion lists convert automatically.
+plain emotion lists convert automatically. To go faster, several entries go
+in one request (1, 3, 5 or 8) and several requests run at once (1 to 4); the
+AI only lists the names it changes. Stopping keeps what's reviewed so far;
+the rest keep their automatic names.
 
 You **choose the entries** first: a searchable list of every entry with a
 picture list (select all shown / clear shown, with the picture and token

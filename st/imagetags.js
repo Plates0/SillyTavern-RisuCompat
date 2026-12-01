@@ -249,17 +249,16 @@ export async function scanBot(char = getCurrentSTCharacter()) {
 /* AI review: checks and improves the automatic names                   */
 /* ------------------------------------------------------------------ */
 const AI_SYSTEM = `You help convert picture lists in a roleplay bot's lorebook entries into short image tags.
-You get one entry: its ORIGINAL text with every picture replaced by a marker [#N], and the AUTOMATIC NAMES a script gave each picture.
-Check the automatic names and improve them:
-- Every #N gets exactly one name. Names are unique and look like character.tag.tag: lower case, words inside a tag joined with _, tags joined with dots, no spaces. Keep the character name first.
+You get one or more ENTRIES. For each: its text with every picture replaced by a marker [#N], and the AUTOMATIC NAMES a script gave each picture.
+Check the automatic names and improve them where it helps:
+- Names are unique within an entry and look like character.tag.tag: lower case, words inside a tag joined with _, tags joined with dots, no spaces. Keep the character name first.
 - Pictures meant to be shown one after another (stages, steps, frames of one scene) are a sequence: same name, ending in .1, .2, .3 in their order.
 - Keep tags short but telling apart; drop words every picture of that character shares; use the entry's own words (any language).
 - Never drop or invent pictures.
-If something that matters is unclear (for example whether some pictures are a sequence or separate moods), ask up to 3 short questions instead.
-Reply with JSON only, either
-{"names": {"1": "kita.excited", "2": "kita.dancing.1"}, "notes": "one short sentence: what you changed"}
-or
-{"questions": ["…", "…"]}`;
+To keep replies short, list ONLY the pictures whose name you change; the others keep their automatic name. An entry that is fine gets {"names": {}}.
+If something that matters is unclear (for example whether some pictures are a sequence or separate moods), you may ask up to 3 short questions in total, and still answer the entries you are sure about.
+Reply with JSON only:
+{"entries": {"E1": {"names": {"3": "kita.dancing.1", "4": "kita.dancing.2"}, "notes": "one short sentence"}, "E2": {"names": {}}}, "questions": [{"entry": "E3", "question": "…"}]}`;
 
 /** The entry as the AI sees it: links replaced by [#N]. */
 export function markedEntry(text, pics) {
@@ -268,55 +267,106 @@ export function markedEntry(text, pics) {
     return lines.join('\n');
 }
 
-/** Reads the AI's reply: { names } (checked) or { questions }. */
-export function readReview(reply, count) {
-    const raw = String(reply ?? '');
-    const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
-    if (a < 0 || b < a) throw new Error('The AI didn\'t answer with JSON.');
-    let j;
-    try { j = JSON.parse(raw.slice(a, b + 1)); } catch { throw new Error('The AI\'s JSON couldn\'t be read.'); }
-    if (Array.isArray(j.questions) && j.questions.length && !j.names) return { questions: j.questions.map(String).slice(0, 3) };
-    const names = [];
-    const used = new Set();
-    for (let k = 1; k <= count; k++) {
-        const v = slugName(j.names?.[k] ?? j.names?.[`#${k}`]);
-        if (!v) throw new Error(`The AI gave no name for picture #${k}.`);
-        if (used.has(v)) throw new Error(`The AI used the name ${v} twice.`);
-        used.add(v);
-        names.push(v);
-    }
-    return { names, notes: String(j.notes ?? '') };
-}
 const slugName = (v) => {
     const parts = String(v ?? '').trim().toLowerCase().split('.').map(slugTag).filter(Boolean);
     return parts.length >= 2 ? parts.join('.') : '';
 };
 
+/** Automatic names with the AI's changes, made unique (doubles get _2 rather than another round trip). */
+export function mergeNames(auto, changes) {
+    const names = auto.map((n, k) => slugName(changes?.[k + 1] ?? changes?.[`#${k + 1}`]) || n);
+    const used = new Set();
+    return names.map(n => { let v = n, i = 1; while (used.has(v)) v = `${n}_${++i}`; used.add(v); return v; });
+}
+
 /**
- * Asks the AI about one entry. `ask(questions)` shows its questions and
- * returns the answers (or null to let it decide). Returns { names, notes }.
+ * Reads the AI's reply for a batch of entries (keys E1, E2 …).
+ * @returns {{done: Map<string, {names: object, notes: string}>, questions: {key: string, question: string}[]}}
  */
-export async function reviewEntry(ch, ask, signal) {
-    const lines = ch.names.map((n, k) => `#${k + 1} ${n}`).join('\n');
+export function readBatch(reply, keys) {
+    const raw = String(reply ?? '');
+    const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
+    if (a < 0 || b < a) throw new Error('The AI didn\'t answer with JSON.');
+    let j;
+    try { j = JSON.parse(raw.slice(a, b + 1)); } catch { throw new Error('The AI\'s JSON couldn\'t be read.'); }
+    // one entry, old style: {"names": {...}} or {"questions": [...]}
+    if (!j.entries && keys.length === 1 && (j.names || j.questions)) j = { entries: j.names ? { [keys[0]]: { names: j.names, notes: j.notes } } : {}, questions: (j.questions ?? []).map(q => (typeof q === 'string' ? { entry: keys[0], question: q } : q)) };
+    const done = new Map();
+    const questions = [];
+    for (const q of Array.isArray(j.questions) ? j.questions : []) {
+        const key = String(q?.entry ?? q?.e ?? keys[0]).toUpperCase().replace(/^(\d+)$/, 'E$1');
+        if (keys.includes(key) && q?.question) questions.push({ key, question: String(q.question) });
+    }
+    const asked = new Set(questions.map(q => q.key));
+    for (const k of keys) {
+        const e = j.entries?.[k] ?? j.entries?.[k.toLowerCase()];
+        if (e && typeof e === 'object') done.set(k, { names: e.names ?? {}, notes: String(e.notes ?? '') });
+        else if (!asked.has(k)) done.set(k, { names: {}, notes: '' }); // left out: the automatic names are fine
+    }
+    for (const k of asked) done.delete(k);
+    return { done, questions: questions.slice(0, 6) };
+}
+
+/** Single entry (kept for older callers): { names } or { questions }. */
+export function readReview(reply, count) {
+    const r = readBatch(reply, ['E1']);
+    if (r.questions.length) return { questions: r.questions.map(q => q.question).slice(0, 3) };
+    const d = r.done.get('E1') ?? { names: {}, notes: '' };
+    return { names: mergeNames(Array.from({ length: count }, (_, k) => `image.${k + 1}`), d.names), notes: d.notes };
+}
+
+/** How one entry is shown to the AI. */
+function entryPrompt(key, ch) {
+    return `${key}: "${ch.comment || 'untitled'}" (${ch.pics.length} pictures)\n${markedEntry(ch.before, ch.pics)}\n\nAUTOMATIC NAMES (${key}):\n${ch.names.map((n, k) => `#${k + 1} ${n}`).join('\n')}`;
+}
+
+/**
+ * Reviews a batch of entries in one request (follow-ups only for the
+ * entries the AI asked about). `ask(ch, questions)` shows questions and
+ * returns answers or null. Returns Map ch → { names, notes }.
+ */
+export async function reviewBatch(batch, ask, signal) {
+    const byKey = new Map(batch.map((ch, k) => [`E${k + 1}`, ch]));
+    const results = new Map();
     const messages = [
         { role: 'system', content: AI_SYSTEM },
-        { role: 'user', content: `ENTRY "${ch.comment || 'untitled'}" (${ch.pics.length} pictures):\n${markedEntry(ch.before, ch.pics)}\n\nAUTOMATIC NAMES:\n${lines}` },
+        { role: 'user', content: [...byKey].map(([k, ch]) => entryPrompt(k, ch)).join('\n\n---\n\n') },
     ];
     const opts = { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal };
-    for (let round = 0; round < 5; round++) {
+    let pending = [...byKey.keys()];
+    let badReplies = 0;
+    for (let round = 0; round < 5 && pending.length; round++) {
         const reply = String(await sendRisuRequest(messages, 'assistant', opts) ?? '');
         let r;
-        try { r = readReview(reply, ch.pics.length); }
+        try { r = readBatch(reply, pending); }
         catch (e) {
-            if (round >= 3) throw e;
-            messages.push({ role: 'assistant', content: reply }, { role: 'user', content: `${e.message} Reply again with JSON only, a name for every picture #1 to #${ch.pics.length}.` });
+            if (++badReplies > 1) throw e;
+            messages.push({ role: 'assistant', content: reply }, { role: 'user', content: `${e.message} Reply again with JSON only, as described.` });
             continue;
         }
-        if (r.names) return r;
-        const answers = await ask(r.questions);
-        messages.push({ role: 'assistant', content: reply }, { role: 'user', content: answers ? `Answers:\n${answers.map((x, k) => `${k + 1}. ${x || '(no answer: decide yourself)'}`).join('\n')}\nNow give the names.` : 'Decide yourself; give the names now.' });
+        for (const [k, d] of r.done) {
+            const ch = byKey.get(k);
+            results.set(ch, { names: mergeNames(ch.names, d.names), notes: d.notes || (Object.keys(d.names).length ? '' : 'No changes needed.') });
+        }
+        pending = pending.filter(k => !r.done.has(k));
+        if (!r.questions.length) break;
+        const answers = [];
+        for (const k of [...new Set(r.questions.map(q => q.key))]) {
+            const qs = r.questions.filter(q => q.key === k).map(q => q.question);
+            const a = await ask(byKey.get(k), qs);
+            answers.push(`${k}:\n${qs.map((q, i) => `${i + 1}. ${q}\n   → ${a?.[i] || '(no answer: decide yourself)'}`).join('\n')}`);
+        }
+        messages.push({ role: 'assistant', content: reply }, { role: 'user', content: `Answers:\n${answers.join('\n\n')}\n\nNow give the names for ${pending.join(', ')} (JSON as before, no more questions).` });
     }
-    throw new Error('The AI kept asking; using the automatic names.');
+    return results;
+}
+
+/** Back-compat: one entry. */
+export async function reviewEntry(ch, ask, signal) {
+    const r = await reviewBatch([ch], (c2, qs) => ask(qs), signal);
+    const v = r.get(ch);
+    if (!v) throw new Error('The AI gave no names; using the automatic ones.');
+    return v;
 }
 
 /** Makes names unique across all entries (the AI only sees one entry at a time). */
@@ -539,6 +589,9 @@ async function chooseWork(books, changes) {
     const c = ctx();
     const all = books.flatMap(b => Object.entries(b.data.entries).filter(([, e]) => !e?.disable).map(([uid, e]) => ({ book: b.name, uid, e })));
     const guessGuide = all.filter(x => !changes.some(ch => ch.book === x.book && ch.uid === x.uid) && looksLikeGuide(x.e.content ?? ''));
+    const st = getSettings();
+    const per = [1, 3, 5, 8].includes(Number(st.imageTagsPerRequest)) ? Number(st.imageTagsPerRequest) : 5;
+    const par = [1, 2, 3, 4].includes(Number(st.imageTagsAtOnce)) ? Number(st.imageTagsAtOnce) : 3;
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
     box.innerHTML = `<h3>Choose what to convert</h3>
@@ -559,6 +612,9 @@ async function chooseWork(books, changes) {
   <option value="tricky" selected>Chosen entries with sequences or doubles</option>
   <option value="all">All chosen entries</option>
 </select></label>
+<label>AI speed: <select class="text_pole risu-imgtags-per">${[1, 3, 5, 8].map(n => `<option value="${n}" ${n === per ? 'selected' : ''}>${n} entr${n === 1 ? 'y' : 'ies'} per request</option>`).join('')}</select>
+<select class="text_pole risu-imgtags-par">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === par ? 'selected' : ''}>${n} request${n === 1 ? '' : 's'} at once</option>`).join('')}</select></label>
+<small>More entries per request and more requests at once finish much sooner; lower them if your provider limits requests per minute or the replies come back cut off. Stopping the review keeps what's done.</small>
 <small>Converted entries are copies: the original entry is switched off, not changed, and “Restore original lorebook” switches it back on.</small>`;
     const picked = new Set(changes.map((_, k) => k));
     const listEl = box.querySelector('.risu-it-list');
@@ -597,6 +653,8 @@ async function chooseWork(books, changes) {
         newGuide: box.querySelector('.risu-it-gnew').checked,
         download: box.querySelector('.risu-imgtags-dl').checked,
         aiMode: box.querySelector('.risu-imgtags-ai').value,
+        perRequest: (st.imageTagsPerRequest = Number(box.querySelector('.risu-imgtags-per').value)),
+        atOnce: (st.imageTagsAtOnce = Number(box.querySelector('.risu-imgtags-par').value)),
     };
 }
 
@@ -627,7 +685,8 @@ async function convertFlow() {
     const tricky = chosen.filter(ch => ch.hasSeq || ch.labeled || ch.unclear.length);
     const toReview = work.aiMode === 'all' ? chosen : work.aiMode === 'tricky' ? tricky : [];
     let reviewed = [];
-    if (toReview.length) { reviewed = await reviewAll(toReview); if (!reviewed) return; }
+    if (toReview.length) { reviewed = await reviewAll(toReview, work); if (!reviewed) return; }
+    try { (await import('./settings.js')).saveSettings(); } catch { }
     // names unique across entries, then the texts
     const fixed = uniqueAcross(chosen.map(ch => ch.names));
     const rebuild = () => chosen.forEach((ch, k) => { const b = buildEntry(ch.before, ch.pics, ch.names, ch.info); ch.images = b.images; ch.newText = b.newText; void k; });
@@ -700,34 +759,63 @@ async function convertFlow() {
     }
 }
 
-/** Runs the AI review over the entries, one at a time. Returns the reviewed ones, or null if stopped. */
-async function reviewAll(list) {
-    const c = ctx();
+/**
+ * Runs the AI review: entries go in batches (several per request) and
+ * several requests run at once. Stopping keeps what's done; the rest keep
+ * their automatic names. Returns [{ ch, ai?, error? }], or null if stopped
+ * before anything came back.
+ */
+async function reviewAll(list, { perRequest = 5, atOnce = 3 } = {}) {
     const controller = new AbortController();
-    const t = progressPill('AI review: starting…', { onStop: () => controller.abort(), stopLabel: 'Stop the review' });
-    const out = [];
-    try {
-        for (let k = 0; k < list.length; k++) {
-            if (controller.signal.aborted) return null;
-            const ch = list[k];
-            t.set(`AI review ${k + 1}/${list.length}: ${ch.comment || 'entry'}`);
+    let stopped = false;
+    const t = progressPill('AI review: starting…', { onStop: () => { stopped = true; controller.abort(); }, stopLabel: 'Stop the review' });
+    // batches: up to perRequest entries and about 16k characters each
+    const batches = [];
+    let cur = [], size = 0;
+    for (const ch of list) {
+        const n = ch.before.length;
+        if (cur.length && (cur.length >= perRequest || size + n > 16000)) { batches.push(cur); cur = []; size = 0; }
+        cur.push(ch); size += n;
+    }
+    if (cur.length) batches.push(cur);
+    const results = new Map();
+    const errors = new Map();
+    let doneCount = 0, running = 0, next = 0;
+    const show = () => t.set(`AI review: ${doneCount}/${list.length} entries done${running ? ` · ${running} request${running === 1 ? '' : 's'} running` : ''}`);
+    // one question window at a time
+    let askChain = Promise.resolve();
+    const ask = (ch, qs) => {
+        const p = askChain.then(async () => {
+            t.hide();
+            try { return await askQuestions(ch, qs); } finally { t.show(); }
+        });
+        askChain = p.catch(() => { });
+        return p;
+    };
+    const worker = async () => {
+        while (next < batches.length && !stopped) {
+            const batch = batches[next++];
+            running++; show();
             try {
-                // the progress note stays out of the way while the AI's questions are open
-                const r = await reviewEntry(ch, async (questions) => {
-                    t?.hide?.();
-                    try { return await askQuestions(ch, questions); } finally { t?.show?.(); }
-                }, controller.signal);
-                out.push({ ch, ai: r });
+                const r = await reviewBatch(batch, ask, controller.signal);
+                for (const ch of batch) { if (r.has(ch)) results.set(ch, r.get(ch)); else errors.set(ch, 'The AI gave no names for this entry.'); }
             } catch (e) {
-                if (controller.signal.aborted) return null;
-                out.push({ ch, error: e?.message ?? String(e) });
+                if (!stopped) for (const ch of batch) errors.set(ch, e?.message ?? String(e));
+            } finally {
+                running--;
+                doneCount += batch.length;
+                show();
             }
         }
+    };
+    show();
+    try {
+        await Promise.all(Array.from({ length: Math.max(1, Math.min(atOnce, batches.length)) }, worker));
     } finally {
         t.done();
     }
-    void c;
-    return out;
+    if (stopped && !results.size) return null;
+    return list.map(ch => results.has(ch) ? { ch, ai: results.get(ch) } : { ch, error: errors.get(ch) ?? 'Not reviewed (the review was stopped).' });
 }
 
 /** Shows the AI's questions about one entry; returns the answers or null. */
@@ -866,7 +954,7 @@ async function packBytes(onProgress) {
     return zipStore(files);
 }
 
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow() };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();
