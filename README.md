@@ -459,6 +459,16 @@ Progress (AI review, downloads, packing) shows in a small pill under the top
 bar, like the "waiting for the AI" one, behind any open window. Its ✕ asks
 "Stop now?" first, so a stray tap doesn't cancel the review.
 
+**Convert links in this chat** swaps links to the bot's pictures that are
+already in the open chat (messages and swipes) for their image tags:
+`![](link)` and bare links become `<img src="name">`, and links inside HTML or
+CSS (`src="…"`, `style="background: url(…)"`, `<style>` blocks) just get the
+name, so styled pictures keep their layout. Links in `href` stay links. Each
+changed message keeps its original text, and **Undo chat links** puts it back.
+Names inside CSS are shown as the picture too (`url(kita.happy)` in a style
+attribute or a `<style>` block); only image names count there, so a bot's own
+`url(bg.png)` is left alone.
+
 **Export pack** saves the converted lorebook entries, the picture list and
 the pictures in one .zip; **Import pack** applies it to the same bot on
 another SillyTavern, so only one person has to convert it.

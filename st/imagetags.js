@@ -568,6 +568,37 @@ export async function fixImages(root) {
         img.classList.add('risu-imgtag');
         n++;
     }
+    n += await fixCssImages(root, L);
+    return n;
+}
+
+/**
+ * Pictures inside HTML/CSS: url(name) in style="…" and in <style> blocks.
+ * Only image names count here (an exact name, or a known character's
+ * name first), so a bot's own url(bg.png) is left alone.
+ */
+async function fixCssImages(root, L) {
+    const chars = new Set(L.list.images.map(i => i.char));
+    const allowExt = await externalAllowed();
+    let n = 0;
+    const swap = (css) => String(css).replace(/url\(\s*(["']?)([^"')\s]+)\1\s*\)/gi, (m, q, raw) => {
+        if (/^(?:[a-z]+:|\/|\.\/|#)/i.test(raw) || /\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(raw)) return m;
+        const hit = L.byName.get(raw.toLowerCase()) ?? (chars.has(raw.toLowerCase().split('.')[0]) ? resolveImage(raw, L.list.images) : null);
+        if (!hit || (/^https?:/i.test(hit.url) && !allowExt)) return m;
+        n++;
+        return `url("${hit.url.replace(/"/g, '%22')}")`;
+    });
+    const els = [...(root.matches?.('[style*="url("]') ? [root] : []), ...(root.querySelectorAll?.('[style*="url("]') ?? [])];
+    for (const el of els) {
+        const before = el.getAttribute('style');
+        const after = swap(before);
+        if (after !== before) el.setAttribute('style', after);
+    }
+    for (const st of root.querySelectorAll?.('style') ?? []) {
+        if (!/url\(/i.test(st.textContent)) continue;
+        const after = swap(st.textContent);
+        if (after !== st.textContent) st.textContent = after;
+    }
     return n;
 }
 
@@ -586,9 +617,113 @@ export function installImageTags() {
         }
         if (pending.size && !timer) timer = setTimeout(flush, 30);
     });
-    observer.observe(chat, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+    observer.observe(chat, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style'] });
     const c = ctx();
     c.eventSource.on(c.eventTypes.CHAT_CHANGED, () => { lookupCache = null; setTimeout(() => fixImages(chat), 50); });
+}
+
+/* ------------------------------------------------------------------ */
+/* Links already in the chat → image tags                              */
+/* ------------------------------------------------------------------ */
+const URL_RE = /https?:\/\/[^\s"'<>()[\]{}`]+/g;
+
+/** link → name, for the original links and any links still in the list. */
+function namesByUrl(list) {
+    const m = new Map();
+    for (const i of list?.images ?? []) {
+        if (i.orig) m.set(i.orig, i.name);
+        if (/^https?:/i.test(i.url ?? '')) m.set(i.url, i.name);
+    }
+    return m;
+}
+
+/**
+ * Replaces known picture links in a message:
+ *   ![alt](link)              → <img src="name" alt="alt">
+ *   src="link", url(link) …   → the name (inside HTML and CSS, so styled
+ *                               pictures keep their layout)
+ *   a bare link               → <img src="name">
+ * Links in href="…" and [text](link) stay links. Returns { text, count }.
+ */
+export function linksToTags(text, byUrl) {
+    let count = 0;
+    const known = (u) => {
+        if (byUrl.has(u)) return [u, ''];
+        const t = u.replace(/[.,;:!?]+$/, ''); // a bare link at the end of a sentence
+        return t !== u && byUrl.has(t) ? [t, u.slice(t.length)] : null;
+    };
+    let s = String(text ?? '').replace(/!\[([^\]]*)\]\(\s*<?(https?:\/\/[^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g, (m, alt, u) => {
+        if (!byUrl.has(u)) return m;
+        count++;
+        return `<img src="${byUrl.get(u)}"${alt ? ` alt="${alt.replace(/"/g, '&quot;')}"` : ''}>`;
+    });
+    s = s.replace(URL_RE, (u, at, all) => {
+        const k = known(u);
+        if (!k) return u;
+        const before = all.slice(Math.max(0, at - 40), at);
+        if (/href\s*=\s*["']?$/i.test(before) || /\]\(\s*<?$/.test(before)) return u; // a link, not a picture
+        count++;
+        const name = byUrl.get(k[0]);
+        if (/(?:src|srcset|poster|data-src|background)\s*=\s*["']?$/i.test(before) || /url\(\s*["']?$/i.test(before) || /["']$/.test(before)) return name + k[1];
+        return `<img src="${name}">${k[1]}`;
+    });
+    return { text: s, count };
+}
+
+/** What converting the chat would change: [{ i, mes?, swipes? }] and the link count. */
+function planChatLinks(chat, byUrl) {
+    const changes = [];
+    let links = 0;
+    chat.forEach((m, i) => {
+        if (!m || m.is_system) return;
+        const a = linksToTags(m.mes, byUrl);
+        let sw = null, swCount = 0;
+        if (Array.isArray(m.swipes)) {
+            const out = m.swipes.map(x => { const r = linksToTags(x, byUrl); swCount += r.count; return r.text; });
+            if (swCount) sw = out;
+        }
+        if (a.count || sw) { changes.push({ i, mes: a.count ? a.text : null, swipes: sw }); links += Math.max(a.count, swCount); }
+    });
+    return { changes, links };
+}
+
+async function chatLinksFlow() {
+    const c = ctx();
+    const list = imageList();
+    if (!list?.images?.length) { toast()?.info('Convert the picture lists first.', 'Image tags'); return; }
+    const chat = c.chat ?? [];
+    const { changes, links } = planChatLinks(chat, namesByUrl(list));
+    if (!changes.length) { toast()?.info('No links to this bot\'s pictures in this chat.', 'Image tags'); return; }
+    const ok = await c.callGenericPopup(`<h3>Convert links in this chat</h3><p>${links} picture link${links === 1 ? '' : 's'} in ${changes.length} message${changes.length === 1 ? '' : 's'} (swipes included) become image tags. Pictures inside HTML or CSS keep their layout; only the link is swapped for the name. Links in <code>href</code> stay links.</p><p>Each changed message keeps its original text, so <b>Undo chat links</b> puts it back.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Convert', cancelButton: 'Cancel' });
+    if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    for (const ch of changes) {
+        const m = chat[ch.i];
+        m.extra ??= {};
+        m.extra.risu_imgtags_orig ??= { mes: m.mes, swipes: Array.isArray(m.swipes) ? [...m.swipes] : undefined };
+        if (ch.mes != null) m.mes = ch.mes;
+        if (ch.swipes) m.swipes = ch.swipes;
+    }
+    await c.saveChat?.();
+    try { await c.reloadCurrentChat?.(); } catch { }
+    toast()?.success(`Converted ${links} link${links === 1 ? '' : 's'} in ${changes.length} message${changes.length === 1 ? '' : 's'}.`, 'Image tags');
+}
+
+async function chatUndoFlow() {
+    const c = ctx();
+    const chat = c.chat ?? [];
+    let n = 0;
+    for (const m of chat) {
+        const o = m?.extra?.risu_imgtags_orig;
+        if (!o) continue;
+        m.mes = o.mes;
+        if (o.swipes) m.swipes = o.swipes;
+        delete m.extra.risu_imgtags_orig;
+        n++;
+    }
+    if (!n) { toast()?.info('Nothing to undo in this chat.', 'Image tags'); return; }
+    await c.saveChat?.();
+    try { await c.reloadCurrentChat?.(); } catch { }
+    toast()?.success(`Put back ${n} message${n === 1 ? '' : 's'}.`, 'Image tags');
 }
 
 /* ------------------------------------------------------------------ */
@@ -608,6 +743,8 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
 <div class="risu-imgtags-actions">
   <div class="menu_button menu_button_icon" data-act="scan"><i class="fa-solid fa-magnifying-glass"></i><span>${list ? 'Look for more lists' : 'Find picture lists'}</span></div>
   ${list ? `<div class="menu_button menu_button_icon" data-act="again"><i class="fa-solid fa-pen-to-square"></i><span>Review converted entries</span></div>
+  <div class="menu_button menu_button_icon" data-act="chatlinks"><i class="fa-solid fa-link-slash"></i><span>Convert links in this chat</span></div>
+  ${(ctx().chat ?? []).some(m => m?.extra?.risu_imgtags_orig) ? `<div class="menu_button menu_button_icon" data-act="chatundo"><i class="fa-solid fa-rotate-left"></i><span>Undo chat links</span></div>` : ''}
   <div class="menu_button menu_button_icon" data-act="download"><i class="fa-solid fa-download"></i><span>Download linked pictures</span></div>
   <div class="menu_button menu_button_icon" data-act="export"><i class="fa-solid fa-file-export"></i><span>Export pack</span></div>
   <div class="menu_button menu_button_icon" data-act="toggle"><i class="fa-solid fa-power-off"></i><span>${list.disabled ? 'Turn on' : 'Turn off'}</span></div>
@@ -618,7 +755,7 @@ ${list ? `<p class="risu-imgtags-status">This bot has <b>${list.images.length}</
     let chosen = null;
     box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => { chosen = b.dataset.act; box.closest('dialog')?.querySelector('.popup-button-ok, .popup-button-cancel')?.click(); }));
     await c.callGenericPopup(box, c.POPUP_TYPE.TEXT, '', { okButton: 'Close', wide: true });
-    const run = { scan: convertFlow, again: reviewAgainFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
+    const run = { scan: convertFlow, again: reviewAgainFlow, chatlinks: chatLinksFlow, chatundo: chatUndoFlow, download: downloadFlow, export: exportPack, import: importPack, toggle: toggleFlow, restore: restoreFlow }[chosen];
     if (run) {
         try { await run(); } catch (e) { toast()?.error(e?.message ?? String(e), 'Image tags'); }
     }
@@ -1156,7 +1293,7 @@ async function packBytes(onProgress) {
     return zipStore(files);
 }
 
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), chatLinks: () => chatLinksFlow(), chatUndo: () => chatUndoFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();
