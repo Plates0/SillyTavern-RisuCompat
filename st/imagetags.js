@@ -30,7 +30,13 @@ const ANY_LINK = /https?:\/\/[^\s<>"'`)\]]+/g;
 /** Picture links: a known picture ending, a known picture host, or a link inside an img tag. */
 const IMG_EXT = /\.(?:png|jpe?g|webp|gif|avif|bmp|jfif)(?:[?#]|$)/i;
 const IMG_HOST = /^https?:\/\/(?:[^/]*\.)?(?:imgchest\.com|imgur\.com|catbox\.moe|postimg\.cc|ibb\.co|imgbb\.com|discordapp\.(?:com|net)|pximg\.net|gyazo\.com|imagebam\.com|redd\.it)\//i;
-export const looksLikePicture = (url, line = '') => IMG_EXT.test(url) || IMG_HOST.test(url) || /<?\s*i?m?g\b[^>]*s?r?c\s*=/i.test(line);
+/** Videos (and video players) are never pictures: they're left exactly as they are. */
+const VIDEO_EXT = /\.(?:mp4|webm|mov|m4v|mkv|ogv|avi|gifv|m3u8)(?:[?#]|$)/i;
+const VIDEO_HOST = /^https?:\/\/(?:[^/]*\.)?(?:youtube\.com|youtu\.be|vimeo\.com|streamable\.com|twitch\.tv|tiktok\.com|bilibili\.com|nicovideo\.jp|dailymotion\.com)\//i;
+export const isVideo = (url, line = '') => VIDEO_EXT.test(url) || VIDEO_HOST.test(url) || /<\s*(?:video|source|iframe|audio|embed)\b/i.test(line);
+/** A line with a {{macro}} in it is never changed. */
+export const hasMacro = (line) => /\{\{|\}\}/.test(String(line ?? ''));
+export const looksLikePicture = (url, line = '') => !isVideo(url, line) && !hasMacro(line) && (IMG_EXT.test(url) || IMG_HOST.test(url) || /<?\s*i?m?g\b[^>]*s?r?c\s*=/i.test(line));
 
 /**
  * The link of a line that is only a link, in whatever wrapper: a bare link,
@@ -38,8 +44,9 @@ export const looksLikePicture = (url, line = '') => IMG_EXT.test(url) || IMG_HOS
  * of those (a missing < or >, "im" or "scr" typos, alt/width attributes).
  */
 export function linkOnly(line) {
+    if (hasMacro(line)) return null;
     const urls = String(line ?? '').match(ANY_LINK);
-    if (!urls || urls.length !== 1) return null;
+    if (!urls || urls.length !== 1 || isVideo(urls[0], line)) return null;
     let rest = String(line).replace(urls[0], ' ');
     rest = rest.replace(/\b(?:alt|title|width|height|style|class|loading|referrerpolicy|decoding)\s*=\s*(["'“”])[^"'“”]*\1/gi, ' ').replace(/\b(?:width|height)\s*=\s*\d+(?:px|%)?/gi, ' ');
     return rest.replace(/[^\p{L}]/gu, '').length <= 10 ? urls[0] : null;
@@ -94,7 +101,9 @@ export function findPictures(text) {
         const tag = TAG_LINE.exec(line);
         const near = (k) => { for (let x = lastEnd + 1; x < k; x++) if (lines[x].trim()) return false; return true; };
         if (tag) {
-            const inline = (tag[1].match(ANY_LINK) ?? [])[0];
+            const inline0 = (tag[1].match(ANY_LINK) ?? [])[0];
+            const inline = inline0 && !isVideo(inline0, line) && !hasMacro(line) ? inline0 : null;
+            if (inline0 && !inline) { base = null; headerAt = null; headerNote = ''; continue; } // a video or a macro: leave the line alone
             const { tags, note } = splitTags(inline ? tag[1].replace(inline, ' ').replace(/<[^>]*>?|[<>]/g, ' ').replace(/\b(?:img|im|image)\s+s?r?c\s*=\s*["']?\s*["']?/gi, ' ') : tag[1]);
             base = tags;
             if (inline) { out.push({ start: i, end: i, tags: base, label: null, url: inline, ...(note ? { note } : {}) }); lastEnd = i; continue; }
@@ -111,7 +120,7 @@ export function findPictures(text) {
             let found = null;
             for (let n = 0; n < 3 && k < lines.length; n++, k++) {
                 const l = lines[k];
-                if (!l.trim() || TAG_LINE.test(l) || URL_LINE.test(l) || MARKUP_LINE.test(l)) break;
+                if (!l.trim() || TAG_LINE.test(l) || URL_LINE.test(l) || MARKUP_LINE.test(l) || hasMacro(l) || ANY_LINK.test(l)) { ANY_LINK.lastIndex = 0; break; }
                 if (n === 0 && looksLikeLabel(l)) break; // labelled pictures under one Tags line
                 notes.push(l.trim());
                 const u2 = nextUrl(lines, k);
@@ -130,7 +139,7 @@ export function findPictures(text) {
         }
         const bare = URL_LINE.exec(line);
         if (bare && base && near(i) && looksLikePicture(bare[1], line)) { out.push({ start: i, end: i, tags: base, label: null, url: bare[1] }); lastEnd = i; continue; }
-        if (!bare && base && line.trim().length <= 200 && near(i) && !MARKUP_LINE.test(line)) {
+        if (!bare && base && line.trim().length <= 200 && near(i) && !MARKUP_LINE.test(line) && !hasMacro(line) && !(line.match(ANY_LINK) ?? []).length) {
             const u = nextUrl(lines, i);
             if (u) {
                 const isLabel = looksLikeLabel(line);
@@ -148,7 +157,7 @@ export function findPictures(text) {
         const a = out[k], b = out[k + 1];
         if (b.start <= a.end + 1) continue;
         const between = lines.slice(a.end + 1, b.start);
-        if (between.length > 3 || between.some(l => !l.trim() || MARKUP_LINE.test(l) || URL_LINE.test(l) || l.trim().length > 300)) continue;
+        if (between.length > 3 || between.some(l => !l.trim() || MARKUP_LINE.test(l) || URL_LINE.test(l) || hasMacro(l) || (l.match(ANY_LINK) ?? []).length || l.trim().length > 300)) continue;
         const text = between.map(l => l.trim()).join(' ');
         const toNext = /[:：]\s*$/.test(between.at(-1));
         const p = toNext ? b : a;
@@ -274,10 +283,16 @@ export function composeEntry(text, pics, block, dropLines = null) {
     const drop = new Set();
     for (const p of pics) for (let k = p.start; k <= p.end; k++) drop.add(k);
     const gone = dropLines?.length ? new Set(dropLines.map(x => String(x).trim())) : null;
+    // one block (placed at the first picture), or several [{ at: line, text }]
+    const blocks = Array.isArray(block) ? new Map(block.map(b => [b.at, b.text])) : null;
     const out = [];
     let placed = false;
     lines.forEach((l, k) => {
-        if (drop.has(k)) { if (!placed) { out.push(block); placed = true; } return; }
+        if (drop.has(k)) {
+            if (blocks) { if (blocks.has(k)) out.push(blocks.get(k)); return; }
+            if (!placed) { out.push(block); placed = true; }
+            return;
+        }
         if (gone && l.trim() && gone.has(l.trim()) && !/<\/?[\w:.-]+[^>]*>|\{\{/.test(l)) return; // removed by a clean-up (markup and macros never are)
         out.push(l);
     });
@@ -292,7 +307,31 @@ export function buildEntry(text, pics, names, info, hidden = null, dropLines = n
         const char = name.split('.')[0];
         return { name, char, label: x?.char === char ? x.label : char, tags: name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean), url: p.url, orig: p.url, ...(p.note ? { note: p.note } : {}) };
     });
-    return { images, newText: composeEntry(text, pics, listBlock(hidden?.size ? images.filter((_, k) => !hidden.has(k)) : images), dropLines) };
+    const parts = splitAtStructure(text, pics);
+    const visible = (k) => !hidden?.has(k);
+    if (parts.length === 1) return { images, newText: composeEntry(text, pics, listBlock(images.filter((_, k) => visible(k))), dropLines) };
+    const blocks = parts.map(ks => ({ at: Math.min(...ks.map(k => pics[k].start)), text: listBlock(ks.filter(visible).map(k => images[k])) }));
+    return { images, newText: composeEntry(text, pics, blocks, dropLines) };
+}
+
+/**
+ * Groups the pictures into parts that may share one list: a {{macro}} line
+ * or a markup line (<tag>) between two pictures starts a new part, so
+ * pictures inside {{#if}} … {{/if}}, {{random}} or <details> blocks stay in
+ * their block. Returns arrays of picture indexes.
+ */
+function splitAtStructure(text, pics) {
+    if (pics.length < 2) return [pics.map((_, k) => k)];
+    const lines = String(text ?? '').split('\n');
+    const order = pics.map((p, k) => k).sort((a, b) => pics[a].start - pics[b].start);
+    const parts = [[order[0]]];
+    for (let n = 1; n < order.length; n++) {
+        const a = pics[order[n - 1]], b = pics[order[n]];
+        const between = lines.slice(a.end + 1, b.start);
+        if (between.some(l => hasMacro(l) || MARKUP_LINE.test(l))) parts.push([]);
+        parts.at(-1).push(order[n]);
+    }
+    return parts;
 }
 
 /**
@@ -363,7 +402,8 @@ export function findLinksLoose(text, comment = '') {
     const out = [];
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const urls = [...line.matchAll(LINK)].map(m => m[0].replace(/[.,;:!?]+$/, ''));
+        if (hasMacro(line)) continue; // macros are never changed
+        const urls = [...line.matchAll(LINK)].map(m => m[0].replace(/[.,;:!?]+$/, '')).filter(u => !isVideo(u, line));
         if (!urls.length) continue;
         urls.forEach((url, n) => {
             const at = line.indexOf(url);
@@ -1045,6 +1085,9 @@ async function rebuildCopies(list, changed, only = null) {
         const b = buildEntry(orig.content, plan.pics, names, plan.info, hidden, x.drop);
         copy.content = b.newText;
         b.images.forEach((img, k) => { if (!imgs[k]) list.images.push({ ...img, from: fromKey(x) }); });
+        const keep = new Set(imgs.filter(Boolean));
+        const key = fromKey(x);
+        list.images = list.images.filter(i => i.from !== key || keep.has(i) || !imgs.length || b.images.some(n => n.name === i.name) || list.images.some(o => o.dupOf === i.name));
         x.dirty = true;
         n++;
     }
@@ -1085,9 +1128,19 @@ export async function checkConverted(list) {
         const imgs = entryImages(list, e.x, e.plan.pics);
         const shown = imgs.filter(i => i && !i.dupOf);
         const expected = shown.length ? listBlock(shown).split('\n').filter(l => l && !/^Example:/.test(l)) : [];
-        const copyLines = new Set(String(e.copy.content ?? '').split('\n').map(l => l.trim()));
+        const copyText = String(e.copy.content ?? '');
+        const copyLines = new Set(copyText.split('\n').map(l => l.trim()));
         const offList = expected.filter(l => !copyLines.has(l.trim()));
-        if (missing.length || leftLinks.length || offList.length) rows.push({ e, missing, leftLinks, offList, pics: e.plan.pics.length, listed: shown.length });
+        // the rest of the original must still be there: its lines, every {{macro}}, every video link
+        const inPics = new Set();
+        for (const p of e.plan.pics) for (let k = p.start; k <= p.end; k++) inPics.add(k);
+        const dropped = new Set((e.x.drop ?? []).map(l => String(l).trim()));
+        const lostLines = String(e.orig.content ?? '').split('\n').map((l, k) => (inPics.has(k) ? '' : l.trim())).filter(l => l && !copyLines.has(l) && (!dropped.has(l) || hasMacro(l) || MARKUP_LINE.test(l)));
+        const macrosIn = (t) => { const m = new Map(); for (const x of String(t ?? '').match(/\{\{[\s\S]*?\}\}/g) ?? []) m.set(x, (m.get(x) ?? 0) + 1); return m; };
+        const mo = macrosIn(e.orig.content), mc = macrosIn(copyText);
+        const lostMacros = [...mo].filter(([x, n]) => (mc.get(x) ?? 0) < n).map(([x]) => x);
+        const lostVideos = [...new Set((String(e.orig.content ?? '').match(ANY_LINK) ?? []).filter(u => isVideo(u) || /<\s*(?:video|source|iframe)\b[^>]*$/i.test(String(e.orig.content).slice(0, String(e.orig.content).indexOf(u)).split('\n').pop())))].filter(u => !copyText.includes(u));
+        if (missing.length || leftLinks.length || offList.length || lostLines.length || lostMacros.length || lostVideos.length) rows.push({ e, missing, leftLinks, offList, lostLines, lostMacros, lostVideos, pics: e.plan.pics.length, listed: shown.length });
     }
     // entries with pictures that weren't converted
     const done = new Set((list.converted ?? []).map(x => `${x.book}#${x.uid}`));
@@ -1110,7 +1163,7 @@ async function verifyFlow() {
     const t = progressPill('Image tags: comparing with the originals…');
     let r;
     try { r = await checkConverted(list); } finally { t.done(); }
-    const fixable = r.rows.filter(x => x.missing.length || x.offList.length);
+    const fixable = r.rows.filter(x => x.missing.length || x.offList.length || x.lostLines.length || x.lostMacros.length || x.lostVideos.length);
     const short = (u) => esc(u.length > 70 ? `…${u.slice(-60)}` : u);
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
@@ -1119,10 +1172,13 @@ async function verifyFlow() {
 ${r.rows.map(x => `<div class="risu-imgtags-review"><b>${esc(x.e.copy.comment || 'entry')}</b> <small>${x.listed} of the original's pictures listed</small>
 ${x.missing.length ? `<p class="risu-imgtags-err">${x.missing.length} picture link${x.missing.length === 1 ? '' : 's'} of the original ${x.missing.length === 1 ? 'is' : 'are'} not in the list:</p><ul>${x.missing.slice(0, 12).map(u => `<li><code>${short(u)}</code></li>`).join('')}${x.missing.length > 12 ? `<li>… and ${x.missing.length - 12} more</li>` : ''}</ul>` : ''}
 ${x.leftLinks.length ? `<p>${x.leftLinks.length} picture link${x.leftLinks.length === 1 ? ' is' : 's are'} still in the converted entry as ${x.leftLinks.length === 1 ? 'a link' : 'links'}.</p>` : ''}
+${x.lostMacros.length ? `<p class="risu-imgtags-err">${x.lostMacros.length} macro${x.lostMacros.length === 1 ? '' : 's'} of the original ${x.lostMacros.length === 1 ? 'is' : 'are'} missing or changed: <code>${esc(x.lostMacros.slice(0, 4).map(m => (m.length > 60 ? `${m.slice(0, 57)}…}}` : m)).join(' · '))}</code></p>` : ''}
+${x.lostVideos.length ? `<p class="risu-imgtags-err">${x.lostVideos.length} video link${x.lostVideos.length === 1 ? '' : 's'} of the original ${x.lostVideos.length === 1 ? 'is' : 'are'} missing (videos are now always left as they are).</p>` : ''}
+${x.lostLines.length ? `<p class="risu-imgtags-err">${x.lostLines.length} line${x.lostLines.length === 1 ? '' : 's'} of the original ${x.lostLines.length === 1 ? 'is' : 'are'} missing:</p><ul>${x.lostLines.slice(0, 6).map(l => `<li><code>${esc(l.length > 120 ? `${l.slice(0, 117)}…` : l)}</code></li>`).join('')}${x.lostLines.length > 6 ? `<li>… and ${x.lostLines.length - 6} more</li>` : ''}</ul>` : ''}
 ${x.offList.length ? `<p>${x.offList.length} line${x.offList.length === 1 ? '' : 's'} of the picture list ${x.offList.length === 1 ? 'is' : 'are'} not in the entry (edited by hand, or an older version): <code>${esc(x.offList.slice(0, 3).join(' · '))}</code></p>` : ''}
 </div>`).join('')}
 ${r.notConverted.length ? `<div class="risu-imgtags-review"><b>Not converted</b> <small>switched-on entries with picture links</small><ul>${r.notConverted.slice(0, 30).map(x => `<li>${esc(x.comment || '(no name)')} <small>(${x.n} links)</small></li>`).join('')}${r.notConverted.length > 30 ? `<li>… and ${r.notConverted.length - 30} more</li>` : ''}</ul><small>“Look for more lists” converts them.</small></div>` : ''}
-${fixable.length ? `<p><b>Rebuild</b> makes the ${fixable.length} entr${fixable.length === 1 ? 'y' : 'ies'} above again from ${fixable.length === 1 ? 'its original' : 'their originals'} with the current detection: the names you have stay, missing pictures are added with automatic names (Review converted entries can rename them). Clean-ups stay.</p>` : ''}`;
+${fixable.length ? `<p><b>Rebuild</b> makes the ${fixable.length} entr${fixable.length === 1 ? 'y' : 'ies'} above again from ${fixable.length === 1 ? 'its original' : 'their originals'} with the current detection: everything that isn't a picture comes back exactly as in the original (macros, videos, instructions), the names you have stay, missing pictures are added with automatic names (Review converted entries can rename them). Clean-ups stay, except for macros and markup.</p>` : ''}`;
     const res = await c.callGenericPopup(box, fixable.length ? c.POPUP_TYPE.CONFIRM : c.POPUP_TYPE.TEXT, '', fixable.length ? { okButton: `Rebuild ${fixable.length} entr${fixable.length === 1 ? 'y' : 'ies'}`, cancelButton: 'Close', wide: true, allowVerticalScrolling: true } : { okButton: 'Close', wide: true, allowVerticalScrolling: true });
     box.replaceChildren();
     if (!fixable.length || res !== c.POPUP_RESULT.AFFIRMATIVE) return;

@@ -412,6 +412,11 @@ marked "guessed" in the list of entries and the comparison, and always go to
 the AI review to be checked. Links that don't look like pictures (no picture
 ending, not a picture host, not in an img tag) are left as they are and
 counted. Entries found only by guessing aren't ticked to start with.
+**Macros and videos are never touched**: a line with a `{{macro}}` in it
+(also a `{{random::link::link}}`) and video links (`.mp4`, `.webm`, YouTube
+…, `<video>`/`<iframe>`) stay exactly as they are, with the lines around
+them. Pictures inside `{{#if}} … {{/if}}` or another block keep their place:
+a macro or markup line between pictures starts a separate list there.
 **Notes on when to use a picture stay with it**: in the
 Tags line (`Tags: Kita, angry (use when she's furious)` or `… — only at
 night`), on lines between the Tags line and its link, or on lines right
@@ -539,7 +544,9 @@ its lorebook first), then Import pack on it.
 **Check against the originals** compares every converted copy with its
 original: picture links of the original that aren't in the copy's list,
 picture links still left in the copy, list lines that don't match the picture
-list, and switched-on entries with picture links that weren't converted.
+list, lines, `{{macros}}` and video links of the original that are missing
+from the copy, and switched-on entries with picture links that weren't
+converted.
 **Rebuild** then makes the affected copies again from their originals with
 the current detection: your names stay, missing pictures are added with
 automatic names, clean-ups stay.
