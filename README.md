@@ -413,7 +413,12 @@ name still finds that character.
 **AI review** (optional, before saving): the bot assistant's connection gets
 each chosen entry with its links replaced by numbers (#1, #2 …) and the
 automatic names, checks them, groups sequences, shortens tags and can ask you
-up to three questions where it's unsure. Its questions name the pictures by their tags (each #number is followed by the picture's Tags line), and the question window shows the entry's pictures as thumbnails with the ones it asks about highlighted, plus the entry's text. You're asked once per entry; if it asks again, it decides itself. You then compare the original, the
+up to three questions where it's unsure. Its questions name the pictures by their tags (each #number is followed by the picture's Tags line), and the question window shows the entry's pictures as thumbnails with the ones it asks about highlighted, plus the entry's text. You're asked once per entry; if it asks again, it decides itself. Your
+answers are **reused**: while a question is open the review pauses (nothing new
+is sent), and every later request gets your answers so far, so a question you
+answered for one character isn't asked again for the next ones; the AI only
+asks if your earlier answers don't settle it. The comparison ends with a
+**Notes** section listing the entries where it applied an earlier answer. You then compare the original, the
 automatic list and the AI's list for each entry and pick one. Under each
 entry there's an **Ask the AI** box: write what you want changed (“the bath
 pictures are one sequence”, “use blush, not blushing”) and the AI redoes just
@@ -442,8 +447,11 @@ runs its macros as before. **Originals are never written over:** each
 converted entry is a copy (“… (image tags)”) placed in the same lorebook with
 the new text, and the original entry is switched off. **Restore original
 lorebook** removes the copies and switches the originals back on. The pictures can be downloaded to your
-SillyTavern server (recommended: they keep working if the links die); if a
-site doesn't allow it, turn on `enableCorsProxy` in SillyTavern's config.yaml
+SillyTavern server (off by default; they keep working if the links die). It
+runs after the conversion is saved, one picture at a time, saving its progress
+as it goes, so very big (4k) pictures don't fill a tablet's memory and a crash
+or **Stop** keeps what's done. Without it the pictures stay links, and packs
+carry them as links too. If a site doesn't allow downloading, turn on `enableCorsProxy` in SillyTavern's config.yaml
 and use **Download linked pictures**. Links that stay links follow
 SillyTavern's external media setting.
 

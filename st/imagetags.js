@@ -257,8 +257,9 @@ Check the automatic names and improve them where it helps:
 - Never drop or invent pictures.
 To keep replies short, list ONLY the pictures whose name you change; the others keep their automatic name. An entry that is fine gets {"names": {}}.
 If something that matters is unclear (for example whether some pictures are a sequence or separate moods), you may ask up to 3 short questions in total, and still answer the entries you are sure about. The user can't see the numbers: in a question, name the pictures by their tags or labels as written in the entry (e.g. "the 'Kita, dancing' pictures, step 1 to 3"), and add the #numbers in brackets.
+You may also get ANSWERS THE USER ALREADY GAVE about other entries (often the same bot's other characters). Where one of them settles the same kind of situation in an entry, apply it and don't ask again; put which answer you used in that entry's "applied" (a few words). Only ask when the earlier answers really don't settle it.
 Reply with JSON only:
-{"entries": {"E1": {"names": {"3": "kita.dancing.1", "4": "kita.dancing.2"}, "notes": "one short sentence"}, "E2": {"names": {}}}, "questions": [{"entry": "E3", "question": "…"}]}`;
+{"entries": {"E1": {"names": {"3": "kita.dancing.1", "4": "kita.dancing.2"}, "notes": "one short sentence", "applied": "bath pictures are a sequence"}, "E2": {"names": {}}}, "questions": [{"entry": "E3", "question": "…"}]}`;
 
 /** The entry as the AI sees it: links replaced by [#N]. */
 export function markedEntry(text, pics) {
@@ -300,7 +301,7 @@ export function readBatch(reply, keys) {
     const asked = new Set(questions.map(q => q.key));
     for (const k of keys) {
         const e = j.entries?.[k] ?? j.entries?.[k.toLowerCase()];
-        if (e && typeof e === 'object') done.set(k, { names: e.names ?? {}, notes: String(e.notes ?? '') });
+        if (e && typeof e === 'object') done.set(k, { names: e.names ?? {}, notes: String(e.notes ?? ''), applied: String(e.applied ?? '').trim() });
         else if (!asked.has(k)) done.set(k, { names: {}, notes: '' }); // left out: the automatic names are fine
     }
     for (const k of asked) done.delete(k);
@@ -320,23 +321,59 @@ function entryPrompt(key, ch) {
     return `${key}: "${ch.comment || 'untitled'}" (${ch.pics.length} pictures)\n${markedEntry(ch.before, ch.pics)}\n\nAUTOMATIC NAMES (${key}):\n${ch.names.map((n, k) => `#${k + 1} ${n}`).join('\n')}`;
 }
 
+/** "#3" in a question becomes the picture's tags, so the question makes sense for other entries too. */
+const questionWithTags = (q, ch) => String(q).replace(/#(\d+)/g, (m, n) => { const p = ch.pics[Number(n) - 1]; return p ? `${m} (${pictureLabel(p)})` : m; });
+
+/**
+ * What a whole review shares: the user's answers so far, and one question
+ * window at a time. While a question is open, no new requests start.
+ */
+export function reviewMemory() {
+    let locked = null, unlock = null;
+    const m = {
+        answers: [], // { entry, question, answer }
+        /** Waits until no question window is open. */
+        async idle() { while (locked) await locked; },
+        /** Takes the question turn: other requests wait until release(). */
+        async acquire() {
+            while (locked) await locked;
+            locked = new Promise(r => { unlock = r; });
+            return () => { const u = unlock; locked = null; unlock = null; u(); };
+        },
+        get asking() { return !!locked; },
+        block(from = 0) {
+            const list = m.answers.slice(from);
+            return list.length ? `ANSWERS THE USER ALREADY GAVE (about other entries):\n${list.map(x => `- About "${x.entry}": ${x.question}\n  → ${x.answer}`).join('\n')}` : '';
+        },
+    };
+    return m;
+}
+
 /**
  * Reviews a batch of entries in one request (follow-ups only for the
  * entries the AI asked about). `ask(ch, questions)` shows questions and
- * returns answers or null. Returns Map ch → { names, notes }.
+ * returns answers or null. Answers go into `memory` and later requests
+ * get them, so the same question isn't asked for every character.
+ * Returns Map ch → { names, notes, applied }.
  */
-export async function reviewBatch(batch, ask, signal) {
+export async function reviewBatch(batch, ask, signal, memory = reviewMemory()) {
     const byKey = new Map(batch.map((ch, k) => [`E${k + 1}`, ch]));
     const results = new Map();
-    const messages = [
-        { role: 'system', content: AI_SYSTEM },
-        { role: 'user', content: [...byKey].map(([k, ch]) => entryPrompt(k, ch)).join('\n\n---\n\n') },
-    ];
     const opts = { maxTokens: Number(getSettings().assistantMaxTokens) || 8000, signal };
+    const entriesText = [...byKey].map(([k, ch]) => entryPrompt(k, ch)).join('\n\n---\n\n');
+    let messages = null;
     let pending = [...byKey.keys()];
     let badReplies = 0;
     const askedOnce = new Set();
-    for (let round = 0; round < 5 && pending.length; round++) {
+    let known = 0; // answers this conversation has seen
+    let recheck = false;
+    for (let round = 0; round < 6 && pending.length; round++) {
+        await memory.idle(); // a question window is open: wait for it
+        if (!messages) {
+            known = memory.answers.length;
+            const earlier = memory.block();
+            messages = [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: `${earlier ? `${earlier}\n\n---\n\n` : ''}${entriesText}` }];
+        }
         const reply = String(await sendRisuRequest(messages, 'assistant', opts) ?? '');
         let r;
         try { r = readBatch(reply, pending); }
@@ -347,18 +384,33 @@ export async function reviewBatch(batch, ask, signal) {
         }
         for (const [k, d] of r.done) {
             const ch = byKey.get(k);
-            results.set(ch, { names: mergeNames(ch.names, d.names), notes: d.notes || (Object.keys(d.names).length ? '' : 'No changes needed.') });
+            results.set(ch, { names: mergeNames(ch.names, d.names), notes: d.notes || (Object.keys(d.names).length ? '' : 'No changes needed.'), applied: d.applied || (recheck ? 'an earlier answer' : '') });
         }
         pending = pending.filter(k => !r.done.has(k));
         if (!r.questions.length) break;
-        const answers = [];
-        for (const k of [...new Set(r.questions.map(q => q.key))]) {
-            const qs = r.questions.filter(q => q.key === k).map(q => q.question);
-            // the user is asked once per entry; if it asks again, it decides itself
-            const a = askedOnce.has(k) ? null : await ask(byKey.get(k), qs);
-            askedOnce.add(k);
-            answers.push(`${k}:\n${qs.map((q, i) => `${i + 1}. ${q}\n   → ${a?.[i] || '(no answer: decide yourself)'}`).join('\n')}`);
+        const release = await memory.acquire();
+        // answered meanwhile for another entry? Let the AI try with those first.
+        if (memory.answers.length > known && !recheck) {
+            const fresh = memory.block(known);
+            known = memory.answers.length;
+            release();
+            recheck = true;
+            messages.push({ role: 'assistant', content: reply }, { role: 'user', content: `While you were working, the user answered these:\n${fresh}\n\nIf they settle your questions, give the names for ${pending.join(', ')} now and say in "applied" which answer you used. If something is still unclear, ask again (same JSON).` });
+            continue;
         }
+        const answers = [];
+        try {
+            for (const k of [...new Set(r.questions.map(q => q.key))]) {
+                const ch = byKey.get(k);
+                const qs = r.questions.filter(q => q.key === k).map(q => q.question);
+                // the user is asked once per entry; if it asks again, it decides itself
+                const a = askedOnce.has(k) ? null : await ask(ch, qs);
+                askedOnce.add(k);
+                qs.forEach((q, i) => { if (a?.[i]) memory.answers.push({ entry: ch.comment || 'entry', question: questionWithTags(q, ch), answer: a[i] }); });
+                answers.push(`${k}:\n${qs.map((q, i) => `${i + 1}. ${q}\n   → ${a?.[i] || '(no answer: decide yourself)'}`).join('\n')}`);
+            }
+        } finally { known = memory.answers.length; release(); }
+        recheck = false;
         messages.push({ role: 'assistant', content: reply }, { role: 'user', content: `Answers:\n${answers.join('\n\n')}\n\nNow give the names for ${pending.join(', ')} (JSON as before, no more questions).` });
     }
     return results;
@@ -408,25 +460,30 @@ async function fetchImage(url) {
     catch { return await tryOne('/proxy/' + url); } // SillyTavern's CORS proxy, if it's on
 }
 
-/** Downloads each picture to the SillyTavern server; keeps the link of those that fail. */
-async function downloadAll(images, onProgress) {
+/**
+ * Downloads each picture to the SillyTavern server; keeps the link of those
+ * that fail. One picture at a time (4k pictures fill a tablet's memory
+ * quickly), and `save()` every few pictures so a crash keeps the progress.
+ */
+async function downloadAll(images, onProgress, { save, saveEvery = 10, signal } = {}) {
     const byUrl = new Map();
     for (const i of images) if (/^https?:/i.test(i.url)) (byUrl.get(i.url) ?? byUrl.set(i.url, []).get(i.url)).push(i);
     const urls = [...byUrl.keys()];
-    let next = 0, done = 0;
     const failed = [];
-    const worker = async () => {
-        while (next < urls.length) {
-            const u = urls[next++];
-            try {
-                const bytes = await fetchImage(u);
-                const local = await uploadAsset(bytes, (u.split('?')[0].split('.').pop() || 'png').toLowerCase());
-                for (const i of byUrl.get(u)) i.url = local;
-            } catch { failed.push(u); }
-            onProgress?.(++done, urls.length);
-        }
-    };
-    await Promise.all(Array.from({ length: Math.min(4, urls.length) }, worker));
+    for (let k = 0; k < urls.length; k++) {
+        if (signal?.aborted) { failed.push(...urls.slice(k)); break; }
+        const u = urls[k];
+        try {
+            let bytes = await fetchImage(u);
+            const local = await uploadAsset(bytes, (u.split('?')[0].split('.').pop() || 'png').toLowerCase());
+            bytes = null;
+            for (const i of byUrl.get(u)) i.url = local;
+        } catch { failed.push(u); }
+        onProgress?.(k + 1, urls.length);
+        if (save && (k + 1) % saveEvery === 0) { try { await save(); } catch { } }
+        await new Promise(r => setTimeout(r, 0)); // let the browser free the last one
+    }
+    if (save) { try { await save(); } catch { } }
     return failed;
 }
 
@@ -610,7 +667,7 @@ async function chooseWork(books, changes) {
 <div class="risu-it-glist"></div>
 <label class="checkbox_label"><input type="checkbox" class="risu-it-gnew" ${guessGuide.length ? '' : 'checked'}><span>Add a short instruction entry (always on) explaining the image tags</span></label>
 <h4>Options</h4>
-<label class="checkbox_label"><input type="checkbox" class="risu-imgtags-dl" checked><span>Download the pictures to your SillyTavern server (they keep working if the links go away, and packs can carry them)</span></label>
+<label class="checkbox_label"><input type="checkbox" class="risu-imgtags-dl"><span>Download the pictures to your SillyTavern server (they keep working if the links go away, and packs can carry them). Off: they stay links. Big pictures take a while; you can also do it later with “Download linked pictures”.</span></label>
 <label>AI review of the names: <select class="text_pole risu-imgtags-ai">
   <option value="none">No, use the automatic names</option>
   <option value="tricky" selected>Chosen entries with sequences or doubles</option>
@@ -720,7 +777,6 @@ async function convertFlow() {
         const list = imageList() ?? { version: 2, images: [], converted: [] };
         list.converted ??= [];
         let failed = [];
-        if (work.download && images.length) failed = await downloadAll(images, (i, n) => say(`Downloading pictures ${i}/${n}`));
         say('Saving the lorebook…');
         const touched = new Set();
         for (const ch of chosen) {
@@ -752,6 +808,9 @@ async function convertFlow() {
         list.at = Date.now();
         await saveImageList(list);
         await c.updateWorldInfoList?.();
+        // the conversion is saved; now the pictures, one by one, saving as it goes
+        if (work.download && images.length) failed = await downloadAll(images, (i, n) => say(`Downloading pictures ${i}/${n} (the conversion is already saved)`), { save: () => saveImageList({ ...list }) });
+        lookupCache = null;
         t.done();
         fixImages(document.getElementById('chat'));
         const msg = `Converted ${images.length} pictures in ${chosen.length} entries${guides.some(g => g.use && g.after) ? ', and the image instructions' : ''}. The originals are switched off, not deleted.`;
@@ -786,22 +845,20 @@ async function reviewAll(list, { perRequest = 5, atOnce = 3 } = {}) {
     const errors = new Map();
     let doneCount = 0, running = 0, next = 0;
     const show = () => t.set(`AI review: ${doneCount}/${list.length} entries done${running ? ` · ${running} request${running === 1 ? '' : 's'} running` : ''}`);
-    // one question window at a time
-    let askChain = Promise.resolve();
-    const ask = (ch, qs) => {
-        const p = askChain.then(async () => {
-            t.hide();
-            try { return await askQuestions(ch, qs); } finally { t.show(); }
-        });
-        askChain = p.catch(() => { });
-        return p;
+    // one question window at a time (the memory's turn); nothing new starts meanwhile
+    const memory = reviewMemory();
+    const ask = async (ch, qs) => {
+        t.hide();
+        try { return await askQuestions(ch, qs); } finally { t.show(); show(); }
     };
     const worker = async () => {
         while (next < batches.length && !stopped) {
+            await memory.idle();
+            if (stopped || next >= batches.length) break;
             const batch = batches[next++];
             running++; show();
             try {
-                const r = await reviewBatch(batch, ask, controller.signal);
+                const r = await reviewBatch(batch, ask, controller.signal, memory);
                 for (const ch of batch) { if (r.has(ch)) results.set(ch, r.get(ch)); else errors.set(ch, 'The AI gave no names for this entry.'); }
             } catch (e) {
                 if (!stopped) for (const ch of batch) errors.set(ch, e?.message ?? String(e));
@@ -884,6 +941,7 @@ async function compareAndChoose(reviewed, guides = [], { okButton = 'Convert', t
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
     const block = (ch, names) => listBlock(buildEntry(ch.before, ch.pics, names, ch.info).images);
+    const reused = reviewed.filter(x => x.ai?.applied);
     box.innerHTML = `<h3>${esc(title)}</h3><p>Nothing is saved until you press ${esc(okButton)}. Under each entry you can tell the AI what to change, as often as you like.</p>
 ${reviewed.map(({ ch, ai, error }, k) => `<div class="risu-imgtags-review" data-k="${k}">
   <b>${esc(ch.comment || 'entry')}</b> <small>(${ch.pics.length} pictures, ${esc(ch.book)})</small>
@@ -891,7 +949,7 @@ ${reviewed.map(({ ch, ai, error }, k) => `<div class="risu-imgtags-review" data-
   <div class="risu-imgtags-cmp3">
     <div><b>Original</b><pre>${esc(ch.before.slice(0, 1200))}${ch.before.length > 1200 ? '\n…' : ''}</pre></div>
     <div><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="auto" ${ai ? '' : 'checked'}><b>${esc(ch.currentLabel ?? 'Automatic')}</b></label><pre>${esc(block(ch, ch.names))}</pre></div>
-    <div class="risu-it-aicol"><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="ai" ${ai ? 'checked' : 'disabled'}><b>AI</b></label><small class="risu-it-ainote">${esc(ai?.notes ?? (ai ? '' : 'Not reviewed: ask below.'))}</small><pre class="risu-it-aipre">${ai ? esc(block(ch, ai.names)) : ''}</pre></div>
+    <div class="risu-it-aicol"><label class="checkbox_label"><input type="radio" name="risu-pick-${k}" value="ai" ${ai ? 'checked' : 'disabled'}><b>AI</b></label><small class="risu-it-ainote">${esc(ai ? `${ai.notes ?? ''}${ai.applied ? ` (Used your earlier answer: ${ai.applied}.)` : ''}` : 'Not reviewed: ask below.')}</small><pre class="risu-it-aipre">${ai ? esc(block(ch, ai.names)) : ''}</pre></div>
   </div>
   <div class="risu-it-ask"><textarea class="text_pole" rows="1" placeholder="Ask for changes, e.g. “the bath pictures are one sequence” or “use blush, not blushing”"></textarea><div class="menu_button risu-it-askbtn">Ask the AI</div></div>
   <div class="risu-it-asknote"></div>
@@ -904,7 +962,8 @@ ${guides.map((g, k) => `<div class="risu-imgtags-review">
     ${g.after ? `<div><b>After</b> <small>(you can edit it)</small><textarea class="text_pole risu-guide-text" data-k="${k}" rows="10">${esc(g.after)}</textarea>
       <div class="risu-it-ask"><textarea class="text_pole risu-guide-ask" data-k="${k}" rows="1" placeholder="Ask for changes to the instructions"></textarea><div class="menu_button risu-guide-askbtn" data-k="${k}">Ask the AI</div></div><div class="risu-it-asknote risu-guide-note" data-k="${k}"></div></div>` : ''}
   </div>
-</div>`).join('')}`;
+</div>`).join('')}
+${reused.length ? `<div class="risu-imgtags-review risu-it-reused"><b>Notes: answers reused</b><p>These entries weren't asked about again; the AI applied an answer you gave for another entry.</p><ul>${reused.map(({ ch, ai }) => `<li><b>${esc(ch.comment || 'entry')}</b>: ${esc(ai.applied)}</li>`).join('')}</ul></div>` : ''}`;
     // ask for changes: names
     box.querySelectorAll('.risu-imgtags-review[data-k]').forEach(row => {
         const item = reviewed[Number(row.dataset.k)];
@@ -1012,12 +1071,14 @@ async function reviewAgainFlow() {
 async function downloadFlow() {
     const list = imageList();
     if (!list) return;
-    const t = progressPill('Image tags: downloading…');
-    const failed = await downloadAll(list.images, (i, n) => t.set(`Image tags: downloading pictures ${i}/${n}`));
-    await saveImageList({ ...list, images: list.images });
-    t.done();
-    lookupCache = null;
-    if (failed.length) toast()?.warning(`${failed.length} picture(s) couldn't be downloaded and stay as links.`, 'Image tags');
+    const ac = new AbortController();
+    const t = progressPill('Image tags: downloading…', { onStop: () => ac.abort(), stopLabel: 'Stop downloading (what\'s done is kept)' });
+    let failed;
+    try {
+        failed = await downloadAll(list.images, (i, n) => t.set(`Image tags: downloading pictures ${i}/${n}`), { save: () => saveImageList({ ...list, images: list.images }), signal: ac.signal });
+    } finally { t.done(); lookupCache = null; }
+    if (ac.signal.aborted) toast()?.info('Stopped. The pictures downloaded so far are kept; the rest stay links.', 'Image tags');
+    else if (failed.length) toast()?.warning(`${failed.length} picture(s) couldn't be downloaded and stay as links.`, 'Image tags');
     else toast()?.success('All pictures are on your server now.', 'Image tags');
 }
 
@@ -1095,7 +1156,7 @@ async function packBytes(onProgress) {
     return zipStore(files);
 }
 
-export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow() };
+export const __test = { convert: () => convertFlow(), packBytes: () => packBytes(), restore: () => restoreFlow(), reviewAll: (l, o) => reviewAll(l, o), again: () => reviewAgainFlow(), compare: (r, g, o) => compareAndChoose(r, g, o) };
 
 async function exportPack() {
     const char = getCurrentSTCharacter();

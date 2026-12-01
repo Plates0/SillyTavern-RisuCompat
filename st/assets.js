@@ -57,6 +57,16 @@ export function forgetUploadedUrls() { knownUrls.clear(); }
  * @param {string} [extHint] extension declared by the card
  * @returns {Promise<string>} URL path
  */
+/** Base64 by the browser (FileReader), without building a binary string first. */
+function base64Native(bytes) {
+    return new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => { const r = String(fr.result); resolve(r.slice(r.indexOf(',') + 1)); };
+        fr.onerror = () => reject(fr.error ?? new Error('Couldn\'t read the picture'));
+        fr.readAsDataURL(new Blob([bytes]));
+    });
+}
+
 export async function uploadAsset(bytes, extHint) {
     const sniffed = sniffExt(bytes, '');
     let ext = cleanExt(sniffed || extHint || 'bin');
@@ -73,10 +83,16 @@ export async function uploadAsset(bytes, extHint) {
             if (j[url]) { knownUrls.add(url); return url; }
         }
     } catch { /* fall through to upload */ }
+    // big pictures: the browser makes the base64 itself and the body is sent
+    // as a Blob, so the picture isn't copied into several huge strings
+    const big = bytes.length > (1 << 20) && typeof FileReader !== 'undefined' && typeof Blob !== 'undefined';
+    const body = big
+        ? new Blob([`{"name":${JSON.stringify(name)},"data":"`, await base64Native(bytes), '"}'], { type: 'application/json' })
+        : JSON.stringify({ name, data: bytesToBase64(bytes) });
     const res = await fetch('/api/files/upload', {
         method: 'POST',
         headers: c.getRequestHeaders(),
-        body: JSON.stringify({ name, data: bytesToBase64(bytes) }),
+        body,
     });
     if (!res.ok) throw new Error(`Asset upload failed (${res.status}): ${await res.text()}`);
     const j = await res.json();
