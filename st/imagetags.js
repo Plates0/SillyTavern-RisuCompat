@@ -212,6 +212,71 @@ export function planEntry(text, taken = new Set()) {
     return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq, labeled: pics.some(p => p.label) };
 }
 
+/**
+ * For entries picked by hand (formats the automatic detection doesn't know):
+ * every link is a picture, and its tags are the text next to it — on the
+ * same line (with the link and any markup taken out, alt/title text kept),
+ * else a short line just above. The character name is taken from the
+ * entry's name ("Kita images" → Kita) when the tags don't start with it.
+ */
+export function findLinksLoose(text, comment = '') {
+    const lines = String(text ?? '').split('\n');
+    const who = String(comment).replace(/\b(?:images?|pictures?|pics?|photos?|cgs?|gallery|assets?|sprites?|expressions?|emotions?|links?|outfits?)\b/gi, ' ').match(/[\p{L}\p{N}_]+/u)?.[0] ?? '';
+    const LINK = /https?:\/\/[^\s<>"'`)\]]+/g;
+    const clean = (s) => String(s)
+        .replace(LINK, ' ')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/!?\[([^\]]*)\]\(\s*\)/g, '$1')
+        .replace(/[[\]()*_`|>#"'“”]+/g, ' ')
+        .replace(/^[\s\-–—•:：=]+|[\s\-–—•:：=]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const urls = [...line.matchAll(LINK)].map(m => m[0].replace(/[.,;:!?]+$/, ''));
+        if (!urls.length) continue;
+        urls.forEach((url, n) => {
+            const at = line.indexOf(url);
+            // markdown ![text](url) or <img … alt="text"> for this link
+            const md = new RegExp(`!?\\[([^\\]]*)\\]\\(\\s*<?${url.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`).exec(line)?.[1];
+            const tagEl = line.slice(Math.max(0, line.lastIndexOf('<', at)), line.indexOf('>', at) + 1 || undefined);
+            const alt = /(?:alt|title)\s*=\s*["']([^"']+)["']/i.exec(tagEl)?.[1];
+            let label = (md || alt || '').trim();
+            let start = i;
+            if (!label && urls.length === 1) label = clean(line);
+            if (!label && urls.length > 1) label = clean(line.slice(n ? line.indexOf(urls[n - 1]) + urls[n - 1].length : 0, at));
+            if (!label) {
+                for (let k = i - 1; k >= Math.max(0, i - 2); k--) {
+                    const prev = lines[k];
+                    if (!prev.trim()) continue;
+                    if (LINK.test(prev)) { LINK.lastIndex = 0; break; }
+                    const v = clean(prev);
+                    if (v && v.length <= 80) { label = v; if (v.length <= 40 && !out.some(p => p.start <= k && p.end >= k)) start = k; }
+                    break;
+                }
+            }
+            let tags = label.replace(/^tags?\s*[:：]\s*/i, '').split(/\s[-–—]\s|[,，、/|:：]/).map(x => x.trim()).filter(Boolean);
+            if (!tags.length) tags = ['picture'];
+            if (who && slugTag(tags[0]) !== slugTag(who)) tags = [who, ...tags];
+            out.push({ start: n ? i : start, end: i, tags, label: null, url });
+        });
+    }
+    return out;
+}
+
+/** Like planEntry, for a hand-picked entry (any link counts; one is enough). */
+export function planLoose(text, comment = '', taken = new Set()) {
+    const pics = findLinksLoose(text, comment);
+    if (!pics.length) return null;
+    const auto = autoNames(pics, taken);
+    const built = buildEntry(text, pics, auto.names, auto.info);
+    return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq: auto.info.some(x => x.seq), labeled: false, loose: true };
+}
+
+/** The plan for a converted entry's original, the same way it was made. */
+const replan = (x, orig) => (x.loose ? planLoose(orig.content ?? '', orig.comment ?? '') : planEntry(orig.content ?? ''));
+
 /** The lorebooks of a character: its own and its additional ones. */
 async function characterBooks(char) {
     const names = [];
@@ -822,7 +887,7 @@ async function rebuildCopies(list, changed) {
         const data = books.get(x.book);
         const orig = data?.entries?.[x.uid], copy = data?.entries?.[x.copy];
         if (!orig || !copy) continue;
-        const plan = planEntry(orig.content ?? '');
+        const plan = replan(x, orig);
         if (!plan) continue;
         const imgs = entryImages(list, x, plan.pics);
         if (!imgs.some(i => i && changed.has(i))) continue;
@@ -1014,11 +1079,16 @@ async function chooseWork(books, changes) {
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
     box.innerHTML = `<h3>Choose what to convert</h3>
-<p>${changes.length} entr${changes.length === 1 ? 'y has' : 'ies have'} picture lists (${changes.reduce((n, ch) => n + ch.pics.length, 0)} pictures), out of ${all.length} entries.</p>
+<p>${changes.length ? `${changes.length} entr${changes.length === 1 ? 'y has' : 'ies have'} picture lists (${changes.reduce((n, ch) => n + ch.pics.length, 0)} pictures), out of ${all.length} entries.` : `No “Tags: … / link” lists were found automatically in the ${all.length} entries. You can pick entries yourself below.`}</p>
 <div class="risu-imgtags-bar"><input type="search" class="text_pole risu-it-filter" placeholder="Search entries (name, text)…">
   <div class="menu_button risu-it-all">Select shown</div><div class="menu_button risu-it-none">Clear shown</div></div>
 <div class="risu-it-count"></div>
 <div class="risu-it-list"></div>
+<details class="risu-it-more" ${changes.length ? '' : 'open'}><summary><b>Not found automatically? Pick other entries</b></summary>
+<p><small>For picture lists in another format. Every link in a picked entry counts as a picture, and the text next to it (or the short line above it) becomes its tags. These entries always get the AI review (unless it's off), and you see them in the comparison before anything is saved.</small></p>
+<input type="search" class="text_pole risu-it-mfilter" placeholder="Search the other entries (name, text)…">
+<div class="risu-it-mlist"></div>
+</details>
 <h4>Image instructions</h4>
 <p><small>The part of the bot that tells the AI how to show pictures (usually one lorebook entry) needs to use the new tags too. Pick it here; the AI rewrites it and you compare before saving. Or add a short new instruction entry instead.</small></p>
 <input type="search" class="text_pole risu-it-gfilter" placeholder="Search all ${all.length} entries for the instructions…">
@@ -1042,7 +1112,7 @@ async function chooseWork(books, changes) {
     const count = box.querySelector('.risu-it-count');
     const shown = () => [...listEl.querySelectorAll('.risu-it-row')].filter(r => r.style.display !== 'none');
     const sum = () => {
-        const sel = changes.filter((_, k) => picked.has(k));
+        const sel = [...changes.filter((_, k) => picked.has(k)), ...extra.values()];
         count.textContent = `${sel.length} chosen · ${sel.reduce((n, ch) => n + ch.pics.length, 0)} pictures · about ${sel.reduce((n, ch) => n + estTok(ch.before), 0).toLocaleString()} → ${sel.reduce((n, ch) => n + estTok(ch.newText), 0).toLocaleString()} tokens`;
     };
     listEl.innerHTML = changes.map((ch, k) => `<label class="checkbox_label risu-it-row" data-k="${k}" data-find="${esc(`${ch.comment} ${ch.book} ${ch.before.slice(0, 400)}`.toLowerCase())}"><input type="checkbox" checked><span>${esc(ch.comment || '(no name)')}</span><small>${ch.pics.length} pictures${ch.hasSeq ? ' · sequences' : ''}${ch.unclear.length ? ' · doubles' : ''}</small></label>`).join('');
@@ -1051,6 +1121,27 @@ async function chooseWork(books, changes) {
         const q = e.target.value.trim().toLowerCase();
         listEl.querySelectorAll('.risu-it-row').forEach(r => { r.style.display = !q || r.dataset.find.includes(q) ? '' : 'none'; });
     });
+    const extra = new Map(); // all-index → plan
+    const others = all.filter(x => !changes.some(ch => ch.book === x.book && String(ch.uid) === String(x.uid)));
+    const linkCount = (x) => (String(x.e.content ?? '').match(/https?:\/\//g) ?? []).length;
+    const mList = box.querySelector('.risu-it-mlist');
+    const mRow = (x) => { const id = all.indexOf(x); const n = linkCount(x); return `<label class="checkbox_label risu-it-row" data-id="${id}"><input type="checkbox" ${extra.has(id) ? 'checked' : ''} ${n ? '' : 'disabled'}><span>${esc(x.e.comment || '(no name)')}</span><small>${n ? `${n} link${n === 1 ? '' : 's'}` : 'no links'} · ${esc(x.book)}</small></label>`; };
+    const drawM = (q) => {
+        const hits = q ? others.filter(x => `${x.e.comment ?? ''} ${x.e.content ?? ''}`.toLowerCase().includes(q)).slice(0, 60)
+            : others.filter(x => linkCount(x) >= 1).sort((a, b) => linkCount(b) - linkCount(a)).slice(0, 25);
+        mList.innerHTML = hits.length ? hits.map(mRow).join('') : `<small>${q ? 'No entry matches.' : 'No other entry has links. Search to find one.'}</small>`;
+        mList.querySelectorAll('.risu-it-row input').forEach(cb => cb.addEventListener('change', () => {
+            const id = Number(cb.closest('.risu-it-row').dataset.id);
+            if (!cb.checked) { extra.delete(id); sum(); return; }
+            const x = all[id];
+            const plan = planLoose(x.e.content ?? '', x.e.comment ?? '');
+            if (!plan) { cb.checked = false; toast()?.info('No links found in that entry.', 'Image tags'); return; }
+            extra.set(id, { uid: x.uid, book: x.book, comment: x.e.comment ?? '', before: x.e.content ?? '', ...plan });
+            sum();
+        }));
+    };
+    box.querySelector('.risu-it-mfilter').addEventListener('input', (e) => drawM(e.target.value.trim().toLowerCase()));
+    drawM('');
     const setShown = (on) => { for (const r of shown()) { const cb = r.querySelector('input'); cb.checked = on; on ? picked.add(Number(r.dataset.k)) : picked.delete(Number(r.dataset.k)); } sum(); };
     box.querySelector('.risu-it-all').addEventListener('click', () => setShown(true));
     box.querySelector('.risu-it-none').addEventListener('click', () => setShown(false));
@@ -1069,7 +1160,7 @@ async function chooseWork(books, changes) {
     const ok = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Continue', cancelButton: 'Cancel', wide: true, large: true, allowVerticalScrolling: true });
     if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return null;
     return {
-        chosen: changes.filter((_, k) => picked.has(k)),
+        chosen: [...changes.filter((_, k) => picked.has(k)), ...extra.values()],
         guides: [...gPicked].map(id => all[Number(id)]).filter(Boolean),
         newGuide: box.querySelector('.risu-it-gnew').checked,
         download: box.querySelector('.risu-imgtags-dl').checked,
@@ -1151,7 +1242,7 @@ async function convertFlow() {
     const c = ctx();
     const books = await scanBot();
     const changes = books.flatMap(b => b.changes.map(ch => ({ ...ch, book: b.name })));
-    if (!changes.length) { toast()?.info(books.length ? 'No "Tags: … / link" lists found in this bot\'s lorebooks (switched-off entries are skipped).' : 'This bot has no lorebook linked.', 'Image tags'); return; }
+    if (!books.some(b => Object.keys(b.data.entries ?? {}).length)) { toast()?.info('This bot has no lorebook linked.', 'Image tags'); return; }
     const work = await chooseWork(books, changes);
     if (!work || (!work.chosen.length && !work.guides.length && !work.newGuide)) return;
     try { (await import('./settings.js')).saveSettings(); } catch { }
@@ -1180,7 +1271,7 @@ async function convertPart(chosen, books, work, { label = '', first = true } = {
     const c = ctx();
     const of = label ? ` (${label})` : '';
     // AI review of the names
-    const tricky = chosen.filter(ch => ch.hasSeq || ch.labeled || ch.unclear.length);
+    const tricky = chosen.filter(ch => ch.loose || ch.hasSeq || ch.labeled || ch.unclear.length);
     const toReview = work.aiMode === 'all' ? chosen : work.aiMode === 'tricky' ? tricky : [];
     let reviewed = [];
     markStep(`the AI was reviewing names${of}`);
@@ -1219,7 +1310,7 @@ async function convertPart(chosen, books, work, { label = '', first = true } = {
         for (const ch of chosen) {
             const b = books.find(x => x.name === ch.book);
             const copy = copyEntry(b.data, ch.uid, ch.newText);
-            list.converted.push({ book: ch.book, uid: Number(ch.uid), copy });
+            list.converted.push({ book: ch.book, uid: Number(ch.uid), copy, ...(ch.loose ? { loose: true } : {}) });
             touched.add(b);
         }
         const useGuides = guides.filter(g => g.use && g.after);
@@ -1477,7 +1568,7 @@ async function reviewAgainFlow() {
         const data = books.get(x.book);
         const orig = data?.entries?.[x.uid], copy = data?.entries?.[x.copy];
         if (!orig || !copy) continue;
-        const plan = planEntry(orig.content ?? '');
+        const plan = replan(x, orig);
         if (!plan) continue; // the instructions entry, or not a picture list
         const imgs = entryImages(list, x, plan.pics);
         const names = plan.pics.map((p, k) => imgs[k]?.name ?? plan.names[k]);

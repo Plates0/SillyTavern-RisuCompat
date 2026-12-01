@@ -436,7 +436,15 @@ the rest keep their automatic names.
 You **choose the entries** first: a searchable list of every entry with a
 picture list (select all shown / clear shown, with the picture and token
 counts of what's chosen), so a bot with thousands of entries can be done in
-parts. The same window has an **Image instructions** picker: suggestions for
+parts. Entries in a format the detection doesn't know can be added by hand
+(**Not found automatically? Pick other entries**: suggestions are the other
+entries with links, plus a search over all of them). In a picked entry every
+link counts as a picture, and its tags come from the text next to it (on the
+same line, a markdown/HTML alt text, or a short line just above); the
+character name comes from the entry's name. Those entries always get the AI
+review (unless it's off) and show in the comparison before anything is saved.
+The window opens even when nothing was detected. The same window has an
+**Image instructions** picker: suggestions for
 the entry that tells the AI how to show pictures, plus a search over all
 entries. The AI rewrites the chosen instructions for the new tags (keeping
 everything else, macros included) and you compare and can edit the result;
