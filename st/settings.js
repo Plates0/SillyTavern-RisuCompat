@@ -14,6 +14,7 @@ export const DEFAULTS = Object.freeze({
     fixedUI: true,
     fitScreen: true,            // phones: keep floating bot UI between the top bar and the browser's toolbars
     slimItemization: true,      // keep full Prompt Itemization texts only for the last replies (RisuAI bots)
+    slimItemizationAll: false,  // … also for non-RisuAI bots the extension is active on (modules, applyToAll)
     itemizationKeep: 2,
     showEditorButton: true,     // pencil button next to the chat input
     showBusyIndicator: true,    // spinner while RisuAI work keeps the page busy

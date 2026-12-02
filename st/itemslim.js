@@ -7,7 +7,7 @@
 // older ones keep their token counts, so their itemization still adds up.
 
 import { getSettings } from './settings.js';
-import { isActive } from './bridge.js';
+import { isActive, getRisuData, getCurrentSTCharacter } from './bridge.js';
 import { itemized, counter } from './promptsize.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -69,6 +69,8 @@ export async function slimItemization({ save = true } = {}) {
     const s = getSettings();
     if (!s.enabled || s.slimItemization === false || busy) return 0;
     if (!isActive()) return 0;
+    // normal bots (on only because of a module or "apply to all") keep their full itemization unless asked
+    if (!s.slimItemizationAll && !getRisuData(getCurrentSTCharacter())) return 0;
     busy = true;
     try {
         const m = await itemized();

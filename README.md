@@ -698,7 +698,13 @@ older ones keep their token counts (their totals still add up) but not the
 prompt texts. Each browser keeps its own copy, so the first time a chat
 opens after updating it may still be slow once on that device; after that
 it's small. The Performance report shows how big it is. Turn this off in
-the settings to keep everything.
+the settings to keep everything. It only changes what Prompt Itemization can
+show for older replies (their totals stay, but their lorebook and other
+parts are counted under the prompt, and the full text isn't viewable); what's
+sent to the AI and how many tokens it uses don't change. Normal bots the
+extension works on (with a RisuAI module on, or "apply to non-RisuAI
+characters") keep their full itemization, unless you turn on the second
+switch under it.
 
 SillyTavern's **token count cache** lives in the same browser storage, covers
 every chat and never shrinks; it's read when the page loads and rewritten on
