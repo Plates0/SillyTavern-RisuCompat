@@ -138,13 +138,25 @@ function findBracketGroups(lines) {
         const titleAt = title && !open[1].trim() ? rest[0] : -1;
         const pics = [];
         let prev = i;
+        let groupTags = null; // "Tags: Kita, smiling, beach" of the base picture: the parts after it share them
         for (const lk of linkAt) {
             const before = inside.filter(k => k > prev && k < lk && k !== titleAt);
             const labelLine = before.length ? before.at(-1) : -1;
-            const labelText = labelLine >= 0 ? lines[labelLine].trim().replace(/[:：]\s*$/, '') : '';
-            const isLabel = labelText && looksLikeLabel(labelText);
-            const notes = before.filter(k => k !== labelLine || !isLabel).map(k => lines[k].trim());
-            pics.push({ start: pics.length ? prev + 1 : i, end: lk, tags: [title || 'pictures'], label: isLabel ? labelText : null, url: URL_LINE.exec(lines[lk])[1], noChar: true, ...(notes.length ? { note: notes.join(' ') } : {}) });
+            let labelText = labelLine >= 0 ? lines[labelLine].trim().replace(/[:：]\s*$/, '') : '';
+            let isLabel = labelText && looksLikeLabel(labelText);
+            const tl = labelLine >= 0 ? TAG_LINE.exec(lines[labelLine]) : null;
+            let note = '';
+            if (tl) {
+                const st = splitTags(tl[1]);
+                note = st.note;
+                const one = st.tags.length === 1 ? st.tags[0] : '';
+                if (one && /\d+\s*$/.test(one)) { labelText = one; isLabel = true; } // "Tags: part 2": the next one of the same picture
+                else if (one && /^(?:base|main|original|default|first)\b/i.test(one)) { labelText = ''; isLabel = false; } // "Tags: Base Image"
+                else { groupTags = st.tags; labelText = ''; isLabel = false; }
+            }
+            const notes = [...before.filter(k => k !== labelLine || (!isLabel && !tl)).map(k => lines[k].trim()), note].filter(Boolean);
+            const tags = groupTags ? [...groupTags, ...(title ? [title] : [])] : [title || 'pictures'];
+            pics.push({ start: pics.length ? prev + 1 : i, end: lk, tags, label: isLabel ? labelText : null, url: URL_LINE.exec(lines[lk])[1], noChar: true, ...(notes.length ? { note: notes.join(' ') } : {}) });
             prev = lk;
         }
         pics.at(-1).end = close;

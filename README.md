@@ -415,8 +415,9 @@ counted. Entries found only by guessing aren't ticked to start with.
 **Bracketed groups** like `[` / `X Series` / `Base Image` / link / `Part 2`
 / link … / `]` are one group: the title becomes the tags (with the
 character's name in front), the base (or unlabelled) picture is number 1 and
-the parts follow, so the list reads `x_series.part.1-4`; the brackets and the
-title go with the pictures. A group with videos, macros or other links inside
+the parts follow, so the list reads `x_series.part.1-4`; with `Tags:` lines
+inside (the base picture's full tags, then `Tags: part 2` …), the base tags
+carry over to the parts. The brackets and the title go with the pictures. A group with videos, macros or other links inside
 is left alone.
 **Macros and videos stay**: a line with a `{{macro}}` in it keeps its macro
 exactly; only picture links inside it become names, so
