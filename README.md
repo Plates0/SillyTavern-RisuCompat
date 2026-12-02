@@ -578,7 +578,12 @@ list, lines, `{{macros}}` and video links of the original that are missing
 from the copy, entries the current version would convert differently (better
 detection since they were converted), and switched-on entries with picture
 links that weren't converted.
-**Rebuild** then makes the affected copies again from their originals with
+For each entry you choose **Rebuild** or **Fine as it is** (or leave both
+unticked to decide later), with "All fine as they are" / "Rebuild all"; entries
+marked fine, entries in "Not converted" you chose to leave unconverted, and
+fixes you saved in Check with the AI aren't asked about again until their
+original or their copy changes ("Show them too" lists them anyway).
+**Rebuild** makes the affected copies again from their originals with
 the current detection: your names stay, missing pictures are added with
 automatic names, clean-ups stay.
 

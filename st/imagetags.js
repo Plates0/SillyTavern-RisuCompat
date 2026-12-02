@@ -1307,27 +1307,38 @@ export async function checkConverted(list) {
         for (const [uid, en] of Object.entries(data?.entries ?? {})) {
             if (en?.disable || done.has(`${name}#${uid}`) || (list.converted ?? []).some(x => x.book === name && String(x.copy) === String(uid))) continue;
             const n = pictureLinks(en.content).size;
-            if (n >= 2) notConverted.push({ book: name, uid, comment: en.comment ?? '', n });
+            if (n >= 2) notConverted.push({ book: name, uid, comment: en.comment ?? '', n, hash: textHash(en.content) });
         }
     }
     void c;
     return { checked: entries.length, rows, notConverted };
 }
 
-async function verifyFlow() {
+/** "Fine as it is": remembered for this original and this copy; any change to either asks again. */
+const okSig = (e) => `${textHash(e.orig?.content)}:${textHash(e.copy?.content)}`;
+
+async function verifyFlow(showAll = false) {
     const c = ctx();
     const list = imageList();
     if (!list?.converted?.length) { toast()?.info('Convert the picture lists first.', 'Image tags'); return; }
     const t = progressPill('Image tags: comparing with the originals…');
     let r;
     try { r = await checkConverted(list); } finally { t.done(); }
-    const fixable = r.rows.filter(x => !x.e.x.pinned && (x.missing.length || x.offList.length || x.lostLines.length || x.lostMacros.length || x.lostVideos.length || x.differs));
+    list.leaveAlone ??= {};
+    const fine = (x) => x.e.x.ok && x.e.x.ok === okSig(x.e);
+    const left = (n) => list.leaveAlone[`${n.book}#${n.uid}`] === n.hash;
+    const rows = showAll ? r.rows : r.rows.filter(x => !fine(x));
+    const notConv = showAll ? r.notConverted : r.notConverted.filter(n => !left(n));
+    const hiddenCount = (r.rows.length - rows.length) + (r.notConverted.length - notConv.length);
+    const canRebuild = (x) => !x.e.x.pinned && (x.missing.length || x.offList.length || x.lostLines.length || x.lostMacros.length || x.lostVideos.length || x.differs);
     const short = (u) => esc(u.length > 70 ? `…${u.slice(-60)}` : u);
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
     box.innerHTML = `<h3>Check against the originals</h3>
-<p>${r.checked} converted entr${r.checked === 1 ? 'y' : 'ies'} compared with ${r.checked === 1 ? 'its original' : 'their originals'}.${!r.rows.length && !r.notConverted.length ? ' <b>Nothing is missing.</b>' : ''}</p>
-${r.rows.map(x => `<div class="risu-imgtags-review"><b>${esc(x.e.copy.comment || 'entry')}</b> <small>${x.listed} of the original's pictures listed</small>
+<p>${r.checked} converted entr${r.checked === 1 ? 'y' : 'ies'} compared with ${r.checked === 1 ? 'its original' : 'their originals'}.${!rows.length && !notConv.length ? ' <b>Nothing to look at.</b>' : ''}${hiddenCount ? ` ${hiddenCount} you marked fine before ${hiddenCount === 1 ? 'is' : 'are'} not shown${showAll ? '' : ' <span class="menu_button risu-vf-all" style="display:inline-block;padding:1px 8px">Show them too</span>'}.` : ''}</p>
+${rows.length ? `<p><small>For each entry: <b>Rebuild</b> makes it again from its original (your names stay), or <b>Fine as it is</b> stops asking about it until the original or the copy changes. Untick both to decide later.</small></p>
+<div class="risu-imgtags-bar"><span class="menu_button risu-vf-allfine">All fine as they are</span><span class="menu_button risu-vf-allre">Rebuild all</span></div>` : ''}
+${rows.map((x, k) => `<div class="risu-imgtags-review" data-k="${k}"><b>${esc(x.e.copy.comment || 'entry')}</b> <small>${x.listed} of the original's pictures listed${x.e.x.pinned ? ' · fixed by the AI check' : ''}${fine(x) ? ' · marked fine before' : ''}</small>
 ${x.missing.length ? `<p class="risu-imgtags-err">${x.missing.length} picture link${x.missing.length === 1 ? '' : 's'} of the original ${x.missing.length === 1 ? 'is' : 'are'} not in the list:</p><ul>${x.missing.slice(0, 12).map(u => `<li><code>${short(u)}</code></li>`).join('')}${x.missing.length > 12 ? `<li>… and ${x.missing.length - 12} more</li>` : ''}</ul>` : ''}
 ${x.leftLinks.length ? `<p>${x.leftLinks.length} picture link${x.leftLinks.length === 1 ? ' is' : 's are'} still in the converted entry as ${x.leftLinks.length === 1 ? 'a link' : 'links'}.</p>` : ''}
 ${x.lostMacros.length ? `<p class="risu-imgtags-err">${x.lostMacros.length} macro${x.lostMacros.length === 1 ? '' : 's'} of the original ${x.lostMacros.length === 1 ? 'is' : 'are'} missing or changed: <code>${esc(x.lostMacros.slice(0, 4).map(m => (m.length > 60 ? `${m.slice(0, 57)}…}}` : m)).join(' · '))}</code></p>` : ''}
@@ -1335,24 +1346,49 @@ ${x.lostVideos.length ? `<p class="risu-imgtags-err">${x.lostVideos.length} vide
 ${x.lostLines.length ? `<p class="risu-imgtags-err">${x.lostLines.length} line${x.lostLines.length === 1 ? '' : 's'} of the original ${x.lostLines.length === 1 ? 'is' : 'are'} missing:</p><ul>${x.lostLines.slice(0, 6).map(l => `<li><code>${esc(l.length > 120 ? `${l.slice(0, 117)}…` : l)}</code></li>`).join('')}${x.lostLines.length > 6 ? `<li>… and ${x.lostLines.length - 6} more</li>` : ''}</ul>` : ''}
 ${x.differs && !x.missing.length && !x.lostLines.length && !x.lostMacros.length && !x.lostVideos.length && !x.offList.length ? '<p>The current version converts it a little differently (better detection since it was converted).</p>' : ''}
 ${x.offList.length ? `<p>${x.offList.length} line${x.offList.length === 1 ? '' : 's'} of the picture list ${x.offList.length === 1 ? 'is' : 'are'} not in the entry (edited by hand, or an older version): <code>${esc(x.offList.slice(0, 3).join(' · '))}</code></p>` : ''}
+<div class="risu-vf-choice">${canRebuild(x) ? `<label class="checkbox_label"><input type="checkbox" class="risu-vf-re" ${fine(x) ? '' : 'checked'}><span>Rebuild</span></label>` : (x.e.x.pinned ? '<small>Fixed by the AI check: not rebuilt (use Check with the AI on it).</small>' : '')}
+<label class="checkbox_label"><input type="checkbox" class="risu-vf-ok" ${fine(x) ? 'checked' : ''}><span>Fine as it is</span></label></div>
 </div>`).join('')}
-${r.notConverted.length ? `<div class="risu-imgtags-review"><b>Not converted</b> <small>switched-on entries with picture links</small><ul>${r.notConverted.slice(0, 30).map(x => `<li>${esc(x.comment || '(no name)')} <small>(${x.n} links)</small></li>`).join('')}${r.notConverted.length > 30 ? `<li>… and ${r.notConverted.length - 30} more</li>` : ''}</ul><small>“Look for more lists” converts them.</small></div>` : ''}
-${fixable.length ? `<p><b>Rebuild</b> makes the ${fixable.length} entr${fixable.length === 1 ? 'y' : 'ies'} above again from ${fixable.length === 1 ? 'its original' : 'their originals'} with the current detection: everything that isn't a picture comes back exactly as in the original (macros, videos, instructions), the names you have stay, missing pictures are added with automatic names (Review converted entries can rename them). Clean-ups stay, except for macros and markup.</p>` : ''}`;
-    const res = await c.callGenericPopup(box, fixable.length ? c.POPUP_TYPE.CONFIRM : c.POPUP_TYPE.TEXT, '', fixable.length ? { okButton: `Rebuild ${fixable.length} entr${fixable.length === 1 ? 'y' : 'ies'}`, cancelButton: 'Close', wide: true, allowVerticalScrolling: true } : { okButton: 'Close', wide: true, allowVerticalScrolling: true });
+${notConv.length ? `<div class="risu-imgtags-review"><b>Not converted</b> <small>switched-on entries with picture links (“Look for more lists” converts them)</small>${notConv.slice(0, 60).map((n, i) => `<label class="checkbox_label risu-vf-nc" data-i="${i}"><input type="checkbox" ${left(n) ? 'checked' : ''}><span>${esc(n.comment || '(no name)')} <small>(${n.n} links)</small> · leave it unconverted</span></label>`).join('')}${notConv.length > 60 ? `<small>… and ${notConv.length - 60} more</small>` : ''}</div>` : ''}
+<p><small><b>Rebuild</b>: everything that isn't a picture comes back exactly as in the original (macros, videos, instructions), the names you have stay, missing pictures are added with automatic names (Review converted entries can rename them). Clean-ups stay, except for macros and markup.</small></p>`;
+    // "fine" and "rebuild" exclude each other
+    box.querySelectorAll('.risu-imgtags-review[data-k]').forEach(row => {
+        const re = row.querySelector('.risu-vf-re'), ok = row.querySelector('.risu-vf-ok');
+        re?.addEventListener('change', () => { if (re.checked) ok.checked = false; });
+        ok.addEventListener('change', () => { if (ok.checked && re) re.checked = false; });
+    });
+    box.querySelector('.risu-vf-allfine')?.addEventListener('click', () => box.querySelectorAll('.risu-imgtags-review[data-k]').forEach(row => { row.querySelector('.risu-vf-ok').checked = true; const re = row.querySelector('.risu-vf-re'); if (re) re.checked = false; }));
+    box.querySelector('.risu-vf-allre')?.addEventListener('click', () => box.querySelectorAll('.risu-imgtags-review[data-k]').forEach(row => { const re = row.querySelector('.risu-vf-re'); if (re) { re.checked = true; row.querySelector('.risu-vf-ok').checked = false; } }));
+    let again = false;
+    box.querySelector('.risu-vf-all')?.addEventListener('click', () => { again = true; box.closest('dialog')?.querySelector('.popup-button-cancel, .popup-button-ok')?.click(); });
+    const anything = rows.length || notConv.length;
+    const res = await c.callGenericPopup(box, anything ? c.POPUP_TYPE.CONFIRM : c.POPUP_TYPE.TEXT, '', anything ? { okButton: 'Apply', cancelButton: 'Close', wide: true, allowVerticalScrolling: true } : { okButton: 'Close', wide: true, allowVerticalScrolling: true });
+    if (again) { box.replaceChildren(); return verifyFlow(true); }
+    if (!anything || res !== c.POPUP_RESULT.AFFIRMATIVE) { box.replaceChildren(); return; }
+    const toRebuild = [];
+    let marked = 0;
+    rows.forEach((x, k) => {
+        const row = box.querySelector(`.risu-imgtags-review[data-k="${k}"]`);
+        if (row.querySelector('.risu-vf-re')?.checked) toRebuild.push(x);
+        if (row.querySelector('.risu-vf-ok').checked) { if (x.e.x.ok !== okSig(x.e)) marked++; x.e.x.ok = okSig(x.e); }
+        else delete x.e.x.ok;
+    });
+    notConv.slice(0, 60).forEach((n, i) => { const key = `${n.book}#${n.uid}`; if (box.querySelector(`.risu-vf-nc[data-i="${i}"] input`)?.checked) list.leaveAlone[key] = n.hash; else delete list.leaveAlone[key]; });
     box.replaceChildren();
-    if (!fixable.length || res !== c.POPUP_RESULT.AFFIRMATIVE) return;
-    const t2 = progressPill('Image tags: rebuilding…');
+    const t2 = progressPill('Image tags: saving…');
     let n = 0, added = 0;
     try {
-        markStep('rebuilding entries (Check against the originals)');
-        const before = list.images.length;
-        n = await rebuildCopies(list, null, new Set(fixable.map(x => x.e.x)));
-        added = list.images.length - before;
+        if (toRebuild.length) {
+            markStep('rebuilding entries (Check against the originals)');
+            const before = list.images.length;
+            n = await rebuildCopies(list, null, new Set(toRebuild.map(x => x.e.x)));
+            added = list.images.length - before;
+        }
         markStep('saving the picture list (Check against the originals)');
         await saveImageList({ ...list });
     } finally { t2.done(); markStep(null); }
     lookupCache = null;
-    toast()?.success(`Rebuilt ${n} entr${n === 1 ? 'y' : 'ies'}${added ? `; ${added} picture${added === 1 ? '' : 's'} added` : ''}.`, 'Image tags');
+    toast()?.success(`${n ? `Rebuilt ${n} entr${n === 1 ? 'y' : 'ies'}${added ? `; ${added} picture${added === 1 ? '' : 's'} added` : ''}. ` : ''}${marked ? `${marked} marked fine.` : ''}`.trim() || 'Saved.', 'Image tags');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1538,6 +1574,7 @@ async function saveFixes(use, books, list) {
         books.get(f.e.x.book).entries[f.e.x.copy].content = text;
         f.e.copy.content = text;
         f.e.x.pinned = true; // rebuilds leave it as it is now
+        f.e.x.ok = okSig(f.e); // you confirmed it: the check doesn't ask again
     }
     for (const [name, data] of books) {
         if (!use.some(f => f.e.x.book === name)) continue;
