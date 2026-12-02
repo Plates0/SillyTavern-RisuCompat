@@ -108,9 +108,67 @@ function splitTags(raw) {
  * if they end with ":").
  * @returns {{start:number, end:number, tags:string[], label:string|null, url:string, note?:string}[]}
  */
+/**
+ * "[ / X Series / Base Image / link / Part 2 / link … / ]": a bracketed group
+ * of pictures. The title becomes the tags (the character goes in front later),
+ * the labels make the order (a base/unlabelled first picture is number 1),
+ * and the brackets and title go with the pictures. Groups with videos,
+ * macros or other links inside are left alone.
+ */
+function findBracketGroups(lines) {
+    const groups = [];
+    for (let i = 0; i < lines.length; i++) {
+        const open = /^\s*\[\s*([^\]]*?)\s*$/.exec(lines[i]);
+        if (!open || ANY_LINK.test(open[1])) { ANY_LINK.lastIndex = 0; continue; }
+        let close = -1;
+        for (let j = i + 1; j < Math.min(lines.length, i + 120); j++) {
+            if (/^\s*\[/.test(lines[j])) break;
+            if (/^\s*\]\s*[,;]?\s*$/.test(lines[j])) { close = j; break; }
+        }
+        if (close < 0) continue;
+        const inside = [];
+        for (let k = i + 1; k < close; k++) if (lines[k].trim()) inside.push(k);
+        if (inside.some(k => hasMacro(lines[k]) || MARKUP_LINE.test(lines[k]) || (lines[k].match(ANY_LINK) && !(URL_LINE.test(lines[k]) && isPictureLink(URL_LINE.exec(lines[k])[1]))))) continue;
+        const linkAt = inside.filter(k => URL_LINE.test(lines[k]));
+        if (!linkAt.length) continue;
+        let title = open[1].trim();
+        const rest = inside.filter(k => !linkAt.includes(k));
+        // the title: the first text line that isn't the label right above a link
+        if (!title && rest.length && !linkAt.includes(inside[inside.indexOf(rest[0]) + 1])) title = lines[rest[0]].trim();
+        const titleAt = title && !open[1].trim() ? rest[0] : -1;
+        const pics = [];
+        let prev = i;
+        for (const lk of linkAt) {
+            const before = inside.filter(k => k > prev && k < lk && k !== titleAt);
+            const labelLine = before.length ? before.at(-1) : -1;
+            const labelText = labelLine >= 0 ? lines[labelLine].trim().replace(/[:：]\s*$/, '') : '';
+            const isLabel = labelText && looksLikeLabel(labelText);
+            const notes = before.filter(k => k !== labelLine || !isLabel).map(k => lines[k].trim());
+            pics.push({ start: pics.length ? prev + 1 : i, end: lk, tags: [title || 'pictures'], label: isLabel ? labelText : null, url: URL_LINE.exec(lines[lk])[1], noChar: true, ...(notes.length ? { note: notes.join(' ') } : {}) });
+            prev = lk;
+        }
+        pics.at(-1).end = close;
+        // "Base Image, Part 2, Part 3": the base (or unlabelled) one is number 1
+        const num = (l) => /(\d+)\s*$/.exec(l ?? '')?.[1];
+        const numbered = pics.filter(p => num(p.label));
+        if (numbered.length) {
+            const word = /^(.*?)[\s#._-]*\d+$/.exec(numbered[0].label)[1].trim() || 'part';
+            const used = new Set(numbered.map(p => Number(num(p.label))));
+            let n = 1;
+            for (const p of pics) if (!num(p.label)) { while (used.has(n)) n++; p.label = `${word} ${n}`; used.add(n); }
+        }
+        groups.push(...pics);
+        i = close;
+    }
+    return groups;
+}
+
 export function findPictures(text) {
     const lines = String(text ?? '').split('\n');
-    const out = [];
+    const grouped = findBracketGroups(lines);
+    const inGroup = new Set();
+    for (const p of grouped) for (let k = p.start; k <= p.end; k++) inGroup.add(k);
+    const out = [...grouped];
     let base = null;      // tags of the last "Tags:" line
     let lastEnd = -10;    // last line of the last picture
     let headerAt = null;  // a Tags line with no link of its own, waiting for its labelled pictures
@@ -118,6 +176,7 @@ export function findPictures(text) {
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (!line.trim()) continue;
+        if (inGroup.has(i)) { base = null; headerAt = null; headerNote = ''; lastEnd = i; continue; }
         const tag = TAG_LINE.exec(line);
         const near = (k) => { for (let x = lastEnd + 1; x < k; x++) if (lines[x].trim()) return false; return true; };
         if (tag) {
@@ -172,6 +231,7 @@ export function findPictures(text) {
         headerAt = null;
         headerNote = '';
     }
+    out.sort((a, b) => a.start - b.start);
     // lines right between two pictures (no blank line around them) are notes for one of them
     for (let k = 0; k + 1 < out.length; k++) {
         const a = out[k], b = out[k + 1];
@@ -369,10 +429,22 @@ export function planEntry(text, taken = new Set()) {
     const inMacros = macroPictures(text, [...found, ...guessed]);
     const pics = guessed.length || inMacros.length ? [...found, ...guessed, ...inMacros].sort((a, b) => a.start - b.start || a.end - b.end) : found;
     if (pics.length < 2) return null;
+    withMainCharacter(pics);
     const auto = inMacros.length ? namesWithMacros(pics, taken) : autoNames(pics, taken);
     const built = buildEntry(text, pics, auto.names, auto.info);
     const hasSeq = auto.info.some(x => x.seq);
     return { ...built, pics, names: auto.names, info: auto.info, pairs: pics.length, unclear: auto.unclear, hasSeq, labeled: pics.some(p => p.label), guessed: guessed.length + inMacros.length, inMacros: inMacros.length, sure: found.length, otherLinks };
+}
+
+/** Pictures whose tags don't start with a character (a group's title): the entry's main character goes in front. */
+function withMainCharacter(pics) {
+    if (!pics.some(p => p.noChar)) return;
+    const counts = new Map();
+    for (const p of pics) if (!p.noChar && !p.inMacro) { const f = slugTag(p.tags[0]); if (f) counts.set(f, (counts.get(f) ?? 0) + 1); }
+    const main = [...counts].sort((x, y) => y[1] - x[1])[0]?.[0];
+    if (!main) return;
+    const label = pics.find(p => !p.noChar && slugTag(p.tags[0]) === main)?.tags[0] ?? main;
+    for (const p of pics) if (p.noChar && slugTag(p.tags[0]) !== main) p.tags = [label, ...p.tags];
 }
 
 /**
@@ -1219,7 +1291,14 @@ export async function checkConverted(list) {
         const mo = macrosIn(String(e.orig.content ?? '').split('\n').map(l => (hasMacro(l) ? swapInMacros(l, swapMap) : l)).join('\n')), mc = macrosIn(copyText);
         const lostMacros = [...mo].filter(([x, n]) => (mc.get(x) ?? 0) < n).map(([x]) => x);
         const lostVideos = [...new Set((String(e.orig.content ?? '').match(ANY_LINK) ?? []).filter(u => isVideo(u) || /<\s*(?:video|source|iframe)\b[^>]*$/i.test(String(e.orig.content).slice(0, String(e.orig.content).indexOf(u)).split('\n').pop())))].filter(u => !copyText.includes(u));
-        if (missing.length || leftLinks.length || offList.length || lostLines.length || lostMacros.length || lostVideos.length) rows.push({ e, missing, leftLinks, offList, lostLines, lostMacros, lostVideos, pics: e.plan.pics.length, listed: shown.length });
+        // would the current version write it differently (better detection since)?
+        let differs = false;
+        if (!e.x.pinned) {
+            const names = e.plan.pics.map((p, k) => imgs[k]?.name ?? e.plan.names[k]);
+            const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
+            differs = buildEntry(e.orig.content, e.plan.pics, names, e.plan.info, hidden, e.x.drop).newText.trim() !== copyText.trim();
+        }
+        if (missing.length || leftLinks.length || offList.length || lostLines.length || lostMacros.length || lostVideos.length || differs) rows.push({ e, missing, leftLinks, offList, lostLines, lostMacros, lostVideos, differs, pics: e.plan.pics.length, listed: shown.length });
     }
     // entries with pictures that weren't converted
     const done = new Set((list.converted ?? []).map(x => `${x.book}#${x.uid}`));
@@ -1242,7 +1321,7 @@ async function verifyFlow() {
     const t = progressPill('Image tags: comparing with the originals…');
     let r;
     try { r = await checkConverted(list); } finally { t.done(); }
-    const fixable = r.rows.filter(x => x.missing.length || x.offList.length || x.lostLines.length || x.lostMacros.length || x.lostVideos.length);
+    const fixable = r.rows.filter(x => !x.e.x.pinned && (x.missing.length || x.offList.length || x.lostLines.length || x.lostMacros.length || x.lostVideos.length || x.differs));
     const short = (u) => esc(u.length > 70 ? `…${u.slice(-60)}` : u);
     const box = document.createElement('div');
     box.className = 'risu-imgtags';
@@ -1254,6 +1333,7 @@ ${x.leftLinks.length ? `<p>${x.leftLinks.length} picture link${x.leftLinks.lengt
 ${x.lostMacros.length ? `<p class="risu-imgtags-err">${x.lostMacros.length} macro${x.lostMacros.length === 1 ? '' : 's'} of the original ${x.lostMacros.length === 1 ? 'is' : 'are'} missing or changed: <code>${esc(x.lostMacros.slice(0, 4).map(m => (m.length > 60 ? `${m.slice(0, 57)}…}}` : m)).join(' · '))}</code></p>` : ''}
 ${x.lostVideos.length ? `<p class="risu-imgtags-err">${x.lostVideos.length} video link${x.lostVideos.length === 1 ? '' : 's'} of the original ${x.lostVideos.length === 1 ? 'is' : 'are'} missing (videos are now always left as they are).</p>` : ''}
 ${x.lostLines.length ? `<p class="risu-imgtags-err">${x.lostLines.length} line${x.lostLines.length === 1 ? '' : 's'} of the original ${x.lostLines.length === 1 ? 'is' : 'are'} missing:</p><ul>${x.lostLines.slice(0, 6).map(l => `<li><code>${esc(l.length > 120 ? `${l.slice(0, 117)}…` : l)}</code></li>`).join('')}${x.lostLines.length > 6 ? `<li>… and ${x.lostLines.length - 6} more</li>` : ''}</ul>` : ''}
+${x.differs && !x.missing.length && !x.lostLines.length && !x.lostMacros.length && !x.lostVideos.length && !x.offList.length ? '<p>The current version converts it a little differently (better detection since it was converted).</p>' : ''}
 ${x.offList.length ? `<p>${x.offList.length} line${x.offList.length === 1 ? '' : 's'} of the picture list ${x.offList.length === 1 ? 'is' : 'are'} not in the entry (edited by hand, or an older version): <code>${esc(x.offList.slice(0, 3).join(' · '))}</code></p>` : ''}
 </div>`).join('')}
 ${r.notConverted.length ? `<div class="risu-imgtags-review"><b>Not converted</b> <small>switched-on entries with picture links</small><ul>${r.notConverted.slice(0, 30).map(x => `<li>${esc(x.comment || '(no name)')} <small>(${x.n} links)</small></li>`).join('')}${r.notConverted.length > 30 ? `<li>… and ${r.notConverted.length - 30} more</li>` : ''}</ul><small>“Look for more lists” converts them.</small></div>` : ''}
@@ -1572,7 +1652,7 @@ Check that the INSTRUCTIONS explain, briefly: how to write a picture, that names
 Reply with JSON only: {"add": "text to add, or empty", "why": "a few words"}`;
 
 const CLEAN_SYSTEM = `You tidy lorebook entries of a roleplay bot whose picture links were converted into short image lists. In each entry the list is shown as [PICTURE LIST]; it stays as it is.
-The bot's IMAGE INSTRUCTIONS (given) already explain how pictures are shown. Find lines that are no longer needed: text only about the old links themselves (e.g. "Her pictures are below", "use these links", "copy the URL"), or sentences that repeat the IMAGE INSTRUCTIONS word for word in meaning.
+The bot's IMAGE INSTRUCTIONS (given) already explain how pictures are shown. Find lines that are no longer needed: text only about the old links themselves (e.g. "Her pictures are below", "use these links", "copy the URL"), empty brackets or separators left over from the old list right next to [PICTURE LIST] (a lone "[", "]", "---"), or sentences that repeat the IMAGE INSTRUCTIONS word for word in meaning.
 NEVER remove:
 - XML or HTML tags and other markup (<kita>, </kita_images>, <details> …), even if they look empty; they structure the bot.
 - instructions on when, where or how to use pictures, a certain picture or a certain character's pictures (e.g. "only use the bath pictures at night"), even if they seem similar to the IMAGE INSTRUCTIONS;

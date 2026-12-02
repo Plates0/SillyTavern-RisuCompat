@@ -412,6 +412,12 @@ marked "guessed" in the list of entries and the comparison, and always go to
 the AI review to be checked. Links that don't look like pictures (no picture
 ending, not a picture host, not in an img tag) are left as they are and
 counted. Entries found only by guessing aren't ticked to start with.
+**Bracketed groups** like `[` / `X Series` / `Base Image` / link / `Part 2`
+/ link … / `]` are one group: the title becomes the tags (with the
+character's name in front), the base (or unlabelled) picture is number 1 and
+the parts follow, so the list reads `x_series.part.1-4`; the brackets and the
+title go with the pictures. A group with videos, macros or other links inside
+is left alone.
 **Macros and videos stay**: a line with a `{{macro}}` in it keeps its macro
 exactly; only picture links inside it become names, so
 `{{random::link::link::link}}` becomes `{{random::kita.happy::kita.happy_2::kita.happy_3}}`
@@ -569,8 +575,9 @@ Long names wrap, so nothing needs scrolling sideways.
 original: picture links of the original that aren't in the copy's list,
 picture links still left in the copy, list lines that don't match the picture
 list, lines, `{{macros}}` and video links of the original that are missing
-from the copy, and switched-on entries with picture links that weren't
-converted.
+from the copy, entries the current version would convert differently (better
+detection since they were converted), and switched-on entries with picture
+links that weren't converted.
 **Rebuild** then makes the affected copies again from their originals with
 the current detection: your names stay, missing pictures are added with
 automatic names, clean-ups stay.
