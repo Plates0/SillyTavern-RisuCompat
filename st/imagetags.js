@@ -1291,6 +1291,8 @@ export async function checkConverted(list) {
         const mo = macrosIn(String(e.orig.content ?? '').split('\n').map(l => (hasMacro(l) ? swapInMacros(l, swapMap) : l)).join('\n')), mc = macrosIn(copyText);
         const lostMacros = [...mo].filter(([x, n]) => (mc.get(x) ?? 0) < n).map(([x]) => x);
         const lostVideos = [...new Set((String(e.orig.content ?? '').match(ANY_LINK) ?? []).filter(u => isVideo(u) || /<\s*(?:video|source|iframe)\b[^>]*$/i.test(String(e.orig.content).slice(0, String(e.orig.content).indexOf(u)).split('\n').pop())))].filter(u => !copyText.includes(u));
+        // "[ / Title / ]" left behind with nothing in it (its pictures went into the list)
+        const emptyGroups = (copyText.match(/^[ \t]*\[[ \t]*\n(?:[ \t]*[^\n[\]<>{}]{0,80}\n){0,3}[ \t]*\][ \t]*$/gm) ?? []).concat(copyText.match(/^[ \t]*\[[^\n[\]<>{}]{0,80}\][ \t]*$/gm) ?? []);
         // would the current version write it differently (better detection since)?
         let differs = false;
         if (!e.x.pinned) {
@@ -1298,7 +1300,7 @@ export async function checkConverted(list) {
             const hidden = new Set(imgs.map((i, k) => (i?.dupOf ? k : -1)).filter(k => k >= 0));
             differs = buildEntry(e.orig.content, e.plan.pics, names, e.plan.info, hidden, e.x.drop).newText.trim() !== copyText.trim();
         }
-        if (missing.length || leftLinks.length || offList.length || lostLines.length || lostMacros.length || lostVideos.length || differs) rows.push({ e, missing, leftLinks, offList, lostLines, lostMacros, lostVideos, differs, pics: e.plan.pics.length, listed: shown.length });
+        if (missing.length || leftLinks.length || offList.length || lostLines.length || lostMacros.length || lostVideos.length || differs || emptyGroups.length) rows.push({ e, missing, leftLinks, offList, lostLines, lostMacros, lostVideos, differs, emptyGroups, pics: e.plan.pics.length, listed: shown.length });
     }
     // entries with pictures that weren't converted
     const done = new Set((list.converted ?? []).map(x => `${x.book}#${x.uid}`));
@@ -1346,6 +1348,7 @@ ${x.lostVideos.length ? `<p class="risu-imgtags-err">${x.lostVideos.length} vide
 ${x.lostLines.length ? `<p class="risu-imgtags-err">${x.lostLines.length} line${x.lostLines.length === 1 ? '' : 's'} of the original ${x.lostLines.length === 1 ? 'is' : 'are'} missing:</p><ul>${x.lostLines.slice(0, 6).map(l => `<li><code>${esc(l.length > 120 ? `${l.slice(0, 117)}…` : l)}</code></li>`).join('')}${x.lostLines.length > 6 ? `<li>… and ${x.lostLines.length - 6} more</li>` : ''}</ul>` : ''}
 ${x.differs && !x.missing.length && !x.lostLines.length && !x.lostMacros.length && !x.lostVideos.length && !x.offList.length ? '<p>The current version converts it a little differently (better detection since it was converted).</p>' : ''}
 ${x.offList.length ? `<p>${x.offList.length} line${x.offList.length === 1 ? '' : 's'} of the picture list ${x.offList.length === 1 ? 'is' : 'are'} not in the entry (edited by hand, or an older version): <code>${esc(x.offList.slice(0, 3).join(' · '))}</code></p>` : ''}
+${x.emptyGroups?.length ? `<p class="risu-imgtags-err">${x.emptyGroups.length} empty group${x.emptyGroups.length === 1 ? '' : 's'} left over (brackets around nothing): <code>${esc(x.emptyGroups.slice(0, 3).map(g => g.replace(/\s+/g, ' ').trim()).join(' · '))}</code>. <b>Check with the AI</b> removes ${x.emptyGroups.length === 1 ? 'it' : 'them'} and puts the group's name into its pictures' names.</p>` : ''}
 <div class="risu-vf-choice">${canRebuild(x) ? `<label class="checkbox_label"><input type="checkbox" class="risu-vf-re" ${fine(x) ? '' : 'checked'}><span>Rebuild</span></label>` : (x.e.x.pinned ? '<small>Fixed by the AI check: not rebuilt (use Check with the AI on it).</small>' : '')}
 <label class="checkbox_label"><input type="checkbox" class="risu-vf-ok" ${fine(x) ? 'checked' : ''}><span>Fine as it is</span></label></div>
 </div>`).join('')}
@@ -1401,7 +1404,8 @@ That replacement is expected. Find anything ELSE that differs from the original 
 - {{macros}}, XML/HTML tags or other structure that is missing, changed or broken, or pictures moved out of the block (like {{#if}} … {{/if}}) they were in;
 - video links or other non-picture links that were removed or turned into pictures (they must stay exactly as in the original);
 - pictures of the original that are missing from the list;
-- names that don't fit their picture (compare with the Tags lines, labels and notes of the original): they must describe the picture well enough to pick it from the story.
+- names that don't fit their picture (compare with the Tags lines, labels and notes of the original): they must describe the picture well enough to pick it from the story;
+- leftovers of the old list: brackets, separators or group titles that now wrap nothing because their pictures went into the list, e.g. "[" / "Beach Series" / "]" with nothing else between them. Remove such a leftover, and put the group's title into the names of the pictures that were in it (for "Beach Series" with "Base Image", "Part 2", "Part 3": kita.beach_series.part.1, kita.beach_series.part.2, kita.beach_series.part.3, listed as beach_series.part.1-3), using "rename".
 If the entry is fine, say so. Otherwise write the whole corrected converted entry: keep the image-list format, keep every name that is fine, restore everything else exactly as in the original. A name you change goes in "rename"; a picture that was missing goes in "add" with its link (and its name in the list).
 Reply with JSON only: {"entries": {"E1": {"ok": true}, "E2": {"issues": ["short description", "…"], "text": "the whole corrected entry", "rename": {"kita.old": "kita.new"}, "add": [{"name": "kita.new_picture", "link": "https://…"}]}}}`;
 

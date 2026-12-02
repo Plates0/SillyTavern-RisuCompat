@@ -577,7 +577,10 @@ picture links still left in the copy, list lines that don't match the picture
 list, lines, `{{macros}}` and video links of the original that are missing
 from the copy, entries the current version would convert differently (better
 detection since they were converted), and switched-on entries with picture
-links that weren't converted.
+links that weren't converted. It also flags empty groups left over in a
+copy (`[` / `Title` / `]` around nothing); **Check with the AI** (with "Only
+entries the automatic check flagged") removes them and puts the group's name
+into its pictures' names.
 For each entry you choose **Rebuild** or **Fine as it is** (or leave both
 unticked to decide later), with "All fine as they are" / "Rebuild all"; entries
 marked fine, entries in "Not converted" you chose to leave unconverted, and
