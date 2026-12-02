@@ -1292,7 +1292,7 @@ export async function checkConverted(list) {
         const lostMacros = [...mo].filter(([x, n]) => (mc.get(x) ?? 0) < n).map(([x]) => x);
         const lostVideos = [...new Set((String(e.orig.content ?? '').match(ANY_LINK) ?? []).filter(u => isVideo(u) || /<\s*(?:video|source|iframe)\b[^>]*$/i.test(String(e.orig.content).slice(0, String(e.orig.content).indexOf(u)).split('\n').pop())))].filter(u => !copyText.includes(u));
         // "[ / Title / ]" left behind with nothing in it (its pictures went into the list)
-        const emptyGroups = (copyText.match(/^[ \t]*\[[ \t]*\n(?:[ \t]*[^\n[\]<>{}]{0,80}\n){0,3}[ \t]*\][ \t]*$/gm) ?? []).concat(copyText.match(/^[ \t]*\[[^\n[\]<>{}]{0,80}\][ \t]*$/gm) ?? []);
+        const emptyGroups = (copyText.match(/^[ \t]*\[[ \t]*\n(?:[ \t]*[^\n[\]<>{}]{0,80}\n){0,40}[ \t]*[\][][ \t]*$/gm) ?? []).filter(g => !/https?:\/\//.test(g)).concat(copyText.match(/^[ \t]*\[[^\n[\]<>{}]{0,80}\][ \t]*$/gm) ?? []);
         // would the current version write it differently (better detection since)?
         let differs = false;
         if (!e.x.pinned) {
@@ -1405,7 +1405,7 @@ That replacement is expected. Find anything ELSE that differs from the original 
 - video links or other non-picture links that were removed or turned into pictures (they must stay exactly as in the original);
 - pictures of the original that are missing from the list;
 - names that don't fit their picture (compare with the Tags lines, labels and notes of the original): they must describe the picture well enough to pick it from the story;
-- leftovers of the old list: brackets, separators or group titles that now wrap nothing because their pictures went into the list, e.g. "[" / "Beach Series" / "]" with nothing else between them. Remove such a leftover, and put the group's title into the names of the pictures that were in it (for "Beach Series" with "Base Image", "Part 2", "Part 3": kita.beach_series.part.1, kita.beach_series.part.2, kita.beach_series.part.3, listed as beach_series.part.1-3), using "rename".
+- leftovers of the old list: brackets, separators, group titles or old picture labels that now wrap nothing because their pictures went into the list, e.g. "[" / "Beach Series" / "Part 2" / "Part 3" / "]" with no link between them. Remove such a leftover, and put the group's title into the names of the pictures that were in it (for "Beach Series" with "Base Image", "Part 2", "Part 3": kita.beach_series.part.1, kita.beach_series.part.2, kita.beach_series.part.3, listed as beach_series.part.1-3), using "rename".
 If the entry is fine, say so. Otherwise write the whole corrected converted entry: keep the image-list format, keep every name that is fine, restore everything else exactly as in the original. A name you change goes in "rename"; a picture that was missing goes in "add" with its link (and its name in the list).
 Reply with JSON only: {"entries": {"E1": {"ok": true}, "E2": {"issues": ["short description", "…"], "text": "the whole corrected entry", "rename": {"kita.old": "kita.new"}, "add": [{"name": "kita.new_picture", "link": "https://…"}]}}}`;
 
@@ -1692,8 +1692,11 @@ const CLEAN_GUIDE_SYSTEM = `You check the image instructions of a roleplay bot. 
 Check that the INSTRUCTIONS explain, briefly: how to write a picture, that names come from those lists (closest tags are fine), and what a range like dancing.1-4 means. If something is missing, write a short addition in the instructions' own language and style. Don't repeat what's there.
 Reply with JSON only: {"add": "text to add, or empty", "why": "a few words"}`;
 
-const CLEAN_SYSTEM = `You tidy lorebook entries of a roleplay bot whose picture links were converted into short image lists. In each entry the list is shown as [PICTURE LIST]; it stays as it is.
-The bot's IMAGE INSTRUCTIONS (given) already explain how pictures are shown. Find lines that are no longer needed: text only about the old links themselves (e.g. "Her pictures are below", "use these links", "copy the URL"), empty brackets or separators left over from the old list right next to [PICTURE LIST] (a lone "[", "]", "---"), or sentences that repeat the IMAGE INSTRUCTIONS word for word in meaning.
+const CLEAN_SYSTEM = `You tidy lorebook entries of a roleplay bot whose picture links were converted into short image lists. In each entry the list's lines are shown as [PICTURE LIST LINE]; they stay as they are.
+The bot's IMAGE INSTRUCTIONS (given) already explain how pictures are shown. Find lines that are no longer needed:
+- leftovers of the old picture lists, now that their pictures are in the list: a lone "[" or "]", a separator like "---", and everything left between such brackets without a link: the group title and the old labels of its pictures (e.g. "[" / "Beach Series" / "Base Image" / "Part 2" / "Part 3" / "]"). Remove every line of such a leftover, brackets included;
+- text only about the old links themselves (e.g. "Her pictures are below", "use these links", "copy the URL");
+- sentences that repeat the IMAGE INSTRUCTIONS word for word in meaning.
 NEVER remove:
 - XML or HTML tags and other markup (<kita>, </kita_images>, <details> …), even if they look empty; they structure the bot.
 - instructions on when, where or how to use pictures, a certain picture or a certain character's pictures (e.g. "only use the bath pictures at night"), even if they seem similar to the IMAGE INSTRUCTIONS;
@@ -1841,8 +1844,9 @@ ${dropped ? `<label class="checkbox_label"><input type="checkbox" class="risu-cl
 
 /** What the clean-up AI may see and remove in an entry (AI-fixed entries: their own text, list lines kept out). */
 function cleanupView(e, list) {
-    if (!e.x.pinned) return { text: leftText(e), ok: removableLines(e) };
-    const mine = list.images.filter(i => i.from === fromKey(e.x)).map(i => i.name.slice(i.char.length + 1));
+    // the copy as it really is (not as it would be made today), with its list lines masked
+    const own = [...list.images.filter(i => i.from === fromKey(e.x)), ...entryImages(list, e.x, e.plan.pics).filter(Boolean)];
+    const mine = [...new Set(own.map(i => i.name.slice(i.char.length + 1)))];
     const isList = (l) => /images \(|^Example:/.test(l) || mine.some(r => l === r || l.startsWith(`${r} —`) || new RegExp(`^${r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\.\d+$/, '')}\\.\\d+(?:[-/]\\d+)*(?:\\s—|$)`).test(l));
     const lines = String(e.copy.content ?? '').split('\n');
     return { text: lines.map(l => (isList(l.trim()) ? '[PICTURE LIST LINE]' : l)).join('\n'), ok: new Set(lines.map(l => l.trim()).filter(l => l && !isList(l) && !/<\/?[\w:.-]+[^>]*>|\{\{/.test(l))) };
@@ -1869,7 +1873,7 @@ async function cleanupLook(part, list, guideText, per, label) {
             let j = null;
             for (let attempt = 0; attempt < 2 && !j && !ac.signal.aborted; attempt++) {
                 try {
-                    const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_SYSTEM }, { role: 'user', content: `IMAGE INSTRUCTIONS:\n${guideText || '(none found: only remove text about the old links)'}\n\n===\n\n${text}` }], 'assistant', opts) ?? '');
+                    const reply = String(await sendRisuRequest([{ role: 'system', content: CLEAN_SYSTEM }, { role: 'user', content: `IMAGE INSTRUCTIONS:\n${guideText || '(none found: only remove leftovers of the old lists and text about the old links)'}\n\n===\n\n${text}` }], 'assistant', opts) ?? '');
                     j = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1));
                 } catch { j = null; }
             }
@@ -1944,17 +1948,15 @@ async function applyCleanup(keep, list) {
     const t = progressPill('Image tags: saving…');
     let removed = 0;
     try {
-        // the normal entries first: their removals are kept and the copies rebuilt
-        const normal = new Set(keep.rows.filter(([e]) => !e.x.pinned).map(([e]) => e.x));
-        for (const [e, lines] of keep.rows) if (!e.x.pinned) { e.x.drop = [...new Set([...(e.x.drop ?? []), ...lines])]; removed += lines.length; }
-        if (normal.size) await rebuildCopies(list, null, normal);
-        // then edits straight in the text, on the lorebook as it is now (a rebuild may have just saved it)
+        // straight in the copy's text, on the lorebook as it is now; the lines are also
+        // remembered, so a later rebuild from the original leaves them out too
         const books = new Map();
         const load = async (name) => { if (!books.has(name)) books.set(name, await c.loadWorldInfo(name)); return books.get(name); };
         for (const [e, lines] of keep.rows) {
-            if (e.x.pinned) {
+            {
                 removed += lines.length;
-                // fixed by the AI check: remove the lines from its own text
+                // (not lone brackets or separators: those would match every other one in the entry)
+                if (!e.x.pinned) e.x.drop = [...new Set([...(e.x.drop ?? []), ...lines.filter(l => /[\p{L}\p{N}]/u.test(l))])];
                 const gone = new Set(lines);
                 const data = await load(e.x.book);
                 const entry = data.entries[e.x.copy];

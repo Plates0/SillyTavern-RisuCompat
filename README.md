@@ -610,8 +610,10 @@ the entries you pick (search, select shown / clear shown), in batches with
 its own entries-per-request number, each batch confirmed and saved before the
 next. A reply it can't read is asked for again, then named in the
 confirmation (instead of skipping the entry), and lines it names that can't
-be removed are listed too. Entries fixed by Check with the AI are cleaned up
-straight in their text. What it looks for: text about the old links, leftovers of the
+be removed are listed too. It reads each copy as it really is (with its list
+lines hidden from the AI, so they can't be removed) and removes the lines
+straight from it; leftovers of the old lists like a lone `[` / `]` and a group
+title between them are among what it looks for. What it looks for: text about the old links, leftovers of the
 old list, repeats of the image instructions. It's told to keep all lore,
 character information and instructions on when to use pictures; markup
 (`<tags>`) and `{{macros}}` are never removed, whatever it says (and come back
