@@ -255,7 +255,7 @@ function wiEntry(n, content, position, depth = 4, role = 0) {
     return {
         uid: `risu-${n}`, world: WI_WORLD, comment: `RisuAI lorebook ${n + 1}`, content,
         key: [], keysecondary: [], constant: true, selective: false, selectiveLogic: 0,
-        order: n + 1, position, depth, role, disable: false, ignoreBudget: true,
+        order: -100000 + n, position, depth, role, disable: false, ignoreBudget: true,
         excludeRecursion: true, preventRecursion: true, delayUntilRecursion: 0,
         probability: 100, useProbability: false, group: '', groupOverride: false, groupWeight: 100,
         scanDepth: null, caseSensitive: null, matchWholeWords: null, useGroupScoring: null,
@@ -264,10 +264,26 @@ function wiEntry(n, content, position, depth = 4, role = 0) {
     };
 }
 
-/** WORLDINFO_ENTRIES_LOADED: add this generation's RisuAI entries. */
+// SillyTavern's World Info settings (for which group is scanned last)
+let wiModule = null;
+import('/scripts/world-info.js').then(m => { wiModule = m; }).catch(() => { });
+
+/**
+ * WORLDINFO_ENTRIES_LOADED: add this generation's RisuAI entries.
+ * SillyTavern counts the text of every entry it goes through against its
+ * World Info budget, in order, and goes through the chat lorebook first. So
+ * the RisuAI entries (always included: ignoreBudget) go into the group it
+ * goes through last, with the lowest order: the user's own lorebooks get the
+ * whole budget, as without RisuAI. Character first / evenly → the global
+ * group; global first → the character group.
+ */
 export function onWorldInfoEntriesLoaded(data) {
-    if (!pendingWi?.length || !Array.isArray(data?.chatLore)) return;
-    data.chatLore.push(...pendingWi.map(e => ({ ...e })));
+    if (!pendingWi?.length || !data) return;
+    const strategy = Number(wiModule?.world_info_character_strategy ?? 1);
+    const target = strategy === 2 ? data.characterLore : data.globalLore;
+    const list = Array.isArray(target) ? target : data.chatLore;
+    if (!Array.isArray(list)) return;
+    list.push(...pendingWi.map(e => ({ ...e })));
 }
 export function clearPendingWorldInfo() { pendingWi = null; }
 

@@ -451,11 +451,19 @@ test('Chat Completion: lorebook goes through World Info slots; delivery is check
         const core = stChat.map(m => ({ ...m }));
         await rt.generationInterceptor(core, 8000, () => { }, 'normal');
         assert.equal(ctx.extensionPrompts.risu_compat_lore, undefined, 'no extension prompt when World Info is used');
-        const data = { globalLore: [], characterLore: [], chatLore: [], personaLore: [] };
+        const mine = { uid: 7, world: 'My lorebook', order: 100, content: 'my own entry', constant: true };
+        const data = { globalLore: [], characterLore: [mine], chatLore: [], personaLore: [] };
         rt.onWorldInfoEntriesLoaded(data);
-        const by = (t) => data.chatLore.find(e => e.content.includes(t));
-        assert.equal(data.chatLore.length, 3);
-        assert.ok(data.chatLore.every(e => e.constant && e.ignoreBudget && e.world === 'RisuAI lorebook' && !e.disable));
+        const by = (t) => data.globalLore.find(e => e.content.includes(t));
+        assert.equal(data.globalLore.length, 3);
+        assert.equal(data.chatLore.length, 0, 'not in the chat lorebook (SillyTavern goes through that first)');
+        assert.ok(data.globalLore.every(e => e.constant && e.ignoreBudget && e.world === 'RisuAI lorebook' && !e.disable));
+        // SillyTavern (character first): chat, persona, character, global, each by order (high first);
+        // the budget counts entries in that order, so the user's own entry comes before the RisuAI ones
+        const sortFn = (a, b) => b.order - a.order;
+        const order = [...data.chatLore.sort(sortFn), ...data.personaLore.sort(sortFn), ...data.characterLore.sort(sortFn), ...data.globalLore.sort(sortFn)];
+        assert.equal(order[0], mine);
+        assert.ok(order.slice(1).every(e => e.world === 'RisuAI lorebook'));
         assert.equal(by('cliff').position, 1);          // after description
         assert.equal(by('World rules').position, 0);    // @@position before_desc
         assert.equal(by('oath').position, 4);           // @@depth 2 → at depth
@@ -476,7 +484,7 @@ test('Chat Completion: lorebook goes through World Info slots; delivery is check
         rt.clearPendingWorldInfo();
         const d2 = { globalLore: [], characterLore: [], chatLore: [], personaLore: [] };
         rt.onWorldInfoEntriesLoaded(d2);
-        assert.equal(d2.chatLore.length, 0);
+        assert.equal(d2.chatLore.length + d2.globalLore.length + d2.characterLore.length, 0);
         // preset without World Info slots → old extension-prompt path
         ctx.chatCompletionSettings = { prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }, { identifier: 'worldInfoAfter', enabled: false }] }] };
         await rt.generationInterceptor(stChat.map(m => ({ ...m })), 8000, () => { }, 'normal');
