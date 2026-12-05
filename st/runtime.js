@@ -140,6 +140,7 @@ export async function onMessageSent(mesId) {
 export async function generationInterceptor(coreChat, contextSize, abort, type) {
     clearExtensionPrompts();
     pendingWi = null;
+    lastStLore = null;
     lastSysPrompt = null;
     lastLoreActives = [];
     if (type !== 'quiet') setLastLoreReport(null);
@@ -287,6 +288,28 @@ export function onWorldInfoEntriesLoaded(data) {
 }
 export function clearPendingWorldInfo() { pendingWi = null; }
 
+/*
+ * SillyTavern's own lorebooks in a RisuAI chat: which entries it activated
+ * (WORLD_INFO_ACTIVATED) and whether they reached the sent prompt, for the
+ * lorebook popup.
+ */
+let lastStLore = null;
+const ST_POS = ['before the character', 'after the character', 'top of Author\'s Note', 'bottom of Author\'s Note', 'at depth', 'top of example messages', 'bottom of example messages', 'an outlet'];
+export function noteStWorldInfo(entries) {
+    if (!Array.isArray(entries)) return;
+    lastStLore = entries.map(e => ({
+        world: String(e.world ?? ''), name: String(e.comment || (Array.isArray(e.key) ? e.key.join(', ') : '') || `entry ${e.uid}`),
+        position: Number(e.position ?? 0), depth: e.depth, constant: !!e.constant,
+        probe: normalizeForMatch(String(e.content ?? '')).slice(0, 60),
+    }));
+}
+function stLoreState() {
+    const c = ctx();
+    const chatWorld = c.chatMetadata?.world_info ?? null;
+    const slots = c.mainApi === 'openai' ? wiSlots() : null;
+    return { chatWorld, slots, mainApi: c.mainApi };
+}
+
 async function injectLorebook(char, chatLength) {
     const c = ctx();
     const hasLore = (char.globalLore?.length || char.chats[char.chatPage].localLore?.length || (sync().__activeModules ?? []).some(m => m.lorebook?.length));
@@ -418,7 +441,8 @@ export async function onChatCompletionPromptReady(eventData) {
  * whether) they ended up.
  */
 function checkDelivery(parts) {
-    const report = lastLoreReport;
+    let report = lastLoreReport;
+    if (!report) { report = { at: Date.now(), budget: null, used: 0, entries: [] }; setLastLoreReport(report); }
     const norm = parts.map(p => normalizeForMatch(p.text));
     const find = (probe) => {
         const probes = Array.isArray(probe) ? probe : probe ? [normalizeForMatch(probe)] : [];
@@ -429,6 +453,8 @@ function checkDelivery(parts) {
     if (report) {
         for (const e of report.entries) if (e.state === 'injected' && e.probe) e.sent = find(e.probe);
         report.phi = { status: lastPhi.status, sent: lastPhi.probe ? find(lastPhi.probe) : null, preview: lastPhi.preview ?? '' };
+        report.st = { ...stLoreState(), entries: (lastStLore ?? []).map(e => ({ world: e.world, name: e.name, where: e.position === 4 ? `at depth ${e.depth ?? 0}` : (ST_POS[e.position] ?? 'somewhere'), position: e.position, constant: e.constant, sent: e.probe ? find(e.probe) : null })) };
+        lastStLore = null;
     }
     if (lastPhi.probe) lastPhi.sent = find(lastPhi.probe);
 }

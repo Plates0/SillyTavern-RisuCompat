@@ -195,6 +195,14 @@ no limit. Entries that didn't fit are shown greyed out in the lorebook popup.
 
 ### Which lorebook entries were used
 
+The popup also has a **SillyTavern lorebooks** part: the entries of your own
+lorebooks (global, character, chat, persona) that SillyTavern activated for
+that reply, where it placed them, and whether each one was found in the
+prompt as it was sent. If none were activated, or your Chat Completion
+preset has its "World Info (before/after)" prompts switched off (then
+SillyTavern sends no entries placed before/after the character, constant ones
+included), it says so.
+
 Replies from a RisuAI bot with a lorebook get a book button next to the
 message's edit button. It lists the entries that went into that reply's
 prompt, where each one was placed and how many tokens it used. It also shows

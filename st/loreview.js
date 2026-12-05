@@ -220,8 +220,23 @@ function phiHtml(phi) {
 }
 
 /** Builds the popup body: entries as a tree, recursion children under their parent. */
+/** SillyTavern's own lorebooks in this reply: what it activated, whether it was sent, and why not. */
+function stHtml(st) {
+    if (!st) return '';
+    const rows = st.entries ?? [];
+    const notes = [];
+    if (st.slots && !st.slots.before && !st.slots.after) notes.push('Your Chat Completion preset has neither “World Info (before)” nor “World Info (after)” switched on, so SillyTavern doesn\'t send entries placed before/after the character, constant ones included. Switch one on in the preset\'s prompt list (or place the entries at a depth).');
+    else if (st.slots && (!st.slots.before || !st.slots.after)) notes.push(`Your preset only sends “World Info (${st.slots.before ? 'before' : 'after'})”: entries placed ${st.slots.before ? 'after' : 'before'} the character aren't sent.`);
+    if (!rows.length) notes.push(st.chatWorld ? `SillyTavern activated no entries for this reply, also none from the chat lorebook “${esc(st.chatWorld)}”. Check that its entries are switched on, have keys that appear in the chat (or are constant), and aren't limited to other characters.` : 'SillyTavern activated no entries of your own lorebooks for this reply.');
+    const missing = rows.filter(r => r.sent === false).length;
+    return `<div class="risu-lore-st"><b>SillyTavern lorebooks</b> <small>(yours, run by SillyTavern next to the RisuAI one)</small>
+${rows.length ? `<div><small>${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} activated${missing ? ` · <span class="risu-lore-sent bad">${missing} not found in the sent prompt</span>` : rows.some(r => r.sent) ? ' · <span class="risu-lore-sent ok">all found in the sent prompt</span>' : ''}</small></div>
+<ul class="risu-lore-tree">${rows.map(r => `<li><span>${r.sent ? '✓' : r.sent === false ? '✗' : '·'} ${esc(r.name)}</span> <small>${esc(r.world)} · ${esc(r.where)}${r.constant ? ' · constant' : ''}${r.sent === false ? ' · not in the sent prompt' : ''}</small></li>`).join('')}</ul>` : ''}
+${notes.map(n => `<p class="risu-lore-sent bad"><small>${n}</small></p>`).join('')}</div>`;
+}
+
 export function renderLoreReport(report) {
-    if (!report?.entries?.length) return `<p>No RisuAI lorebook entries were activated for this reply.</p>${sizeHtml(report?.size, esc)}${requestsHtml(report?.requests, esc)}`;
+    if (!report?.entries?.length) return `<p>No RisuAI lorebook entries were activated for this reply.</p>${stHtml(report?.st)}${sizeHtml(report?.size, esc)}${requestsHtml(report?.requests, esc)}`;
     const byName = new Map();
     for (const e of report.entries) if (!byName.has(e.name)) byName.set(e.name, e);
     const children = new Map();
@@ -243,7 +258,7 @@ export function renderLoreReport(report) {
     const deliv = checked.length ? (missing ? ` · <span class="risu-lore-sent bad">${missing} not found in the sent prompt</span>` : ' · <span class="risu-lore-sent ok">all found in the sent prompt</span>') : '';
     return `<div class="risu-lore-report">
 <div class="risu-lore-summary"><b>${injected}</b> entr${injected === 1 ? 'y' : 'ies'} injected · ${report.used}${report.budget == null ? '' : report.budget < 1e9 ? ` / ${report.budget}` : ' (no limit)'} tokens${recursed ? ` · ${recursed} via recursion` : ''}${deliv}<br><small>${esc(when)} · tap an entry to see its text</small></div>
-<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${phiHtml(report.phi)}${sizeHtml(report.size, esc)}${requestsHtml(report.requests, esc)}</div>`;
+<ul class="risu-lore-tree">${roots.map(e => entryHtml(e, children, 0)).join('')}</ul>${stHtml(report.st)}${phiHtml(report.phi)}${sizeHtml(report.size, esc)}${requestsHtml(report.requests, esc)}</div>`;
 }
 
 export async function openLoreReport(report = null, mesId = null) {
@@ -254,6 +269,6 @@ export async function openLoreReport(report = null, mesId = null) {
         report ??= lastLoreReport;
     }
     const wrap = document.createElement('div');
-    wrap.innerHTML = `<h3>RisuAI lorebook${mesId != null ? ` · message #${mesId}` : ''}</h3>` + (report ? renderLoreReport(report) : '<p>Nothing recorded yet. Send a message to a RisuAI bot with a lorebook, then check again.</p>');
+    wrap.innerHTML = `<h3>Lorebooks${mesId != null ? ` · message #${mesId}` : ''}</h3>` + (report ? renderLoreReport(report) : '<p>Nothing recorded yet. Send a message to a RisuAI bot with a lorebook, then check again.</p>');
     await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, large: false, okButton: 'Close', allowVerticalScrolling: true });
 }

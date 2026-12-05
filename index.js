@@ -12,7 +12,7 @@ import { checkLastFreeze, showFreezeNotice } from './st/freeze.js';
 import { installItemizationSlimming } from './st/itemslim.js';
 import {
     onMessageSent, generationInterceptor, onChatCompletionPromptReady, onTextPromptReady,
-    onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions, onWorldInfoEntriesLoaded, clearPendingWorldInfo, RISU_WI_WORLD,
+    onMessageReceived, onChatChanged, onAnyMessageChange, watchEmotions, onWorldInfoEntriesLoaded, clearPendingWorldInfo, RISU_WI_WORLD, noteStWorldInfo,
 } from './st/runtime.js';
 import { startObserver, installInteractionHandlers, rerenderAllSoon, installStyleResets, refreshAssetCache } from './st/render.js';
 import { startPerfObserver, installChatOpenWatcher } from './st/perf.js';
@@ -43,6 +43,7 @@ function installWorldInfoHooks(c, E) {
     const add = (data) => { try { onWorldInfoEntriesLoaded(data); } catch (e) { console.error('[RisuCompat] WI', e); } };
     const hide = (entries) => {
         if (!Array.isArray(entries)) return;
+        try { noteStWorldInfo(entries.filter(e => e?.world !== RISU_WI_WORLD)); } catch { }
         for (let i = entries.length - 1; i >= 0; i--) if (entries[i]?.world === RISU_WI_WORLD) entries.splice(i, 1);
     };
     if (!es.makeLast || !es.makeFirst) { // old SillyTavern: plain listeners

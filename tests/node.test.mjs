@@ -470,11 +470,20 @@ test('Chat Completion: lorebook goes through World Info slots; delivery is check
         assert.equal(by('oath').depth, 2); assert.equal(by('oath').role, 1);
         // the prompt that is sent: two entries present, one missing (cut)
         const ev = { chat: [
-            { role: 'system', content: 'You are Aria.\n[World  rules come first\nin this story]\n<lore>The castle stands on a *cliff* above the sea.</lore>' },
+            { role: 'system', content: 'You are Aria.\n[World  rules come first\nin this story]\n<lore>The castle stands on a *cliff* above the sea.</lore>\nThe harbor is busy at dawn, full of fishing boats.' },
             { role: 'user', content: 'Show me the castle' },
         ], dryRun: false };
+        // SillyTavern's own lorebook entries for this reply (WORLD_INFO_ACTIVATED)
+        rt.noteStWorldInfo([
+            { world: 'My chat lore', uid: 1, comment: 'Harbor', content: 'The harbor is busy at dawn, full of fishing boats.', position: 0, constant: true },
+            { world: 'My chat lore', uid: 2, comment: 'Lighthouse', content: 'The lighthouse keeper never sleeps at night.', position: 1 },
+        ]);
         await rt.onChatCompletionPromptReady(ev);
         const rep = lv.lastLoreReport;
+        const st = Object.fromEntries(rep.st.entries.map(x => [x.name, x]));
+        assert.ok(st.Harbor.sent, 'a SillyTavern entry that is in the prompt is found');
+        assert.equal(st.Lighthouse.sent, false, 'one that is not is reported');
+        assert.match(lv.renderLoreReport(rep), /SillyTavern lorebooks[\s\S]*1 not found in the sent prompt/);
         const e = Object.fromEntries(rep.entries.map(x => [x.name, x]));
         assert.deepEqual(e.Castle.sent, { at: 1, of: 2, role: 'system' });
         assert.equal(e.Deep.sent, false);
@@ -485,6 +494,8 @@ test('Chat Completion: lorebook goes through World Info slots; delivery is check
         const d2 = { globalLore: [], characterLore: [], chatLore: [], personaLore: [] };
         rt.onWorldInfoEntriesLoaded(d2);
         assert.equal(d2.chatLore.length + d2.globalLore.length + d2.characterLore.length, 0);
+        // the popup says when the preset sends no World Info slots
+        assert.match(lv.renderLoreReport({ at: 0, entries: [], st: { entries: [], slots: { before: false, after: false }, chatWorld: 'My chat lore' } }), /neither “World Info \(before\)” nor “World Info \(after\)”[\s\S]*none from the chat lorebook “My chat lore”/);
         // preset without World Info slots → old extension-prompt path
         ctx.chatCompletionSettings = { prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }, { identifier: 'worldInfoAfter', enabled: false }] }] };
         await rt.generationInterceptor(stChat.map(m => ({ ...m })), 8000, () => { }, 'normal');
