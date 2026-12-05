@@ -9,7 +9,7 @@
 // about the bot changes: SillyTavern still formats its messages and runs
 // its macros. The originals are kept as a backup lorebook.
 
-import { getCurrentSTCharacter, getRisuData } from './bridge.js';
+import { getCurrentSTCharacter, getRisuData, isRisuBot } from './bridge.js';
 import { uploadAsset, hashBytes } from './assets.js';
 import { zipStore, unzip, isZip } from '../lib/zip.js';
 import { sendRisuRequest } from './auxmodels.js';
@@ -964,7 +964,7 @@ async function externalAllowed() {
 /** Swaps the image tags inside one message for their pictures. */
 export async function fixImages(root) {
     const L = lookup();
-    if (!L || getRisuData(getCurrentSTCharacter())) return 0; // RisuAI bots show their own assets
+    if (!L || isRisuBot(getCurrentSTCharacter())) return 0; // RisuAI bots show their own assets
     let n = 0;
     for (const img of root.querySelectorAll?.('img') ?? []) {
         if (img.dataset.risuImg) continue;
@@ -2106,7 +2106,7 @@ export async function openImageTags() {
     const c = ctx();
     const char = getCurrentSTCharacter();
     if (!char) { toast()?.info('Open a chat with the bot first.'); return; }
-    if (getRisuData(char)) { toast()?.info('This is a RisuAI bot: it already shows its images by name. This tool is for SillyTavern bots that list picture links in their lorebook.'); return; }
+    if (isRisuBot(char)) { toast()?.info('This is a RisuAI bot: it already shows its images by name. This tool is for SillyTavern bots that list picture links in their lorebook.'); return; }
     const list = imageList(char);
     const box = document.createElement('div');
     box.className = 'risu-imgtags';

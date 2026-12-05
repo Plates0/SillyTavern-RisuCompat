@@ -2,7 +2,7 @@
 // Values can be changed or reset; changes go through the RisuAI runtime, so
 // scripts, display and SillyTavern's {{getvar}} all see them.
 
-import { getCurrentSTCharacter, getRisuData, withRisu } from './bridge.js';
+import { getCurrentSTCharacter, getRisuData, withRisu, isRisuBot } from './bridge.js';
 import { getSettings } from './settings.js';
 import { parseKeyValue } from '../risu/shim.js';
 import { rerenderAllSoon } from './render.js';
@@ -51,7 +51,7 @@ export const writeVariable = (name, value) => writeVariables([[name, value]]);
 export async function openVariables() {
     const c = ctx();
     const char = getCurrentSTCharacter();
-    if (!char || !getRisuData(char)) { globalThis.toastr?.info('Open a chat with a RisuAI bot first.'); return; }
+    if (!char || !isRisuBot(char)) { globalThis.toastr?.info('Open a chat with a RisuAI bot first.'); return; }
     const wrap = document.createElement('div');
     wrap.className = 'risu-vars';
     wrap.innerHTML = `<h3>Variables · ${esc(char.name)}</h3>

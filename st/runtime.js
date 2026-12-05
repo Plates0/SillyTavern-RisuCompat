@@ -12,7 +12,7 @@ import { runTrigger } from '../risu/triggers.js';
 import { runLuaEditTrigger } from '../risu/scriptings.js';
 import { loadLoreBookV3Prompt } from '../risu/lorebook.js';
 import { setCurrentChat, CharEmotion } from '../risu/shim.js';
-import { isActive, sync, commit, markDirty, greetingOffset, runOp, stageWho } from './bridge.js';
+import { isActive, sync, commit, markDirty, greetingOffset, runOp, stageWho, isRisuBot } from './bridge.js';
 import { stageStart, stageStep } from './freeze.js';
 import { getSettings, saveSettings, debug } from './settings.js';
 import { rerenderAllSoon, renderBackground, refreshAssetCache, stopBgm } from './render.js';
@@ -69,7 +69,7 @@ function ensureCharacterPhiInner(msgs) {
     const char = getCurrentSTCharacter();
     const phi = String(char?.data?.post_history_instructions ?? '');
     if (!phi.trim()) { lastPhi.status = 'this character has no post-history instructions (global note)'; return; }
-    if (!getRisuData(char)) { lastPhi.status = 'not a RisuAI character (left to SillyTavern)'; return; }
+    if (!isRisuBot(char)) { lastPhi.status = 'not a RisuAI character (left to SillyTavern)'; return; }
     if (!c.powerUserSettings?.prefer_character_jailbreak) { lastPhi.status = 'not sent: "Prefer Char. Instructions" is off'; return; }
     const contents = normalizeForMatch(msgs.map(m => (typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map(p => p?.text ?? '').join('\n') : '')).join('\n'));
     let resolvedText = null;
@@ -569,7 +569,7 @@ export async function onChatChanged() {
 /** Lets the chat-open indicator recognize RisuAI bots in the (shallow) character list. */
 function rememberRisuAvatar() {
     const ch = getCurrentSTCharacter();
-    if (!ch?.avatar || !getRisuData(ch)) return;
+    if (!ch?.avatar || !isRisuBot(ch)) return;
     const s = getSettings();
     const list = s.knownRisuAvatars ?? [];
     if (list.includes(ch.avatar)) return;

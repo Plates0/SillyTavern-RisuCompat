@@ -4,7 +4,7 @@ import { getSettings, saveSettings, getModuleById } from './settings.js';
 import { isPaused, resumeBot } from './freeze.js';
 import { itemizationLines } from './itemslim.js';
 import { importRisuFile } from './importer.js';
-import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync } from './bridge.js';
+import { getCurrentSTCharacter, getRisuData, saveRisuData, isActive, markDirty, sync, isRisuBot, isRisuOff, risuDataSummary, activeModuleList, EXT_KEY, OFF_KEY } from './bridge.js';
 import { rerenderAllSoon, renderBackground, refreshAssetCache } from './render.js';
 import { perfReport, pageWeightLines, busy, busyStart, paintFrame, CODE_VERSION, extVersion } from './perf.js';
 import { openCharacterEditor, openModuleEditor } from './editor.js';
@@ -226,6 +226,7 @@ export function featureList() {
         { id: 'perf', help: 'A report on what makes the current chat slow (page size, the bot\'s CSS, the extension\'s own work), to share when asking for help.', icon: 'fa-gauge-high', label: 'Performance', menu: 'RisuAI Performance', desc: 'What makes this chat slow', run: openPerformanceReport },
         { id: 'cleanup', help: 'Finds asset files and expression images that deleted RisuAI bots left behind and offers to delete them.', icon: 'fa-broom', label: 'Clean up', menu: 'RisuAI Clean up files', desc: 'Delete files that deleted bots left behind', run: () => import('./cleanup.js').then(m => m.runCleanup()).catch(err('RisuAI cleanup')) },
         { id: 'serverlog', help: 'SillyTavern\'s terminal output, right here (handy on a phone): errors from your provider, failed requests and so on, with an "only errors" filter. Needs a small server plugin that comes with this extension (the window explains how to set it up); the failed requests as the browser saw them work without it.', icon: 'fa-terminal', label: 'Server log', menu: 'RisuAI Server log', desc: 'What SillyTavern printed in its terminal', run: () => import('./serverlog.js').then(m => m.openServerLog()) },
+        { id: 'risumode', bot: true, help: 'Whether the open bot is treated as a RisuAI bot, and why (RisuAI data on its card, a module switched on, or "apply to non-RisuAI characters"). Turn RisuAI off for it to have it handled like any SillyTavern bot; its RisuAI data is kept on the card, so you can turn it back on.', icon: 'fa-power-off', label: 'RisuAI on/off', menu: 'RisuAI on/off for this bot', desc: 'Treat this bot as RisuAI or as a normal SillyTavern bot', run: () => openRisuMode() },
         { id: 'settings', help: 'Opens this extension\'s settings in SillyTavern\'s Extensions panel.', icon: 'fa-gear', label: 'Settings', menu: 'RisuAI Settings', desc: 'The extension\'s settings', run: openExtensionSettings },
     ];
 }
@@ -437,6 +438,57 @@ async function exportModule(id) {
 /* ------------------------------------------------------------------ */
 /* Current character panel                                             */
 /* ------------------------------------------------------------------ */
+/**
+ * RisuAI on/off for the open bot. Off: its RisuAI data moves aside on the card
+ * (extensions.risu_off) and nothing of the extension runs for it, modules and
+ * "apply to all" included. On again: the data comes back.
+ */
+export async function openRisuMode() {
+    const c = ctx();
+    const char = getCurrentSTCharacter();
+    if (!char) { globalThis.toastr?.info('Open a chat with a bot first.'); return; }
+    const id = c.characterId;
+    const off = isRisuOff(char);
+    const kept = char.data?.extensions?.[OFF_KEY]?.data ?? null;
+    const rd = off ? kept : getRisuData(char);
+    const parts = risuDataSummary(rd);
+    const reasons = [];
+    if (!off) {
+        if (isRisuBot(char)) reasons.push(`it has RisuAI data on its card (${parts.join(', ') || 'some'})`);
+        else if (rd) reasons.push(`its card carries a little RisuAI bookkeeping (${parts.join(', ') || 'no scripts or lorebook'}), which alone doesn't make it a RisuAI bot`);
+        const mods = activeModuleList(char);
+        if (mods.length) reasons.push(`${mods.length} RisuAI module${mods.length === 1 ? ' is' : 's are'} on for it: ${mods.slice(0, 4).map(m => m.name || 'module').join(', ')}${mods.length > 4 ? '…' : ''}`);
+        if (getSettings().applyToAll) reasons.push('“Also apply to non-RisuAI characters” is on in the settings');
+    }
+    const box = document.createElement('div');
+    box.innerHTML = off
+        ? `<h3>RisuAI is off for ${esc(char.name)}</h3><p>It's handled like any SillyTavern bot: no RisuAI rendering, scripts, lorebook engine or modules.${rd ? ` Its RisuAI data is kept on the card (${esc(parts.join(', ') || 'a little')}).` : ''}</p><p>Turn RisuAI back on for it?</p>`
+        : `<h3>${esc(char.name)}: ${isActive() ? 'treated as a RisuAI bot' : (isRisuBot(char) ? 'a RisuAI bot (the extension is off)' : 'a SillyTavern bot')}</h3>
+${reasons.length ? `<p>Because:</p><ul>${reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '<p>Nothing of RisuAI applies to it.</p>'}
+<p><b>Turn RisuAI off for this bot</b> to have it handled like any SillyTavern bot: no RisuAI rendering, scripts, lorebook engine or modules for it${rd ? ', and its RisuAI data is moved aside on the card (not deleted), so you can turn it back on here' : ''}. Its card text, lorebook and chats aren't changed.</p>`;
+    const r = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: off ? 'Turn RisuAI back on' : 'Turn RisuAI off for this bot', cancelButton: 'Close', wide: true });
+    if (r !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    char.data ??= {};
+    char.data.extensions ??= {};
+    if (!off) {
+        const raw = char.data.extensions[EXT_KEY] ?? null;
+        const mark = { at: Date.now(), data: raw };
+        char.data.extensions[OFF_KEY] = mark;
+        char.data.extensions[EXT_KEY] = null;
+        await c.writeExtensionField(id, OFF_KEY, mark);
+        await c.writeExtensionField(id, EXT_KEY, null);
+    } else {
+        char.data.extensions[EXT_KEY] = kept;
+        char.data.extensions[OFF_KEY] = null;
+        await c.writeExtensionField(id, EXT_KEY, kept);
+        await c.writeExtensionField(id, OFF_KEY, null);
+    }
+    markDirty();
+    try { renderCharacterPanel(); updateToggleButton(); (await import('./hub.js')).updateHub(); } catch { }
+    try { await c.reloadCurrentChat?.(); } catch { }
+    globalThis.toastr?.success(off ? `RisuAI is on again for ${char.name}.` : `RisuAI is off for ${char.name}: it's handled like any SillyTavern bot now.`, 'RisuAI');
+}
+
 export function renderCharacterPanel() {
     const host = document.getElementById('risu_compat_char');
     if (!host) return;
@@ -446,6 +498,11 @@ export function renderCharacterPanel() {
     if (isPaused(char.avatar)) {
         host.innerHTML = `<b>${esc(char.name)}</b><div class="risu-hub-paused"><i class="fa-solid fa-circle-pause"></i><span>RisuAI is paused for this bot because the page stopped responding last time.</span><div class="menu_button" id="risu_resume_bot">Turn back on</div></div>`;
         host.querySelector('#risu_resume_bot').addEventListener('click', async () => { await resumeBot(char.avatar); renderCharacterPanel(); });
+        return;
+    }
+    if (isRisuOff(char)) {
+        host.innerHTML = `<b>${esc(char.name)}</b><div class="risu-hub-paused"><i class="fa-solid fa-power-off"></i><span>RisuAI is off for this bot: it's handled like any SillyTavern bot.</span><div class="menu_button" id="risu_mode_on">RisuAI on/off…</div></div>`;
+        host.querySelector('#risu_mode_on').addEventListener('click', () => openRisuMode());
         return;
     }
     if (!rd || !rd.importedFrom) {

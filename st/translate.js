@@ -14,7 +14,7 @@
 // Everything is reviewed side by side before the copy is saved.
 
 import * as T from '../lib/translate-core.js';
-import { getCurrentSTCharacter, getRisuData, saveRisuData, EXT_KEY } from './bridge.js';
+import { getCurrentSTCharacter, getRisuData, saveRisuData, EXT_KEY, isRisuBot } from './bridge.js';
 import { sendRisuRequest, profileForMode, listProfiles } from './auxmodels.js';
 import { getSettings, saveSettings } from './settings.js';
 import { createCharacterCopy } from './importer.js';
@@ -1193,7 +1193,7 @@ export async function openTranslator() {
     let char = getCurrentSTCharacter();
     if (!char) { globalThis.toastr?.info('Open a chat with the bot first.'); return; }
     if (char.shallow && c.unshallowCharacter) { await c.unshallowCharacter(c.characterId); char = getCurrentSTCharacter(); }
-    if (!getRisuData(char)) { globalThis.toastr?.info('This character wasn\'t imported from RisuAI.'); return; }
+    if (!isRisuBot(char)) { globalThis.toastr?.info('This character wasn\'t imported from RisuAI.'); return; }
     let project = projects.get(char.avatar);
     if (!project || project.saved) {
         project = collectProject(char);
@@ -1306,7 +1306,7 @@ export async function openProofreader() {
     let char = getCurrentSTCharacter();
     if (!char) { globalThis.toastr?.info('Open a chat with the bot first.'); return; }
     if (char.shallow && c.unshallowCharacter) { await c.unshallowCharacter(c.characterId); char = getCurrentSTCharacter(); }
-    if (!getRisuData(char)) { globalThis.toastr?.info('This character wasn\'t imported from RisuAI.'); return; }
+    if (!isRisuBot(char)) { globalThis.toastr?.info('This character wasn\'t imported from RisuAI.'); return; }
     let project = proofProjects.get(char.avatar);
     if (!project || project.saved) {
         project = collectProject(char, { proofread: true });

@@ -13,7 +13,7 @@
 
 import { isPaused } from './freeze.js';
 import { getSettings } from './settings.js';
-import { getRisuData } from './bridge.js';
+import { getRisuData, isRisuBot } from './bridge.js';
 
 export const HIDDEN = '​';
 export const BIG = 20000;
@@ -31,7 +31,7 @@ const enabled = () => { const s = getSettings(); return s.enabled !== false && s
 
 function isRisuAvatar(avatar) {
     if (isPaused(avatar)) return false;
-    try { return !!getRisuData(ctx().characters.find(ch => ch?.avatar === avatar)); } catch { return false; }
+    try { return isRisuBot(ctx().characters.find(ch => ch?.avatar === avatar)); } catch { return false; }
 }
 
 /**

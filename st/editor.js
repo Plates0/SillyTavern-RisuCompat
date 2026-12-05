@@ -589,8 +589,12 @@ export async function openCharacterEditor() {
     const m = charToModel(char);
     m.card = readCard(char);
     const characterId = c.characterId;
+    // a SillyTavern bot only gets RisuAI data if something RisuAI-only was changed in the editor
+    const hadRisu = !!getRisuData(char);
+    const baseline = JSON.stringify(modelToChar(charToModel(char)));
     return runEditor(m, async () => {
-        await saveRisuData(modelToChar(m), characterId);
+        const next = modelToChar(m);
+        if (hadRisu || JSON.stringify(next) !== baseline) await saveRisuData(next, characterId);
         if (state.cardDirty) await saveCard(m, characterId);
         if (state.chatVarsDirty && state.chatVars) {
             const meta = c.chatMetadata;

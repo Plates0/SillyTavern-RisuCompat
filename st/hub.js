@@ -4,7 +4,7 @@
 
 import { isPaused, resumeBot } from './freeze.js';
 import { getSettings, saveSettings } from './settings.js';
-import { getCurrentSTCharacter, getRisuData } from './bridge.js';
+import { getCurrentSTCharacter, getRisuData, isRisuBot } from './bridge.js';
 
 let features = [];
 const DEVICE_HELP = 'The screen button next to ? switches how bots\' floating UI (shops, menus, status panels) is laid out on this device. Desktop: as on a computer. Phone/tablet: kept inside the chat area, so it isn\'t hidden behind the top bar, the input bar or the browser\'s toolbars. Each device remembers its own choice; desktop is the default.';
@@ -29,7 +29,7 @@ const DEVICE_LOOK = {
 };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-const isRisuChat = () => { try { return !!getRisuData(getCurrentSTCharacter()); } catch { return false; } };
+const isRisuChat = () => { try { return isRisuBot(getCurrentSTCharacter()); } catch { return false; } };
 
 /**
  * Makes an element draggable (both axes, or only up and down). A short press

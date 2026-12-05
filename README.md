@@ -626,6 +626,24 @@ what `1-4` means) and suggests an addition. Removed lines stay removed when
 entries are rebuilt later (Review converted entries, Find duplicates), and
 "Put back the lines removed by earlier clean-ups" undoes them.
 
+## RisuAI on/off for a bot
+
+**RisuAI on/off** (in the hub) says whether the open bot is treated as a
+RisuAI bot and why: RisuAI data on its card, a module switched on for it, or
+"Also apply to non-RisuAI characters". **Turn RisuAI off for this bot** has it
+handled like any SillyTavern bot (no RisuAI rendering, scripts, lorebook
+engine or modules for it, even with "apply to all"); its RisuAI data is moved
+aside on the card, not deleted, so **Turn RisuAI back on** brings it back.
+Card text, lorebook and chats aren't changed either way.
+
+A SillyTavern bot no longer counts as a RisuAI bot just because a module was
+switched on "for this bot", the RisuAI editor was saved without RisuAI changes,
+or a module's script changed its lorebook: only real RisuAI data (imported from
+RisuAI, or scripts, assets, a RisuAI lorebook … added in the editor) makes it
+one. Such data travels with the card when SillyTavern exports it, so a bot
+that came from someone else's SillyTavern can carry it; turning RisuAI off for
+it fixes that.
+
 ## Exporting a bot
 
 **Export** in the RisuAI hub saves the open bot as a RisuAI **.charx** file,

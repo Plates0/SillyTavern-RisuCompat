@@ -9,9 +9,48 @@ import { isPaused } from './freeze.js';
 const ctx = () => SillyTavern.getContext();
 export const EXT_KEY = 'risu_st';
 
+/** Set on a card whose RisuAI side was turned off by the user (keeps the RisuAI data to turn it back on). */
+export const OFF_KEY = 'risu_off';
+export const isRisuOff = (char) => !!char?.data?.extensions?.[OFF_KEY];
+
 /** Risu data stored on the ST character card (data.extensions.risu_st). */
 export function getRisuData(char) {
+    if (isRisuOff(char)) return null;
     return char?.data?.extensions?.[EXT_KEY] ?? null;
+}
+
+// bookkeeping the extension may keep on any bot; on its own it doesn't make a RisuAI bot
+const META_KEYS = new Set(['version', 'modules', 'lowLevelAccessApproved', 'currentPortrait']);
+const filled = (v) => v != null && v !== '' && v !== false && !(Array.isArray(v) && !v.length) && !(typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+/**
+ * A real RisuAI bot: RisuAI data beyond module choices and bookkeeping.
+ * (A SillyTavern bot with a module switched on "for this bot" stays a
+ * SillyTavern bot.)
+ */
+export function isRisuBot(char) {
+    const rd = getRisuData(char);
+    if (!rd) return false;
+    return Object.entries(rd).some(([k, v]) => !META_KEYS.has(k) && filled(v));
+}
+
+/** What RisuAI data a card carries, in words (for the RisuAI on/off window). */
+export function risuDataSummary(rd) {
+    if (!rd) return [];
+    const n = (v) => (Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : v ? 1 : 0);
+    const out = [];
+    if (rd.importedFrom) out.push(`imported from RisuAI (${rd.importedFrom})`);
+    const scripts = n(rd.regex) + n(rd.customscript);
+    if (scripts) out.push(`${scripts} regex script${scripts === 1 ? '' : 's'}`);
+    const trig = n(rd.triggers) + n(rd.triggerscript);
+    if (trig) out.push(`${trig} trigger${trig === 1 ? '' : 's'}`);
+    if (n(rd.lorebook)) out.push(`${n(rd.lorebook)} RisuAI lorebook entr${n(rd.lorebook) === 1 ? 'y' : 'ies'}`);
+    const assets = n(rd.assets) + n(rd.emotions) + n(rd.ccAssets) + n(rd.additionalAssets) + n(rd.emotionImages);
+    if (assets) out.push(`${assets} asset${assets === 1 ? '' : 's'}`);
+    if (rd.backgroundHTML) out.push('a background');
+    if (rd.toggles) out.push('toggles');
+    if (rd.defaultVariables) out.push('variables');
+    if (n(rd.modules)) out.push(`${n(rd.modules)} module${n(rd.modules) === 1 ? '' : 's'} switched on for it`);
+    return out;
 }
 
 export function getCurrentSTCharacter() {
@@ -30,12 +69,13 @@ export function isActive() {
     const char = getCurrentSTCharacter();
     if (!char) return false;
     if (isPaused(char.avatar)) return false;
-    if (getRisuData(char)) return true;
+    if (isRisuOff(char)) return false; // the user turned RisuAI off for this bot
+    if (isRisuBot(char)) return true;
     if (activeModuleList(char).length) return true;
     return !!s.applyToAll;
 }
 
-function activeModuleList(char) {
+export function activeModuleList(char) {
     const s = getSettings();
     const ids = new Set(s.enabledModules ?? []);
     for (const id of getRisuData(char)?.modules ?? []) ids.add(id);
@@ -377,7 +417,7 @@ export async function commit({ render = true } = {}) {
         const nowFields = persistentRisuFields(ch);
         const beforeFields = snapshot.persistent ? JSON.parse(snapshot.persistent) : null;
         const changed = beforeFields ? Object.keys(nowFields).filter(k => JSON.stringify(nowFields[k]) !== JSON.stringify(beforeFields[k])) : [];
-        if (changed.length) {
+        if (changed.length && isRisuBot(stChar)) {
             const rd = { ...(getRisuData(stChar) ?? {}) };
             const map = { lorebook: 'lorebook', backgroundHTML: 'backgroundHTML' };
             for (const k of changed) if (map[k]) rd[map[k]] = nowFields[k];

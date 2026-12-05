@@ -2,7 +2,7 @@
 // to see what it is wired to, whether that exists, and what happens when it
 // runs. No model needed. The report can be handed to the bot assistant.
 
-import { getCurrentSTCharacter, getRisuData, isActive, sync } from './bridge.js';
+import { getCurrentSTCharacter, getRisuData, isActive, sync, isRisuBot } from './bridge.js';
 import { copyText } from '../lib/crypto.js';
 
 const ctx = () => SillyTavern.getContext();
@@ -340,7 +340,7 @@ function stop() {
 
 /** Next tap on a bot element is inspected instead of run. */
 export function startInspect() {
-    if (!getRisuData(getCurrentSTCharacter())) { globalThis.toastr?.info('Open a chat with a RisuAI bot first.'); return; }
+    if (!isRisuBot(getCurrentSTCharacter())) { globalThis.toastr?.info('Open a chat with a RisuAI bot first.'); return; }
     inspecting = true;
     document.body.classList.add('risu-inspecting');
     globalThis.toastr?.info('Tap the button or element you want to inspect. Tap anywhere else (or press Esc) to cancel.', 'RisuAI inspect', { timeOut: 6000 });
