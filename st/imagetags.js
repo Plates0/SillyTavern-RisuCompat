@@ -908,6 +908,8 @@ function lookup() {
     if (!char || !list || list.disabled) return null;
     if (lookupCache?.avatar === char.avatar && lookupCache.list === list) return lookupCache;
     const byName = new Map(list.images.map(i => [i.name.toLowerCase(), i]));
+    // names a picture had before it was renamed still show it (older messages use them)
+    for (const i of list.images) for (const w of i.was ?? []) if (!byName.has(String(w).toLowerCase())) byName.set(String(w).toLowerCase(), i);
     lookupCache = { avatar: char.avatar, list, byName };
     return lookupCache;
 }
@@ -1604,6 +1606,56 @@ async function saveFixes(use, books, list) {
 /* ------------------------------------------------------------------ */
 /* The picture list: every name, its link, and a preview               */
 /* ------------------------------------------------------------------ */
+/** "Kita . Happy Beach" → "kita.happy_beach": the same shape as the names the conversion makes. */
+export function cleanPictureName(raw) {
+    const parts = String(raw ?? '').split('.').map(x => slugTag(x)).filter(Boolean);
+    return parts.length >= 2 ? parts.join('.') : null;
+}
+
+/**
+ * Renames one picture: the picture list, merged duplicates pointing to it,
+ * and the converted entry it's in (rebuilt from its original, or for an
+ * entry fixed by the AI check, the name swapped in its text). The old name
+ * keeps showing the picture. Returns the new name.
+ */
+export async function renamePicture(img, raw) {
+    const c = ctx();
+    const list = imageList();
+    if (!list) throw new Error('No picture list.');
+    const name = cleanPictureName(raw);
+    if (!name) throw new Error('A name is the character, a dot, then the tags: kita.happy_beach');
+    if (name === img.name) return name;
+    if (list.images.some(i => i !== img && (i.name === name))) throw new Error(`“${name}” is already the name of another picture.`);
+    const old = img.name;
+    img.was = [...new Set([...(img.was ?? []), old])].filter(w => w !== name);
+    img.name = name;
+    img.char = name.split('.')[0];
+    img.tags = name.split('.').slice(1).flatMap(t => [t, ...t.split(/[_-]/)]).filter(Boolean);
+    for (const o of list.images) if (o.dupOf === old) o.dupOf = name;
+    // the converted entry it's in
+    const x = (list.converted ?? []).find(r => img.from && fromKey(r) === img.from);
+    if (x && x.pinned) {
+        const data = await c.loadWorldInfo(x.book);
+        const entry = data?.entries?.[x.copy];
+        if (entry) { entry.content = renameInText(entry.content ?? '', old, name); await saveBook(x.book, data); try { c.reloadWorldInfoEditor?.(x.book); } catch { } }
+    } else if (x) await rebuildCopies(list, null, new Set([x]));
+    else {
+        // older lists don't say which entry a picture came from: swap it in every converted copy that has it
+        const books = new Map();
+        for (const r of list.converted ?? []) {
+            if (!books.has(r.book)) books.set(r.book, await c.loadWorldInfo(r.book));
+            const entry = books.get(r.book)?.entries?.[r.copy];
+            if (!entry) continue;
+            const t = renameInText(entry.content ?? '', old, name);
+            if (t !== entry.content) { entry.content = t; books.get(r.book).__touched = true; }
+        }
+        for (const [b, d] of books) if (d?.__touched) { delete d.__touched; await saveBook(b, d); }
+    }
+    await saveImageList({ ...list });
+    lookupCache = null;
+    return name;
+}
+
 async function browseFlow() {
     const c = ctx();
     const list = imageList();
@@ -1627,7 +1679,8 @@ async function browseFlow() {
   ${th ? `<img class="risu-pl-thumb" data-src="${esc(i.url)}" referrerpolicy="no-referrer" decoding="async" alt="">` : ''}
   <div class="risu-pl-body">
   <div class="risu-pl-head"><code class="risu-pl-name">${esc(i.name)}</code>${i.dupOf ? ` <small>(same picture as <code class="risu-pl-name">${esc(i.dupOf)}</code>)</small>` : ''}${i.note ? ` <small>— ${esc(i.note)}</small>` : ''}
-    <span class="risu-pl-btns">${th ? '' : '<span class="menu_button risu-pl-peek">Preview</span>'}<span class="menu_button risu-pl-copy" title="Copy the link">Copy</span></span></div>
+    <span class="risu-pl-btns"><span class="menu_button risu-pl-ren" title="Change this picture's name (tags)">Rename</span>${th ? '' : '<span class="menu_button risu-pl-peek">Preview</span>'}<span class="menu_button risu-pl-copy" title="Copy the link">Copy</span></span></div>
+  <div class="risu-pl-edit" style="display:none"><input type="text" class="text_pole risu-pl-newname" spellcheck="false" autocapitalize="off"><span class="menu_button risu-pl-save">Save</span><span class="menu_button risu-pl-cancel">Cancel</span><div class="risu-pl-msg"><small></small></div></div>${(i.was ?? []).length ? `<div><small>was: ${esc(i.was.join(', '))} (still works in older messages)</small></div>` : ''}
   <div class="risu-pl-link">${local ? `<small>on your server:</small> <a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.url)}</a>${i.orig && i.orig !== i.url ? `<br><small>original link:</small> <a href="${esc(i.orig)}" target="_blank" rel="noopener noreferrer">${esc(i.orig)}</a>` : ''}` : `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.url)}</a>`}</div>
   <div class="risu-pl-prev" style="display:none"></div>
   </div>
@@ -1648,6 +1701,28 @@ async function browseFlow() {
     let shown = [], limit = 200;
     const bind = (scope) => {
         watchThumbs(scope);
+        scope.querySelectorAll('.risu-pl-ren').forEach(b => b.addEventListener('click', () => {
+            const r = b.closest('.risu-pl-row'), ed = r.querySelector('.risu-pl-edit'), inp = r.querySelector('.risu-pl-newname');
+            inp.value = all[Number(r.dataset.k)].name;
+            ed.style.display = ed.style.display === 'none' ? '' : 'none';
+            if (ed.style.display === '') inp.focus();
+        }));
+        scope.querySelectorAll('.risu-pl-cancel').forEach(b => b.addEventListener('click', () => { b.closest('.risu-pl-edit').style.display = 'none'; }));
+        scope.querySelectorAll('.risu-pl-save').forEach(b => b.addEventListener('click', async () => {
+            const r = b.closest('.risu-pl-row'), i = all[Number(r.dataset.k)];
+            const msg = r.querySelector('.risu-pl-msg small');
+            if (b.classList.contains('disabled')) return;
+            b.classList.add('disabled'); msg.textContent = 'Saving…';
+            try {
+                const name = await renamePicture(i, r.querySelector('.risu-pl-newname').value);
+                r.querySelector('.risu-pl-name').textContent = name;
+                r.querySelector('.risu-pl-edit').style.display = 'none';
+                msg.textContent = '';
+                toast()?.success(`Renamed to ${name}. The old name still works in older messages.`, 'Image tags');
+            } catch (e) { msg.textContent = e?.message ?? String(e); }
+            finally { b.classList.remove('disabled'); }
+        }));
+        scope.querySelectorAll('.risu-pl-newname').forEach(inp => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.closest('.risu-pl-edit').querySelector('.risu-pl-save').click(); } }));
         scope.querySelectorAll('.risu-pl-peek').forEach(b => b.addEventListener('click', () => {
             const r = b.closest('.risu-pl-row'), pv = r.querySelector('.risu-pl-prev'), i = all[Number(r.dataset.k)];
             if (pv.style.display === 'none') { pv.innerHTML = `<img src="${esc(i.url)}" referrerpolicy="no-referrer" decoding="async" alt="${esc(i.name)}">`; pv.style.display = ''; b.textContent = 'Hide'; }

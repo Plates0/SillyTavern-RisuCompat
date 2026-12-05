@@ -670,3 +670,6 @@ body:has(#risu-compat-busy) .risu-progress-pill, body:has(#risu-request-pill) .r
 .risu-pl-btns .menu_button { padding: 2px 8px; font-size: 0.85em; }
 .risu-pl-link { font-size: 0.85em; overflow-wrap: anywhere; word-break: break-all; opacity: 0.85; }
 .risu-pl-prev img { max-width: min(100%, 420px); max-height: 320px; object-fit: contain; border-radius: 6px; margin-top: 4px; }
+.risu-pl-edit { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+.risu-pl-edit .risu-pl-newname { flex: 1 1 14em; min-width: 0; }
+.risu-pl-edit .risu-pl-msg { flex-basis: 100%; }

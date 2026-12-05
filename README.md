@@ -578,6 +578,11 @@ default, remembered) puts a thumbnail next to every name; only the ones on
 or near the screen are loaded, and they're let go again when you scroll far
 away, so long lists of big pictures stay light. Tap one to make it bigger.
 With previews off, **Preview** loads a single one. **Copy** copies the link.
+**Rename** changes a picture's name (its tags) by hand: the name is tidied
+into the usual shape (`Kita . Happy Beach` → `kita.happy_beach`), a name
+another picture has is refused, and the converted entry it's in is updated.
+The old name keeps showing the picture, so older messages that used it still
+work.
 Long names wrap, so nothing needs scrolling sideways.
 
 **Check against the originals** compares every converted copy with its
