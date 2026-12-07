@@ -181,16 +181,84 @@ function download(bytes, fileName) {
 }
 
 /** Hub button: downloads the open bot as a .charx. */
+/**
+ * The bot as a RisuAI module, the way RisuAI's "Convert to Module" makes one:
+ * its lorebook, regex scripts, triggers (and Lua), background, assets,
+ * toggles and low-level access; with `withCard`, also its description, first
+ * messages and post-history instructions as @@indicator lorebook entries
+ * (RisuAI puts them back in place of the character's own).
+ */
+export function characterToModule(char, rd, { withCard = true } = {}) {
+    const d = char?.data ?? {};
+    const mod = {
+        name: char?.name ?? d.name ?? 'Module',
+        description: d.creator_notes ?? char?.creatorcomment ?? '',
+        lorebook: structuredClone(rd?.lorebook ?? []),
+        regex: structuredClone(rd?.regex ?? []),
+        trigger: structuredClone(rd?.triggers ?? []),
+        lowLevelAccess: !!rd?.lowLevelAccess,
+        hideIcon: !!rd?.hideChatIcon,
+        backgroundEmbedding: rd?.backgroundHTML ?? '',
+        assets: structuredClone(rd?.assets ?? []),
+        customModuleToggle: rd?.toggles ?? '',
+        id: v4(),
+    };
+    if (rd?.moduleNamespace) mod.namespace = rd.moduleNamespace;
+    if (!withCard) return mod;
+    const desc = d.description ?? char?.description ?? '';
+    if (desc) mod.lorebook.push({ key: '', secondkey: '', insertorder: 0, comment: 'From Character Description', content: `@@indicator character_desc\n\n${desc}`, mode: 'constant', alwaysActive: true, selective: false });
+    const first = d.first_mes ?? char?.first_mes ?? '';
+    const alts = d.alternate_greetings ?? [];
+    if (first || alts.length) {
+        let fm = `<FM>\n${first}\n</FM>`;
+        for (const a of alts) fm += `\n<FM_alt>\n${a}\n</FM_alt>`;
+        mod.lorebook.push({ key: '', secondkey: '', insertorder: 0, comment: 'From First Messages', content: `@@indicator character_first_message\n\n${fm}`, mode: 'constant', alwaysActive: false, selective: false });
+    }
+    const phi = d.post_history_instructions ?? '';
+    if (phi) mod.lorebook.push({ key: '', secondkey: '', insertorder: 0, comment: 'From Global Note Replacement', content: `@@indicator replace_global_note\n\n${phi}`, mode: 'constant', alwaysActive: true, selective: false });
+    return mod;
+}
+
+/** A module's .risum bytes, with its asset files read from this server. */
+async function risumWithFiles(mod, progress) {
+    const bytes = [], kept = [];
+    let missing = 0;
+    const list = mod.assets ?? [];
+    for (let i = 0; i < list.length; i++) {
+        progress?.(i, list.length);
+        try {
+            const r = await fetch(list[i][1], { cache: 'force-cache' });
+            if (!r.ok) throw new Error(String(r.status));
+            bytes.push(new Uint8Array(await r.arrayBuffer()));
+            kept.push([list[i][0], '', list[i][2] ?? '']);
+        } catch { missing++; }
+    }
+    return { bytes: await writeRisum({ ...mod, assets: kept }, bytes), missing };
+}
+
 export async function exportCurrentBot() {
     const char = getCurrentSTCharacter();
     const rd = getRisuData(char);
     if (!char || !rd) { toast()?.info('Open a chat with a RisuAI bot first.'); return; }
     const c = ctx();
     const n = (rd.assets?.length ?? 0) + (rd.emotions?.length ?? 0) + (rd.ccAssets?.length ?? 0);
-    const ok = await c.callGenericPopup(`<h3>Export “${escapeHtml(char.name)}”</h3>
-<p>Saves the bot as a RisuAI <b>.charx</b> file with everything it has here, including your changes and translations: card, lorebook, regex scripts, triggers and Lua, background, variables, toggles and ${n} image${n === 1 ? '' : 's'}/file${n === 1 ? '' : 's'}. It opens in RisuAI and can be imported into SillyTavern with this extension.</p>
-<p><small>Modules the bot uses aren't included; share them separately. Chats aren't included.</small></p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Export', cancelButton: 'Cancel' });
+    const box = document.createElement('div');
+    box.innerHTML = `<h3>Export “${escapeHtml(char.name)}”</h3>
+<label class="checkbox_label"><input type="radio" name="risu-exp-kind" value="charx" checked><span><b>The whole bot (.charx)</b>: everything it has here, including your changes and translations: card, lorebook, regex scripts, triggers and Lua, background, variables, toggles and ${n} image${n === 1 ? '' : 's'}/file${n === 1 ? '' : 's'}. It opens in RisuAI and can be imported into SillyTavern with this extension.</span></label>
+<label class="checkbox_label"><input type="radio" name="risu-exp-kind" value="module"><span><b>As a module (.risum)</b>, like RisuAI's “Convert to Module”: its lorebook, regex scripts, triggers and Lua, background, ${(rd.assets?.length ?? 0)} asset${(rd.assets?.length ?? 0) === 1 ? '' : 's'}, toggles and low-level access, to use with other bots.</span></label>
+<div class="risu-exp-mod" style="display:none;margin-left:1.6em">
+  <label class="checkbox_label"><input type="checkbox" class="risu-exp-card" checked><span>Also its description, first messages and post-history instructions in the file, as RisuAI's @@indicator lorebook entries (RisuAI uses them in place of the other bot's own)</span></label>
+  <label class="checkbox_label"><input type="checkbox" class="risu-exp-dl" checked><span>Download the .risum file</span></label>
+  <label class="checkbox_label"><input type="checkbox" class="risu-exp-add"><span>Add it to my modules here (without the description/first-message entries; switch it on for other bots, not this one: it would run its scripts twice)</span></label>
+</div>
+<p><small>Modules the bot uses aren't included; share them separately. Chats aren't included.</small></p>`;
+    box.querySelectorAll('input[name="risu-exp-kind"]').forEach(r => r.addEventListener('change', () => { box.querySelector('.risu-exp-mod').style.display = box.querySelector('input[value="module"]').checked ? '' : 'none'; }));
+    const ok = await c.callGenericPopup(box, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Export', cancelButton: 'Cancel' });
     if (ok !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    if (box.querySelector('input[value="module"]').checked) {
+        await exportBotAsModule(char, rd, { withCard: box.querySelector('.risu-exp-card').checked, file: box.querySelector('.risu-exp-dl').checked, add: box.querySelector('.risu-exp-add').checked });
+        return;
+    }
     const t = toast()?.info('Collecting the bot…', 'Export', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
     const set = (msg) => t?.find?.('.toast-message').text(msg);
     try {
@@ -200,6 +268,30 @@ export async function exportCurrentBot() {
         const mb = (out.bytes.length / 1048576).toFixed(1);
         if (out.missing.length) toast()?.warning(`Saved (${mb} MB), but ${out.missing.length} file(s) couldn't be read and were left out: ${out.missing.slice(0, 5).join(', ')}${out.missing.length > 5 ? '…' : ''}`, 'Export', { timeOut: 12000 });
         else toast()?.success(`Saved ${out.name}.charx (${mb} MB)`, 'Export');
+    } catch (e) {
+        if (t) toast()?.clear(t);
+        toast()?.error(e?.message ?? String(e), 'Export failed');
+    }
+}
+
+/** "As a module": download it as .risum, and/or add it to this extension's modules. */
+export async function exportBotAsModule(char, rd, { withCard = true, file = true, add = false } = {}) {
+    if (!file && !add) return;
+    const mod = characterToModule(char, rd, { withCard });
+    if (add) {
+        // here, without the @@indicator entries: this extension would insert them as plain lorebook text
+        const { importModuleObject } = await import('./importer.js');
+        await importModuleObject({ ...characterToModule(char, rd, { withCard: false }), name: `${mod.name} (module)` });
+    }
+    if (!file) return;
+    const t = toast()?.info('Collecting the module…', 'Export', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false });
+    try {
+        const out = await risumWithFiles(mod, (i, total) => { if (t && i % 10 === 0) t.find?.('.toast-message').text(`Collecting assets ${i}/${total}`); });
+        const name = `${String(mod.name || 'module').replace(/[\\/:*?"<>|]/g, '_').trim() || 'module'}.risum`;
+        download(out.bytes, name);
+        if (t) toast()?.clear(t);
+        if (out.missing) toast()?.warning(`Saved ${name}, but ${out.missing} asset(s) couldn't be read and were left out.`, 'Export', { timeOut: 12000 });
+        else toast()?.success(`Saved ${name}`, 'Export');
     } catch (e) {
         if (t) toast()?.clear(t);
         toast()?.error(e?.message ?? String(e), 'Export failed');

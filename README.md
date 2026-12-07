@@ -669,6 +669,15 @@ modified bot this way. Modules the bot uses and chats aren't included
 (export modules from their own files). Images that can't be read any more
 are left out, and the export says which.
 
+**As a module (.risum)**, the other choice in the same window, works like
+RisuAI's "Convert to Module": the bot's lorebook, regex scripts, triggers and
+Lua, background, assets, toggles and low-level access become a module to use
+with other bots. Like RisuAI, its description, first messages and
+post-history instructions can go in too, as `@@indicator` lorebook entries
+(RisuAI uses them in place of the other bot's own). Download the file, and/or
+add it to your modules here (that copy leaves those entries out; switch it on
+for other bots, not the one it came from, or its scripts would run twice).
+
 ## Deleting bots
 
 Deleting a character in SillyTavern removes its card, which holds the
